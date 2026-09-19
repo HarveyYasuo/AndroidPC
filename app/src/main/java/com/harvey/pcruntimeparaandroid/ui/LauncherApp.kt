@@ -39,7 +39,6 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Insights
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -125,8 +124,6 @@ fun LauncherApp(container: AppContainer) {
     // Buscador de la barra superior (filtra la biblioteca).
     var searchActive by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-    // Bloqueo de la biblioteca (icono de candado, estilo Telegram).
-    var locked by remember { mutableStateOf(false) }
     // True mientras hay una partida en primer plano: oculta las barras de la app.
     var gameActive by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -164,7 +161,7 @@ fun LauncherApp(container: AppContainer) {
                 title = "AndroidPC",
                 searchActive = searchActive,
                 query = query,
-                locked = locked,
+                ready = ready,
                 onQueryChange = {
                     query = it
                     libraryViewModel.setQuery(it)
@@ -178,14 +175,13 @@ fun LauncherApp(container: AppContainer) {
                         libraryViewModel.setQuery("")
                     }
                 },
-                onLockToggle = { locked = !locked },
+                onConfigure = { enginesViewModel.configureRuntimeAutomatically() },
                 menuItems = listOf(
                     "Controles" to {
                         tab = TgTab.BIBLIOTECA
                         controlsOpen = true
                     },
                     "Archivos y almacenamiento" to { filesOpen = true },
-                    "Configurar runtime" to { enginesViewModel.configureRuntimeAutomatically() },
                     "Repositorio en GitHub" to {
                         openExternal(context, "https://github.com/HarveyYasuo/AndroidPC")
                     },
@@ -234,27 +230,6 @@ fun LauncherApp(container: AppContainer) {
                 else -> ProfileScreen()
             }
 
-            // Biblioteca bloqueada (candado de la barra superior).
-            if (locked && tab == TgTab.BIBLIOTECA && !controlsOpen && !filesOpen) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(TgColors.Background)
-                        .clickable { locked = false },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Icon(
-                        Icons.Filled.Lock,
-                        contentDescription = null,
-                        tint = TgColors.Accent,
-                        modifier = Modifier.size(48.dp),
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Text("Biblioteca bloqueada", color = Color.White, fontWeight = FontWeight.Bold)
-                    Text("Toca para desbloquear", color = TgColors.Secondary)
-                }
-            }
         }
         if (!gameActive && !filesOpen && !controlsOpen) {
             TgBottomNav(

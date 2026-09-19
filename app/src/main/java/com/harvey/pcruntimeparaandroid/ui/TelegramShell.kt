@@ -20,8 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
@@ -104,10 +103,11 @@ fun TgTopBar(
     title: String,
     searchActive: Boolean,
     query: String,
-    locked: Boolean,
+    ready: Boolean,
     onQueryChange: (String) -> Unit,
     onSearchToggle: () -> Unit,
-    onLockToggle: () -> Unit,
+    /** Configuración automática completa del runtime (RootFS/Wine/motores). */
+    onConfigure: () -> Unit,
     menuItems: List<Pair<String, () -> Unit>>,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -147,11 +147,12 @@ fun TgTopBar(
         IconButton(onClick = onSearchToggle) {
             Icon(Icons.Filled.Search, contentDescription = "Buscar", tint = Color.White)
         }
-        IconButton(onClick = onLockToggle) {
+        // Icono de arquitectura: configura TODO de un toque. Verde = listo.
+        IconButton(onClick = onConfigure) {
             Icon(
-                if (locked) Icons.Filled.Lock else Icons.Filled.LockOpen,
-                contentDescription = if (locked) "Desbloquear" else "Bloquear",
-                tint = Color.White,
+                Icons.Filled.Memory,
+                contentDescription = if (ready) "Listo para jugar" else "Configurar runtime",
+                tint = if (ready) Color(0xFF22C55E) else TgColors.Secondary,
             )
         }
         Box {
