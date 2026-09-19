@@ -45,8 +45,8 @@ android {
         // (PRoot/Box64/Xvfb) empaquetados en jniLibs y bindeados a /usr/bin, y
         // (2) Wine 10.10 recompilado (fallback anónimo en virtual.c). Ver docs.
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.2.1"
+        versionCode = 4
+        versionName = "0.2.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
