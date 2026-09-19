@@ -32,3 +32,12 @@ export ANDROID_HOME=/home/harvey/Android/Sdk
   con `lintRelease`).
 - `versionCode`/`versionName` se suben en `app/build.gradle.kts` en cada entrega a Play.
 - Consulta `docs/PUBLICACION_PLAY.md` para la ficha y los pasos de Play.
+
+## Uso eficiente de contexto (agente)
+- **LSP con moderación**: máximo 1–2 llamadas por tarea y solo sobre posiciones exactas
+  (hover/definición/diagnóstico de un símbolo). **No** volcar `documentSymbol` ni listas
+  largas de `findReferences`.
+- Preferir **`rg`/lecturas con rangos concretos** antes que volcados completos de ficheros.
+- **Comandos largos** (builds): salida a fichero y mostrar solo el resumen
+  (p. ej. `BUILD SUCCESSFUL` o los errores); nunca el log entero.
+- No repetir contexto ya conocido ni re-explorar lo que ya está resuelto.
