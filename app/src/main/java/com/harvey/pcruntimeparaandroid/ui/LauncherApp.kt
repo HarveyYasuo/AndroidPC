@@ -138,6 +138,26 @@ fun LauncherApp(container: AppContainer) {
         viewModel(factory = com.harvey.pcruntimeparaandroid.ui.engines.EnginesViewModel.Factory)
     val runtimeAuto by enginesViewModel.runtimeAuto.collectAsState()
 
+    // "Atrás" navega dentro de la app (y no la minimiza/sale):
+    //   1) cierra subpantallas (Archivos/Controles), 2) cierra la búsqueda,
+    //   3) vuelve a la pestaña Juegos. En sesión de juego manda su propio
+    //   BackHandler (minimizar), por eso aquí se desactiva con `gameActive`.
+    androidx.activity.compose.BackHandler(
+        enabled = !gameActive &&
+            (filesOpen || controlsOpen || searchActive || tab != TgTab.JUEGOS),
+    ) {
+        when {
+            filesOpen -> filesOpen = false
+            controlsOpen -> controlsOpen = false
+            searchActive -> {
+                searchActive = false
+                query = ""
+                libraryViewModel.setQuery("")
+            }
+            tab != TgTab.JUEGOS -> tab = TgTab.JUEGOS
+        }
+    }
+
     // Estado del runtime: verde cuando están todos los componentes instalados.
     val resolver = container.runtimeResolver
     var ready by remember { mutableStateOf(false) }
