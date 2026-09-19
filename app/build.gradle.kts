@@ -70,6 +70,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Id propio para poder instalar en paralelo a la versión de Play
+            // (firmada por Google, no sobrescribible por sideload).
+            applicationIdSuffix = ".debug"
+        }
         release {
             // Con keystore propia (`keystore.properties`) firma con ella; si no,
             // cae a la clave de debug para poder instalar y medir en local.

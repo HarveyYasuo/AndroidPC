@@ -415,36 +415,36 @@ private fun JuegosTab(ready: Boolean, onManageFiles: () -> Unit) {
         uri?.let { filesViewModel.import(it) }
     }
 
-    Box(Modifier.fillMaxSize()) {
-        ImportFolderCard(ready = ready, onClick = { showWarning = true })
+    Column(Modifier.fillMaxSize()) {
+        MenuRow(
+            Icons.Filled.FolderOpen,
+            "Importar carpeta de juego",
+            "Copia una carpeta con el .exe al almacén interno",
+        ) { showWarning = true }
+        MenuRow(
+            Icons.AutoMirrored.Filled.List,
+            "Gestionar carpetas internas",
+            "Importar, mover, exportar o eliminar",
+        ) { onManageFiles() }
+        MenuRow(
+            Icons.Filled.Shop,
+            "Buscar juegos para PC",
+            "Biblioteca de juegos para PC en Google Play",
+        ) { openGamesPc(context) }
+        // Estado vacío estilo Telegram (como la referencia).
+        TgEmptyState(
+            title = "No hay juegos",
+            subtitle = "Cuando importes juegos de PC, aparecerán aquí.",
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        )
         if (!fmState.busy) {
             fmState.status?.let {
                 Text(
                     it,
-                    fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(12.dp),
+                    color = TgColors.Secondary,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
-            }
-        }
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            // Sin esto no había forma de borrar una carpeta importada (p. ej. sin .exe).
-            OutlinedButton(onClick = onManageFiles) {
-                Icon(Icons.Filled.FolderOpen, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text("Gestionar carpetas internas")
-            }
-            // Publicidad cruzada: nuestra app hermana de biblioteca de juegos.
-            TextButton(onClick = { openGamesPc(context) }) {
-                Text("Buscar juegos para PC en Google Play")
             }
         }
     }
