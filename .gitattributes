@@ -1,0 +1,19 @@
+# Normaliza finales de línea (se trabaja en WSL): LF por defecto,
+# CRLF solo para scripts de Windows para que cmd.exe los ejecute bien.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binarios
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.so binary
+*.jar binary
+*.zip binary
+*.apk binary
+*.aab binary
+*.tar binary
+*.gz binary
+*.keystore binary
