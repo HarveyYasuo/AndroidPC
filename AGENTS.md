@@ -27,7 +27,9 @@ export ANDROID_HOME=/home/harvey/Android/Sdk
 ./gradlew :app:lintRelease     # debe pasar con 0 errores
 ```
 
-- WSL tiene ~3.9 GB de RAM: `gradle.properties` limita heap/workers para no hacer swap.
+- WSL está configurado con **7 GB / 6 CPU / 4 GB swap** (`.wslconfig`); `gradle.properties`
+  ajusta heap (`-Xmx2560m`), workers (4), configuration cache y build cache a ese entorno.
+  Medido: cold ~2 min, warm ~1.7 s, incremental ~1.4 s, lint ~3.5 min, sin swap.
 - Para builds locales del bundle puede añadirse `-x lintVitalRelease` (el lint se corre aparte
   con `lintRelease`).
 - `versionCode`/`versionName` se suben en `app/build.gradle.kts` en cada entrega a Play.
