@@ -502,65 +502,6 @@ private fun JuegosTab(ready: Boolean, onManageFiles: () -> Unit) {
         )
     }
 }
-
-/** Tarjeta punteada de importación (estilo consola). */
-@Composable
-private fun ImportFolderCard(ready: Boolean, onClick: () -> Unit) {
-    // Verde cuando el runtime está completo; acento normal mientras falte algo.
-    val accent = if (ready) Color(0xFF22C55E) else MaterialTheme.colorScheme.primary
-    val borderAlpha = 0.7f
-    val glowAlpha = if (ready) 0.10f else 0f
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(48.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth(0.62f)
-                .clip(RoundedCornerShape(18.dp))
-                .clickable(onClick = onClick)
-                .drawBehind {
-                    val cr = CornerRadius(18.dp.toPx())
-                    if (glowAlpha > 0f) {
-                        drawRoundRect(color = accent.copy(alpha = glowAlpha), cornerRadius = cr)
-                    }
-                    // Borde sólido (antes punteado): más limpio.
-                    drawRoundRect(
-                        color = accent.copy(alpha = borderAlpha),
-                        style = Stroke(width = 2.dp.toPx()),
-                        cornerRadius = cr,
-                    )
-                }
-                .padding(40.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Icon(
-                Icons.Filled.FolderOpen,
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(56.dp),
-            )
-            Spacer(Modifier.height(18.dp))
-            Text(
-                "Importar carpeta de juego",
-                style = MaterialTheme.typography.titleLarge,
-                fontFamily = FontFamily.Monospace,
-                color = accent,
-            )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "Selecciona una carpeta que contenga un juego de Windows (ejecutable .exe y archivos asociados).",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-        }
-    }
-}
-
-/** Pestaña de controles: elige un juego para editar sus perfiles. */
 @Composable
 private fun ControlsTab(viewModel: LibraryViewModel = viewModel(factory = LibraryViewModel.Factory)) {
     val state by viewModel.state.collectAsState()
