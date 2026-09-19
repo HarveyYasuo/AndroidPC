@@ -26,8 +26,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,6 +42,7 @@ import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.filled.SportsEsports
@@ -69,8 +75,16 @@ fun GameSessionScreen(
     // Controles en pantalla (se pueden ocultar).
     var controlsVisible by remember { mutableStateOf(true) }
 
-    // Sin bloqueo de orientación (requisito de Play para pantallas grandes):
-    // la app sigue el sensor; el juego se adapta con letterbox.
+    // La sesión de juego gira a horizontal automáticamente. Al salir se vuelve a
+    // la orientación del sensor (sin bloqueo para el resto de la app).
+    val activity = LocalContext.current.findActivity()
+    DisposableEffect(activity) {
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        onDispose {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
     // "Atrás" no debe cerrar la app (mataría el juego): minimiza la sesión.
     BackHandler { onMinimize() }
 
@@ -233,5 +247,15 @@ private fun StartingIndicator(message: String?) {
             color = Color(0xFF9E9E9E),
         )
     }
+}
+
+/** Sube por los `ContextWrapper` hasta encontrar la Activity contenedora. */
+private fun Context.findActivity(): Activity? {
+    var c: Context = this
+    while (c is ContextWrapper) {
+        if (c is Activity) return c
+        c = c.baseContext
+    }
+    return null
 }
 

@@ -34,10 +34,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Insights
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shop
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -88,14 +95,10 @@ import com.harvey.pcruntimeparaandroid.ui.library.LibraryViewModel
 import com.harvey.pcruntimeparaandroid.ui.plugins.PluginsScreen
 import com.harvey.pcruntimeparaandroid.ui.settings.SettingsScreen
 import com.harvey.pcruntimeparaandroid.ui.theme.PCRuntimeParaAndroidTheme
+import com.harvey.pcruntimeparaandroid.ui.theme.TgColors
 import com.harvey.pcruntimeparaandroid.ui.updates.UpdatesScreen
 
-/** Pestañas principales de la interfaz de consola (siempre en horizontal). */
-private enum class ConsoleTab(val label: String, val icon: ImageVector) {
-    JUEGOS("Juegos", Icons.Filled.SportsEsports),
-    BIBLIOTECA("Biblioteca", Icons.AutoMirrored.Filled.List),
-    CONTROLES("Controles", Icons.Filled.Tune),
-}
+// Pestañas: `TgTab` (en TelegramShell.kt) — Juegos, Biblioteca, Ajustes, Perfil.
 
 @Composable
 fun AppRoot(container: AppContainer) {
@@ -114,12 +117,19 @@ fun AppRoot(container: AppContainer) {
 
 @Composable
 fun LauncherApp(container: AppContainer) {
-    var tab by remember { mutableStateOf(ConsoleTab.JUEGOS) }
-    var settingsOpen by remember { mutableStateOf(false) }
+    var tab by remember { mutableStateOf(TgTab.JUEGOS) }
     // Gestor de archivos (importar/mover/exportar/eliminar carpetas internas).
     var filesOpen by remember { mutableStateOf(false) }
+    // Editor de controles (movido al menú de la barra superior).
+    var controlsOpen by remember { mutableStateOf(false) }
+    // Buscador de la barra superior (filtra la biblioteca).
+    var searchActive by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    // Bloqueo de la biblioteca (icono de candado, estilo Telegram).
+    var locked by remember { mutableStateOf(false) }
     // True mientras hay una partida en primer plano: oculta las barras de la app.
     var gameActive by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
     // ViewModel de biblioteca (compartido para poder lanzar el Wine de prueba).
     val libraryViewModel: com.harvey.pcruntimeparaandroid.ui.library.LibraryViewModel =
@@ -144,22 +154,42 @@ fun LauncherApp(container: AppContainer) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            // Evita que la cámara/notch tape la barra (pestañas) en móviles con
+            .background(TgColors.Background)
+            // Evita que la cámara/notch tape la barra superior en móviles con
             // cutout casi en pantalla.
             .windowInsetsPadding(WindowInsets.displayCutout),
     ) {
         if (!gameActive) {
-            ConsoleTopBar(
-                current = tab,
-                settingsOpen = settingsOpen,
-                ready = ready,
-                onSelect = {
-                    tab = it
-                    settingsOpen = false
+            TgTopBar(
+                title = "AndroidPC",
+                searchActive = searchActive,
+                query = query,
+                locked = locked,
+                onQueryChange = {
+                    query = it
+                    libraryViewModel.setQuery(it)
                 },
-                onToggleSettings = { settingsOpen = !settingsOpen },
-                onConfigure = { enginesViewModel.configureRuntimeAutomatically() },
+                onSearchToggle = {
+                    searchActive = !searchActive
+                    if (searchActive) {
+                        tab = TgTab.BIBLIOTECA
+                    } else {
+                        query = ""
+                        libraryViewModel.setQuery("")
+                    }
+                },
+                onLockToggle = { locked = !locked },
+                menuItems = listOf(
+                    "Controles" to {
+                        tab = TgTab.BIBLIOTECA
+                        controlsOpen = true
+                    },
+                    "Archivos y almacenamiento" to { filesOpen = true },
+                    "Configurar runtime" to { enginesViewModel.configureRuntimeAutomatically() },
+                    "Repositorio en GitHub" to {
+                        openExternal(context, "https://github.com/HarveyYasuo/AndroidPC")
+                    },
+                ),
             )
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -175,28 +205,62 @@ fun LauncherApp(container: AppContainer) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Atrás")
                     }
                 }
-                settingsOpen -> SettingsHost(
-                    onExit = { settingsOpen = false },
-                    onWineTest = {
-                        settingsOpen = false
-                        // La sesión (canvas) vive en la pestaña Biblioteca.
-                        tab = ConsoleTab.BIBLIOTECA
-                        libraryViewModel.launchWineTest()
-                    },
-                )
-                tab == ConsoleTab.JUEGOS -> JuegosTab(
+                controlsOpen -> Box(Modifier.fillMaxSize()) {
+                    ControlsTab()
+                    IconButton(
+                        onClick = { controlsOpen = false },
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(12.dp),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Atrás")
+                    }
+                }
+                tab == TgTab.JUEGOS -> JuegosTab(
                     ready = ready,
                     onManageFiles = { filesOpen = true },
                 )
-                tab == ConsoleTab.BIBLIOTECA -> LibraryScreen(
+                tab == TgTab.BIBLIOTECA -> LibraryScreen(
                     viewModel = libraryViewModel,
                     onSessionActive = { gameActive = it },
                 )
-                else -> ControlsTab()
+                tab == TgTab.AJUSTES -> SettingsHost(
+                    onExit = { tab = TgTab.JUEGOS },
+                    onWineTest = {
+                        tab = TgTab.BIBLIOTECA
+                        libraryViewModel.launchWineTest()
+                    },
+                )
+                else -> ProfileScreen()
+            }
+
+            // Biblioteca bloqueada (candado de la barra superior).
+            if (locked && tab == TgTab.BIBLIOTECA && !controlsOpen && !filesOpen) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(TgColors.Background)
+                        .clickable { locked = false },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.Lock,
+                        contentDescription = null,
+                        tint = TgColors.Accent,
+                        modifier = Modifier.size(48.dp),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text("Biblioteca bloqueada", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Toca para desbloquear", color = TgColors.Secondary)
+                }
             }
         }
-        if (!gameActive) {
-            ConsoleStatusBar()
+        if (!gameActive && !filesOpen && !controlsOpen) {
+            TgBottomNav(
+                current = tab,
+                onSelect = { tab = it },
+            )
         }
     }
 
@@ -209,6 +273,8 @@ fun LauncherApp(container: AppContainer) {
         )
     }
 }
+
+
 
 /** Diálogo de progreso de la instalación automática (RootFS/Wine/motores). */
 @Composable
@@ -257,159 +323,6 @@ private fun RuntimeSetupDialog(
 }
 
 @Composable
-private fun ConsoleTopBar(
-    current: ConsoleTab,
-    settingsOpen: Boolean,
-    ready: Boolean,
-    onSelect: (ConsoleTab) -> Unit,
-    onToggleSettings: () -> Unit,
-    onConfigure: () -> Unit,
-) {
-    Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
-        BoxWithConstraints(
-            Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-                .padding(horizontal = 12.dp),
-        ) {
-            // En vertical (pantalla estrecha) se compacta: sin texto de logo, sin
-            // etiquetas de pestaña y sin texto de estado, para que nada se apiñe.
-            val compact = maxWidth < 520.dp
-
-            // Logo
-            Row(
-                modifier = Modifier.align(Alignment.CenterStart),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(8.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    // Logo real de la app (antes el placeholder ">_").
-                    Image(
-                        painter = painterResource(id = com.harvey.pcruntimeparaandroid.R.drawable.app_logo),
-                        contentDescription = "AndroidPC",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-                if (!compact) {
-                    Spacer(Modifier.width(8.dp))
-                    Column {
-                        Text("AndroidPC", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "juegos de PC",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-
-            // Pestañas centradas (icono + texto; icono solo si es estrecho).
-            Row(
-                modifier = Modifier.align(Alignment.Center),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (compact) 0.dp else 4.dp),
-            ) {
-                ConsoleTab.entries.forEach { t ->
-                    val selected = !settingsOpen && t == current
-                    if (compact) {
-                        IconButton(onClick = { onSelect(t) }) {
-                            Icon(
-                                imageVector = t.icon,
-                                contentDescription = t.label,
-                                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    } else {
-                        TextButton(onClick = { onSelect(t) }) {
-                            Icon(
-                                imageVector = t.icon,
-                                contentDescription = null,
-                                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = t.label,
-                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Estado del runtime (icono de arquitectura): verde = listo para jugar.
-            Row(
-                modifier = Modifier.align(Alignment.CenterEnd),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable { onConfigure() }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Memory,
-                        contentDescription = if (ready) "Listo para jugar" else "Toca para instalar todo",
-                        tint = if (ready) Color(0xFF22C55E) else Color(0xFF6B7280),
-                        modifier = Modifier.size(18.dp),
-                    )
-                    if (!compact) {
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = if (ready) "Listo" else "Configurar",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = if (ready) Color(0xFF22C55E) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                Spacer(Modifier.width(4.dp))
-                IconButton(onClick = onToggleSettings) {
-                    Icon(Icons.Filled.Settings, contentDescription = "Configuración")
-                }
-            }
-        }
-    }
-}
-
-/** Barra inferior estilo consola. */
-@Composable
-private fun ConsoleStatusBar() {
-    Surface(color = MaterialTheme.colorScheme.surfaceVariant, tonalElevation = 2.dp) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(26.dp)
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "[ AndroidPC ] > _",
-                fontFamily = FontFamily.Monospace,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            Spacer(Modifier.weight(1f))
-            Text(
-                "v${BuildConfig.VERSION_NAME}",
-                fontFamily = FontFamily.Monospace,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-/** Host de la zona de configuración, abierta con el engranaje. */
-@Composable
 private fun SettingsHost(onExit: () -> Unit, onWineTest: () -> Unit) {
     var section by remember { mutableStateOf(0) }
     Box(Modifier.fillMaxSize()) {
@@ -440,20 +353,18 @@ private fun SettingsMenu(onOpen: (Int) -> Unit, onWineTest: () -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(vertical = 8.dp),
     ) {
-        Text("Configuración", style = MaterialTheme.typography.headlineSmall, fontFamily = FontFamily.Monospace)
-        MenuRow("Archivos y almacenamiento", "Importar, mover, exportar y eliminar carpetas internas") { onOpen(7) }
-        MenuRow("Motores (DXVK / VKD3D)", "Descargar y gestionar motores gráficos") { onOpen(2) }
-        MenuRow("Actualizaciones", "Manifiesto remoto y plugins") { onOpen(3) }
-        MenuRow("Plugins", "FPS, traductor, grabador, mods e IA") { onOpen(4) }
-        MenuRow("Descubre juegos para PC", "Abre en Google Play la app de biblioteca de juegos") {
+        MenuRow(Icons.Filled.FolderOpen, "Archivos y almacenamiento", "Importar, mover, exportar y eliminar carpetas internas") { onOpen(7) }
+        MenuRow(Icons.Filled.Memory, "Motores (DXVK / VKD3D)", "Descargar y gestionar motores gráficos") { onOpen(2) }
+        MenuRow(Icons.Filled.Refresh, "Actualizaciones", "Manifiesto remoto y plugins") { onOpen(3) }
+        MenuRow(Icons.Filled.Extension, "Plugins", "FPS, traductor, grabador, mods e IA") { onOpen(4) }
+        MenuRow(Icons.Filled.Shop, "Descubre juegos para PC", "Abre en Google Play la app de biblioteca de juegos") {
             openGamesPc(context)
         }
-        MenuRow("Base de compatibilidad", "Informes por juego") { onOpen(5) }
-        MenuRow("Ajustes", "Tema, cachés y acerca de") { onOpen(6) }
-        MenuRow("Probar Wine (escritorio)", "Arranca Wine sin juego para probar ratón/controles") { onWineTest() }
+        MenuRow(Icons.Filled.Insights, "Base de compatibilidad", "Informes por juego") { onOpen(5) }
+        MenuRow(Icons.Filled.Settings, "Ajustes", "Tema, cachés y acerca de") { onOpen(6) }
+        MenuRow(Icons.Filled.PlayArrow, "Probar Wine (escritorio)", "Arranca Wine sin juego para probar ratón/controles") { onWineTest() }
     }
 }
 
@@ -465,20 +376,32 @@ private fun openGamesPc(context: android.content.Context) {
 }
 
 @Composable
-private fun MenuRow(title: String, subtitle: String, onClick: () -> Unit) {
-    OutlinedButton(
+private fun MenuRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    TgRow(
+        icon = icon,
+        title = title,
+        subtitle = subtitle,
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        trailing = {
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = TgColors.Secondary,
             )
-        }
-    }
+        },
+    )
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 58.dp)
+            .height(1.dp)
+            .background(TgColors.Divider),
+    )
 }
 
 /** Pestaña Juegos: solo importar una carpeta de juego. */
