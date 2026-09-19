@@ -38,6 +38,9 @@ export ANDROID_HOME=/home/harvey/Android/Sdk
   (hover/definición/diagnóstico de un símbolo). **No** volcar `documentSymbol` ni listas
   largas de `findReferences`.
 - Preferir **`rg`/lecturas con rangos concretos** antes que volcados completos de ficheros.
-- **Comandos largos** (builds): salida a fichero y mostrar solo el resumen
-  (p. ej. `BUILD SUCCESSFUL` o los errores); nunca el log entero.
+- **Nunca lanzar builds/lint/comandos largos en primer plano**: bloquean la consola de
+  opencode (no se puede escribir). Lanzarlos SIEMPRE en segundo plano:
+  `nohup ./gradlew ... > /tmp/build.log 2>&1 &` y luego consultar el log con comandos
+  cortos (`tail`, `grep`), sin `sleep` largos ni esperas bloqueantes.
+- Mostrar solo el resumen (p. ej. `BUILD SUCCESSFUL` o los errores); nunca el log entero.
 - No repetir contexto ya conocido ni re-explorar lo que ya está resuelto.
