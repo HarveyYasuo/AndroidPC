@@ -69,9 +69,11 @@ data class LibraryUiState(
     val glesRenderer: Boolean = false,
     /** Estilo visual de los controles virtuales en sesión. */
     val controlsStyle: com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle =
-        com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.CLASSIC,
+        com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.CARBON,
     /** Multiplicador de sensibilidad de cámara (táctil + joystick derecho). */
     val cameraSensitivity: Float = com.harvey.pcruntimeparaandroid.data.repo.DEFAULT_CAMERA_SENSITIVITY,
+    /** Vibración al pulsar los controles en pantalla. */
+    val vibration: Boolean = true,
     /** Framebuffer publicado por Xvfb (ruta host) mientras hay display. */
     val framebufferPath: String? = null,
     /** Sesión minimizada: el juego corre en segundo plano. */
@@ -291,9 +293,10 @@ class LibraryViewModel(
             val launchSettings = runCatching { settingsRepository.settings.first() }.getOrNull()
             val gles = launchSettings?.glesRenderer ?: false
             val style = launchSettings?.controlsStyle
-                ?: com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.CLASSIC
+                ?: com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.CARBON
             val camSens = launchSettings?.cameraSensitivity
                 ?: com.harvey.pcruntimeparaandroid.data.repo.DEFAULT_CAMERA_SENSITIVITY
+            val haptics = launchSettings?.vibrationEnabled ?: true
             _state.update {
                 it.copy(
                     runTarget = null,
@@ -306,6 +309,7 @@ class LibraryViewModel(
                     glesRenderer = gles,
                     controlsStyle = style,
                     cameraSensitivity = camSens,
+                    vibration = haptics,
                     framebufferPath = null,
                     sessionHidden = false,
                 )
@@ -343,9 +347,10 @@ class LibraryViewModel(
             val launchSettings = runCatching { settingsRepository.settings.first() }.getOrNull()
             val gles = launchSettings?.glesRenderer ?: false
             val style = launchSettings?.controlsStyle
-                ?: com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.CLASSIC
+                ?: com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.CARBON
             val camSens = launchSettings?.cameraSensitivity
                 ?: com.harvey.pcruntimeparaandroid.data.repo.DEFAULT_CAMERA_SENSITIVITY
+            val haptics = launchSettings?.vibrationEnabled ?: true
             _state.update {
                 it.copy(
                     runTarget = game,
@@ -357,6 +362,7 @@ class LibraryViewModel(
                     glesRenderer = gles,
                     controlsStyle = style,
                     cameraSensitivity = camSens,
+                    vibration = haptics,
                     framebufferPath = null,
                     sessionHidden = false,
                 )

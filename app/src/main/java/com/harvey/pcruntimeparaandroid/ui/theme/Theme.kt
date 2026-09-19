@@ -23,6 +23,21 @@ private val DarkColorScheme = darkColorScheme(
     onSurface = Color.White,
     surfaceVariant = TgColors.NavBar,
     onSurfaceVariant = TgColors.Secondary,
+    surfaceContainerLowest = TgColors.Background,
+    surfaceContainerLow = TgColors.NavBar,
+    surfaceContainer = TgColors.NavBar,
+    surfaceContainerHigh = TgColors.RowPressed,
+    surfaceContainerHighest = TgColors.RowPressed,
+    surfaceTint = TgColors.Accent,
+    primaryContainer = TgColors.Accent,
+    onPrimaryContainer = Color.White,
+    secondaryContainer = TgColors.RowPressed,
+    onSecondaryContainer = TgColors.Accent,
+    tertiaryContainer = TgColors.RowPressed,
+    onTertiaryContainer = TgColors.Accent,
+    error = Color(0xFFFF6B63),
+    errorContainer = Color(0xFF5C2B29),
+    onErrorContainer = Color(0xFFFFDAD6),
     outline = TgColors.Divider,
 )
 
@@ -44,9 +59,9 @@ private val LightColorScheme = lightColorScheme(
 
 @Composable
 fun PCRuntimeParaAndroidTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
-    // Dynamic color is available on Android 12+
-    dynamicColor: Boolean = true,
+    darkTheme: Boolean = true,
+    // El diseño es oscuro estilo Telegram: no dejamos que el color dinámico lo pise.
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val colorScheme = when {

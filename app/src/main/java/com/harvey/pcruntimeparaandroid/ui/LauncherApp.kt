@@ -109,7 +109,8 @@ fun AppRoot(container: AppContainer) {
         ThemeMode.DARK -> true
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
     }
-    PCRuntimeParaAndroidTheme(darkTheme = darkTheme, dynamicColor = settings.dynamicColor) {
+    // Paleta Telegram fija: el color dinámico de Android la pisaría.
+    PCRuntimeParaAndroidTheme(darkTheme = darkTheme, dynamicColor = false) {
         LauncherApp(container)
     }
 }
@@ -320,23 +321,17 @@ private fun RuntimeSetupDialog(
 @Composable
 private fun SettingsHost(onExit: () -> Unit, onWineTest: () -> Unit) {
     var section by remember { mutableStateOf(0) }
+    // Dentro de una sección, "Atrás" vuelve al menú de configuración (no a Juegos).
+    androidx.activity.compose.BackHandler(enabled = section != 0) { section = 0 }
     Box(Modifier.fillMaxSize()) {
         when (section) {
             0 -> SettingsMenu(onOpen = { section = it }, onWineTest = onWineTest)
-            2 -> EnginesScreen()
-            3 -> UpdatesScreen()
-            4 -> PluginsScreen()
-            5 -> CompatibilityScreen()
-            6 -> SettingsScreen()
-            7 -> com.harvey.pcruntimeparaandroid.ui.files.FileManagerScreen()
-        }
-        IconButton(
-            onClick = { if (section == 0) onExit() else section = 0 },
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(12.dp),
-        ) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Atrás")
+            2 -> EnginesScreen(onBack = { section = 0 })
+            3 -> UpdatesScreen(onBack = { section = 0 })
+            4 -> PluginsScreen(onBack = { section = 0 })
+            5 -> CompatibilityScreen(onBack = { section = 0 })
+            6 -> SettingsScreen(onBack = { section = 0 })
+            7 -> com.harvey.pcruntimeparaandroid.ui.files.FileManagerScreen(onBack = { section = 0 })
         }
     }
 }

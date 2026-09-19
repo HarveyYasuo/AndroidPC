@@ -23,7 +23,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import com.harvey.pcruntimeparaandroid.ui.TgSubTopBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -40,12 +40,15 @@ import com.harvey.pcruntimeparaandroid.ui.common.formatBytes
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(viewModel: SettingsViewModel = viewModel(factory = SettingsViewModel.Factory)) {
+fun SettingsScreen(
+    onBack: (() -> Unit)? = null,
+    viewModel: SettingsViewModel = viewModel(factory = SettingsViewModel.Factory),
+) {
     val settings by viewModel.settings.collectAsState()
     val state by viewModel.state.collectAsState()
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Ajustes") }) },
+        topBar = { TgSubTopBar("Ajustes", onBack = onBack) },
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
@@ -76,12 +79,6 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel(factory = SettingsVi
                             }
                         }
                         SwitchRow(
-                            title = "Colores dinámicos",
-                            subtitle = "Usa los colores del fondo de pantalla (Android 12+)",
-                            checked = settings.dynamicColor,
-                            onCheckedChange = viewModel::setDynamicColor,
-                        )
-                        SwitchRow(
                             title = "Favoritos primero",
                             subtitle = "Ordena la biblioteca mostrando primero los favoritos",
                             checked = settings.favoritesFirst,
@@ -90,8 +87,8 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel(factory = SettingsVi
                         Text("Estilo de controles en juego", style = MaterialTheme.typography.bodyMedium)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(
-                                ControlsStyle.CLASSIC to "Clásico",
                                 ControlsStyle.CARBON to "Carbón mate",
+                                ControlsStyle.CLASSIC to "Clásico",
                             ).forEach { (style, label) ->
                                 FilterChip(
                                     selected = settings.controlsStyle == style,
@@ -104,6 +101,12 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel(factory = SettingsVi
                             text = "El estilo es solo visual: las teclas y el mapeo no cambian.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        SwitchRow(
+                            title = "Vibración al pulsar",
+                            subtitle = "Vibra al tocar los botones de los controles en pantalla",
+                            checked = settings.vibrationEnabled,
+                            onCheckedChange = viewModel::setVibration,
                         )
                         Text("Sensibilidad de cámara", style = MaterialTheme.typography.bodyMedium)
                         Row(

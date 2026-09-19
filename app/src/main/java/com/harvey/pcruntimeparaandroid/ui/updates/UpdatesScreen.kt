@@ -34,7 +34,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
+import com.harvey.pcruntimeparaandroid.ui.TgSubTopBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -52,7 +52,10 @@ import com.harvey.pcruntimeparaandroid.data.update.UpdateStatus
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun UpdatesScreen(viewModel: UpdatesViewModel = viewModel(factory = UpdatesViewModel.Factory)) {
+fun UpdatesScreen(
+    onBack: (() -> Unit)? = null,
+    viewModel: UpdatesViewModel = viewModel(factory = UpdatesViewModel.Factory),
+) {
     val report by viewModel.report.collectAsState()
     val checking by viewModel.checking.collectAsState()
     val engineBusy by viewModel.engineBusy.collectAsState()
@@ -70,14 +73,11 @@ fun UpdatesScreen(viewModel: UpdatesViewModel = viewModel(factory = UpdatesViewM
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("Actualizaciones") },
-                actions = {
-                    IconButton(onClick = viewModel::refresh, enabled = !checking) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Comprobar actualizaciones")
-                    }
-                },
-            )
+            TgSubTopBar("Actualizaciones", onBack = onBack, actions = {
+                IconButton(onClick = viewModel::refresh, enabled = !checking) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "Comprobar actualizaciones")
+                }
+            })
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { innerPadding ->

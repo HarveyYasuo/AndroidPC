@@ -50,7 +50,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import com.harvey.pcruntimeparaandroid.ui.TgSubTopBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -74,7 +74,10 @@ import com.harvey.pcruntimeparaandroid.ui.common.formatBytes
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun EnginesScreen(viewModel: EnginesViewModel = viewModel(factory = EnginesViewModel.Factory)) {
+fun EnginesScreen(
+    onBack: (() -> Unit)? = null,
+    viewModel: EnginesViewModel = viewModel(factory = EnginesViewModel.Factory),
+) {
     val ui by viewModel.ui.collectAsState()
     val installs by viewModel.installs.collectAsState()
     val profile by viewModel.profile.collectAsState()
@@ -88,14 +91,11 @@ fun EnginesScreen(viewModel: EnginesViewModel = viewModel(factory = EnginesViewM
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("Motores y descargas") },
-                actions = {
-                    IconButton(onClick = viewModel::refreshDevice, enabled = !detecting) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Redetectar dispositivo")
-                    }
-                },
-            )
+            TgSubTopBar("Motores y descargas", onBack = onBack, actions = {
+                IconButton(onClick = viewModel::refreshDevice, enabled = !detecting) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "Redetectar dispositivo")
+                }
+            })
         },
     ) { innerPadding ->
         LazyColumn(

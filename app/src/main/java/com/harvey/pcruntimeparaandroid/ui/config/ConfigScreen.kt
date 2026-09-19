@@ -25,7 +25,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
+import com.harvey.pcruntimeparaandroid.ui.TgSubTopBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -57,7 +57,7 @@ fun ConfigScreen(viewModel: ConfigViewModel = viewModel(factory = ConfigViewMode
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Configuración") }) },
+        topBar = { TgSubTopBar("Configuración") },
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier

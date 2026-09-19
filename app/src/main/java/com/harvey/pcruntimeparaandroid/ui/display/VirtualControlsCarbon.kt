@@ -75,6 +75,8 @@ fun CarbonControlsOverlay(
     input: X11Input,
     modifier: Modifier = Modifier,
     cameraSensitivity: Float = com.harvey.pcruntimeparaandroid.data.repo.DEFAULT_CAMERA_SENSITIVITY,
+    /** Vibración al pulsar los botones (se puede desactivar en Ajustes). */
+    haptics: Boolean = true,
 ) {
     BoxWithConstraints(modifier.fillMaxSize()) {
         val w = maxWidth
@@ -87,7 +89,7 @@ fun CarbonControlsOverlay(
                 .size(side)
             when (c.kind) {
                 ControlKind.BUTTON, ControlKind.MACRO, ControlKind.GESTURE ->
-                    CarbonActionButton(c, input, place)
+                    CarbonActionButton(c, input, place, haptics)
                 ControlKind.DPAD -> CarbonDpad(c, input, place)
                 ControlKind.JOYSTICK -> CarbonJoystick(c, input, place, cameraSensitivity)
                 ControlKind.MOUSE -> CarbonMouseArea(c, input, place)
@@ -98,7 +100,7 @@ fun CarbonControlsOverlay(
 
 /** Botón circular mate con pozo, cara abovedada y hundimiento al pulsar. */
 @Composable
-private fun CarbonActionButton(c: ControlBinding, input: X11Input, place: Modifier) {
+private fun CarbonActionButton(c: ControlBinding, input: X11Input, place: Modifier, haptics: Boolean = true) {
     var pressed by remember { mutableStateOf(false) }
     val keys = if (c.keys.isNotEmpty()) c.keys else listOf(carbonDefaultVk(c.label))
     val haptic = LocalHapticFeedback.current
@@ -108,7 +110,9 @@ private fun CarbonActionButton(c: ControlBinding, input: X11Input, place: Modifi
                 onPress = {
                     pressed = true
                     Thread({ input.focusGameWindow() }, "xfocus").start()
-                    runCatching { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
+                    if (haptics) {
+                        runCatching { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
+                    }
                     keys.forEach { carbonSendCode(input, it, true) }
                     tryAwaitRelease()
                     keys.forEach { carbonSendCode(input, it, false) }

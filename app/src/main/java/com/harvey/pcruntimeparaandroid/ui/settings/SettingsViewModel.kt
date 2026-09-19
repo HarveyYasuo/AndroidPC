@@ -48,6 +48,10 @@ class SettingsViewModel(
         viewModelScope.launch { settingsRepository.setDynamicColor(enabled) }
     }
 
+    fun setVibration(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setVibration(enabled) }
+    }
+
     fun setFavoritesFirst(enabled: Boolean) {
         viewModelScope.launch { settingsRepository.setFavoritesFirst(enabled) }
     }

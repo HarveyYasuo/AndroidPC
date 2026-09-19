@@ -36,7 +36,7 @@ enum class ControlsStyle(val label: String) {
     CARBON("Carbón mate");
 
     companion object {
-        fun from(value: String): ControlsStyle = entries.firstOrNull { it.name == value } ?: CLASSIC
+        fun from(value: String): ControlsStyle = entries.firstOrNull { it.name == value } ?: CARBON
     }
 }
 
@@ -51,9 +51,11 @@ data class LauncherSettings(
     /** Renderer de presentación: false = software (actual), true = GLES experimental. */
     val glesRenderer: Boolean = false,
     /** Estilo visual de los controles virtuales en sesión. */
-    val controlsStyle: ControlsStyle = ControlsStyle.CLASSIC,
+    val controlsStyle: ControlsStyle = ControlsStyle.CARBON,
     /** Multiplicador de sensibilidad de cámara (táctil y joystick derecho). */
     val cameraSensitivity: Float = DEFAULT_CAMERA_SENSITIVITY,
+    /** Vibración al pulsar los controles en pantalla. */
+    val vibrationEnabled: Boolean = true,
 )
 
 class SettingsRepository(private val context: Context) {
@@ -70,6 +72,7 @@ class SettingsRepository(private val context: Context) {
     private val glesRendererKey: Preferences.Key<Boolean> = booleanPreferencesKey("gles_renderer")
     private val controlsStyleKey: Preferences.Key<String> = stringPreferencesKey("controls_style")
     private val cameraSensitivityKey: Preferences.Key<Float> = floatPreferencesKey("camera_sensitivity")
+    private val vibrationKey: Preferences.Key<Boolean> = booleanPreferencesKey("vibration_enabled")
 
     val settings: Flow<LauncherSettings> = dataStore.data.map { prefs ->
         LauncherSettings(
@@ -81,7 +84,7 @@ class SettingsRepository(private val context: Context) {
             preloadOnStart = prefs[preloadKey] ?: true,
             telemetryEnabled = prefs[telemetryKey] ?: false,
             glesRenderer = prefs[glesRendererKey] ?: false,
-            controlsStyle = ControlsStyle.from(prefs[controlsStyleKey] ?: ControlsStyle.CLASSIC.name),
+            controlsStyle = ControlsStyle.from(prefs[controlsStyleKey] ?: ControlsStyle.CARBON.name),
             cameraSensitivity = prefs[cameraSensitivityKey] ?: DEFAULT_CAMERA_SENSITIVITY,
         )
     }
@@ -104,6 +107,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setDynamicColor(enabled: Boolean) {
         dataStore.edit { prefs -> prefs[dynamicColorKey] = enabled }
+    }
+
+    suspend fun setVibration(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[vibrationKey] = enabled }
     }
 
     suspend fun setFavoritesFirst(enabled: Boolean) {

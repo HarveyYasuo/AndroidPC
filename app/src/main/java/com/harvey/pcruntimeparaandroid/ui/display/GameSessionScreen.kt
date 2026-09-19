@@ -66,8 +66,10 @@ fun GameSessionScreen(
     controlLayout: ControlLayout? = null,
     glesRenderer: Boolean = false,
     controlsStyle: com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle =
-        com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.CLASSIC,
+        com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.CARBON,
     cameraSensitivity: Float = com.harvey.pcruntimeparaandroid.data.repo.DEFAULT_CAMERA_SENSITIVITY,
+    /** Vibración al pulsar los controles en pantalla. */
+    haptics: Boolean = true,
     onMinimize: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -137,6 +139,7 @@ fun GameSessionScreen(
                         layout = controlLayout,
                         input = input,
                         cameraSensitivity = cameraSensitivity,
+                        haptics = haptics,
                     )
             }
         }

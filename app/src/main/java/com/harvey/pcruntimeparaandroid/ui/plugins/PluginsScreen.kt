@@ -39,7 +39,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import com.harvey.pcruntimeparaandroid.ui.TgSubTopBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -60,13 +60,14 @@ import com.harvey.pcruntimeparaandroid.ui.common.formatBytes
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PluginsScreen(
+    onBack: (() -> Unit)? = null,
     viewModel: PluginsViewModel = viewModel(factory = PluginsViewModel.Factory),
 ) {
     val state by viewModel.state.collectAsState()
     var expandedId by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Plugins") }) },
+        topBar = { TgSubTopBar("Plugins", onBack = onBack) },
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(innerPadding),

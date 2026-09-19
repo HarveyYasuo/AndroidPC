@@ -1,6 +1,7 @@
 package com.harvey.pcruntimeparaandroid.ui.files
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import com.harvey.pcruntimeparaandroid.ui.TgSubTopBar
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -52,6 +53,7 @@ import com.harvey.pcruntimeparaandroid.ui.common.formatBytes
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FileManagerScreen(
+    onBack: (() -> Unit)? = null,
     viewModel: FileManagerViewModel = viewModel(factory = FileManagerViewModel.Factory),
 ) {
     val state by viewModel.state.collectAsState()
@@ -84,14 +86,11 @@ fun FileManagerScreen(
 
     Scaffold(
         topBar = {
-            androidx.compose.material3.TopAppBar(
-                title = { Text("Archivos") },
-                actions = {
-                    IconButton(onClick = { viewModel.refresh() }) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Actualizar")
-                    }
-                },
-            )
+            TgSubTopBar("Archivos", onBack = onBack, actions = {
+                IconButton(onClick = { viewModel.refresh() }) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "Actualizar")
+                }
+            })
         },
     ) { inner ->
         Column(
