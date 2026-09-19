@@ -1,0 +1,966 @@
+package com.harvey.pcruntimeparaandroid.ui.engines
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Diamond
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Help
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.ViewInAr
+import androidx.compose.material.icons.filled.WineBar
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.harvey.pcruntimeparaandroid.data.device.DeviceProfile
+import com.harvey.pcruntimeparaandroid.data.engine.CompatibilityStatus
+import com.harvey.pcruntimeparaandroid.data.engine.EngineCompatibility
+import com.harvey.pcruntimeparaandroid.data.engine.EngineKind
+import com.harvey.pcruntimeparaandroid.data.engine.EngineRelease
+import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeKitRelease
+import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeSetupComponent
+import com.harvey.pcruntimeparaandroid.data.runtime.WineStatus
+import com.harvey.pcruntimeparaandroid.ui.common.formatBytes
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EnginesScreen(viewModel: EnginesViewModel = viewModel(factory = EnginesViewModel.Factory)) {
+    val ui by viewModel.ui.collectAsState()
+    val installs by viewModel.installs.collectAsState()
+    val profile by viewModel.profile.collectAsState()
+    val detecting by viewModel.detecting.collectAsState()
+    val plan by viewModel.plan.collectAsState()
+    val runtime by viewModel.runtime.collectAsState()
+    val runtimeBusy by viewModel.runtimeBusy.collectAsState()
+    val runtimeKitInstall by viewModel.runtimeKitInstall.collectAsState()
+    val runtimeAuto by viewModel.runtimeAuto.collectAsState()
+    var uninstallTarget by remember { mutableStateOf<Pair<EngineKind, String>?>(null) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Motores y descargas") },
+                actions = {
+                    IconButton(onClick = viewModel::refreshDevice, enabled = !detecting) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Redetectar dispositivo")
+                    }
+                },
+            )
+        },
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            item {
+                DeviceCard(
+                    profile = profile,
+                    detecting = detecting,
+                    plan = plan,
+                    onCancelPlan = viewModel::cancelPlan,
+                )
+            }
+            item {
+                RuntimeGuideCard(
+                    runtime = runtime,
+                    busy = runtimeBusy,
+                    components = listOf(
+                        com.harvey.pcruntimeparaandroid.data.runtime.RuntimeSetupComponent.ROOTFS,
+                        com.harvey.pcruntimeparaandroid.data.runtime.RuntimeSetupComponent.PROOT,
+                        com.harvey.pcruntimeparaandroid.data.runtime.RuntimeSetupComponent.KIT,
+                        com.harvey.pcruntimeparaandroid.data.runtime.RuntimeSetupComponent.BOX86,
+                        com.harvey.pcruntimeparaandroid.data.runtime.RuntimeSetupComponent.WINE_BIN,
+                        com.harvey.pcruntimeparaandroid.data.runtime.RuntimeSetupComponent.WINE_LIB,
+                        com.harvey.pcruntimeparaandroid.data.runtime.RuntimeSetupComponent.WINE_I386,
+                        com.harvey.pcruntimeparaandroid.data.runtime.RuntimeSetupComponent.HANGOVER,
+                        com.harvey.pcruntimeparaandroid.data.runtime.RuntimeSetupComponent.HANGOVER_FEX,
+                        com.harvey.pcruntimeparaandroid.data.runtime.RuntimeSetupComponent.FEX,
+                        com.harvey.pcruntimeparaandroid.data.runtime.RuntimeSetupComponent.FEXROOTFS,
+                        com.harvey.pcruntimeparaandroid.data.runtime.RuntimeSetupComponent.BOX64_WINLATOR,
+                        com.harvey.pcruntimeparaandroid.data.runtime.RuntimeSetupComponent.WL_ROOTFS,
+                        com.harvey.pcruntimeparaandroid.data.runtime.RuntimeSetupComponent.WINE_ANDROID,
+                    ).mapNotNull { viewModel.runtimeComponent(it) },
+                    kitInstall = runtimeKitInstall,
+                    auto = runtimeAuto,
+                    installedVersion = viewModel::installedComponentVersion,
+                    onRefresh = viewModel::refreshRuntime,
+                    onDownload = viewModel::installRuntimeComponent,
+                    onCancel = viewModel::cancelRuntimeComponent,
+                    onDismissError = viewModel::dismissRuntimeComponentError,
+                    onConfigureAutomatically = viewModel::configureRuntimeAutomatically,
+                    onCancelAuto = viewModel::cancelRuntimeAuto,
+                    onPrepareRootfs = viewModel::prepareRootfs,
+                    onTestWine = viewModel::testWine,
+                )
+            }
+            items(ui, key = { it.kind.id }) { engine ->
+                EngineCard(
+                    engine = engine,
+                    install = installs[engine.kind.id],
+                    onInstall = { viewModel.install(engine.kind, it) },
+                    onCancel = { viewModel.cancel(engine.kind) },
+                    onDismissError = { viewModel.dismissError(engine.kind) },
+                    onActivate = { viewModel.activate(engine.kind, it) },
+                    onConfirmUninstall = { uninstallTarget = engine.kind to it },
+                    onVerify = { viewModel.verify(engine.kind, it) },
+                )
+            }
+        }
+    }
+
+    uninstallTarget?.let { (kind, version) ->
+        AlertDialog(
+            onDismissRequest = { uninstallTarget = null },
+            title = { Text("Desinstalar v$version") },
+            text = { Text("Se eliminará ${kind.displayName} v$version del dispositivo. Esta acción no se puede deshacer.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    uninstallTarget = null
+                    viewModel.uninstall(kind, version)
+                }) { Text("Desinstalar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { uninstallTarget = null }) { Text("Cancelar") }
+            },
+        )
+    }
+}
+
+// ------------------------------------------------------------------
+//  Tarjeta de detección del dispositivo y descargas inteligentes
+// ------------------------------------------------------------------
+
+@Composable
+private fun DeviceCard(
+    profile: DeviceProfile?,
+    detecting: Boolean,
+    plan: AutoPlanUi?,
+    onCancelPlan: () -> Unit,
+) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Tu dispositivo", style = MaterialTheme.typography.titleMedium)
+            if (detecting || profile == null) {
+                Text(
+                    "Detectando arquitectura, GPU, CPU, memoria y Android…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                return@Column
+            }
+
+            Row {
+                DeviceFact("Arquitectura", profile.abis.joinToString(", "), Icons.Filled.Memory, Modifier.weight(1f))
+                DeviceFact(
+                    "Procesador",
+                    "${profile.socLabel.ifBlank { "?" }} · ${profile.cores} núc.",
+                    Icons.Filled.Settings,
+                    Modifier.weight(1f),
+                )
+            }
+            Row {
+                DeviceFact("GPU", profile.gpuLabel.ifBlank { "desconocida" }, Icons.Filled.Diamond, Modifier.weight(1f))
+                DeviceFact("RAM", formatBytes(profile.totalMemoryBytes), Icons.Filled.Storage, Modifier.weight(1f))
+            }
+            Row {
+                DeviceFact("Android", profile.androidLabel, Icons.Filled.Android, Modifier.weight(1f))
+            }
+
+            HorizontalDivider()
+
+            if (plan?.isRunning == true) {
+                val p = plan
+                Text(
+                    text = "Descarga ${p.done}/${p.total} · ${p.currentKind?.displayName ?: ""}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                LinearProgressIndicator(
+                    progress = { if (p.total > 0) p.done.toFloat() / p.total else 0f },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(onClick = onCancelPlan) { Text("Cancelar descargas") }
+            } else {
+                Text(
+                    "Información de hardware actualizada.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------
+//  Kit de ejecución (PRoot + rootfs + binarios) — guía visual
+// ------------------------------------------------------------------
+
+@Composable
+private fun RuntimeGuideCard(
+    runtime: WineStatus?,
+    busy: Boolean,
+    components: List<RuntimeKitRelease>,
+    kitInstall: RuntimeKitInstallUi?,
+    auto: RuntimeAutoUi?,
+    installedVersion: (RuntimeKitRelease) -> String?,
+    onRefresh: () -> Unit,
+    onDownload: (RuntimeKitRelease) -> Unit,
+    onCancel: (RuntimeKitRelease) -> Unit,
+    onDismissError: () -> Unit,
+    onConfigureAutomatically: () -> Unit,
+    onCancelAuto: () -> Unit,
+    onPrepareRootfs: () -> Unit = {},
+    onTestWine: () -> Unit = {},
+) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Kit de ejecución", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Lo necesario para arrancar juegos: PRoot + rootfs glibc + binarios Wine/Box64.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                OutlinedButton(onClick = onRefresh, enabled = !busy) {
+                    Icon(
+                        Icons.Filled.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Comprobar")
+                }
+            }
+
+            val s = runtime
+            when {
+                s == null && !busy -> Text(
+                    "No se ha podido comprobar el estado todavía.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                busy && s == null -> Text(
+                    "Comprobando el entorno…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                else -> {
+                    RuntimeLine(
+                        "PRoot",
+                        ok = s!!.prootReady,
+                        okText = "ejecutable presente",
+                        koText = "falta el binario PRoot",
+                    )
+                    RuntimeLine(
+                        "RootFS",
+                        ok = s.rootfsReady,
+                        okText = "sistema glibc",
+                        koText = "faltan archivos del sistema",
+                        path = s.rootfsPath,
+                    )
+                    RuntimeLine(
+                        "Box64",
+                        ok = s.box64Version != null,
+                        okText = s.box64Version ?: "",
+                        koText = "sin binario box64",
+                    )
+                    RuntimeLine(
+                        "Wine",
+                        ok = s.wineVersion != null,
+                        okText = s.wineVersion ?: "en rootfs",
+                        koText = "sin binario wine/wineboot",
+                    )
+                    RuntimeLine(
+                        "Entorno amd64",
+                        ok = s.amd64Ready,
+                        okText = "libc6:amd64 listo",
+                        koText = "faltan librerías x86_64",
+                    )
+                }
+            }
+
+            HorizontalDivider()
+
+            RuntimeAutoSection(
+                auto = auto,
+                onConfigureAutomatically = onConfigureAutomatically,
+                onCancelAuto = onCancelAuto,
+                onPrepareRootfs = onPrepareRootfs,
+                onTestWine = onTestWine,
+            )
+
+            components.forEach { release ->
+                RuntimeKitDownloadSection(
+                    release = release,
+                    installedVersion = installedVersion(release),
+                    install = kitInstall?.takeIf { it.version == release.version },
+                    onDownload = { onDownload(release) },
+                    onCancel = { onCancel(release) },
+                    onDismissError = onDismissError,
+                )
+            }
+
+            HorizontalDivider()
+
+            Surface(
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Filled.Help,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
+                        Text(
+                            "Dónde va cada pieza",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(start = 6.dp),
+                        )
+                    }
+                    val base = s?.rootfsPath ?: "<datos de la aplicación>/runtime"
+                    GuideStep("1", "RootFS (sistema glibc con bin, lib64 o lib, proc)", "$base/rootfs")
+                    GuideStep(
+                        "2",
+                        "Binario PRoot para tu arquitectura (dado de alta como ejecutable)",
+                        "$base/proot-dist/root/bin/proot",
+                    )
+                    GuideStep(
+                        "3",
+                        "Binarios compilados de Box64, Box86 y Wine (para el rootfs)",
+                        "$base/usr/bin/box64 · $base/usr/bin/box86 · $base/usr/bin/wine64",
+                    )
+                    Text(
+                        "Pulsa «Configurar automáticamente» para descargar e instalar las piezas que falten " +
+                            "en orden (RootFS → PRoot → binarios Wine/Box64) con verificación SHA-256. " +
+                            "Cada pieza puede instalarse también por separado desde las tarjetas de arriba.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Botón de despliegue automático del kit (RootFS → PRoot → binarios).
+ */
+@Composable
+private fun RuntimeAutoSection(
+    auto: RuntimeAutoUi?,
+    onConfigureAutomatically: () -> Unit,
+    onCancelAuto: () -> Unit,
+    onPrepareRootfs: () -> Unit,
+    onTestWine: () -> Unit,
+) {
+    val running = auto?.isRunning == true
+    var showAdvanced by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    Surface(
+        color = if (running) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "Preparar Todo",
+                style = MaterialTheme.typography.labelLarge,
+            )
+            when {
+                running -> {
+                    val done = auto?.done ?: 0
+                    val total = auto?.total ?: 0
+                    val current = auto?.current
+                    if (current != null) {
+                        Text(
+                            "Descargando e instalando $current…",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { if (total == 0) 0f else done.toFloat() / total },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        if (auto?.isDone == true) "Configuración finalizada" else "$done de $total piezas listas",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    
+                    if (auto?.log?.isNotEmpty() == true) {
+                        val scrollState = rememberScrollState()
+                        androidx.compose.runtime.LaunchedEffect(auto.log.size) {
+                            scrollState.animateScrollTo(scrollState.maxValue)
+                        }
+                        Surface(
+                            color = androidx.compose.ui.graphics.Color.Black,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 120.dp, max = 320.dp)
+                                .padding(top = 8.dp)
+                        ) {
+                            SelectionContainer {
+                                androidx.compose.foundation.layout.Box(
+                                    modifier = Modifier.verticalScroll(scrollState)
+                                ) {
+                                    Text(
+                                        text = auto.log.joinToString("\n"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                        color = androidx.compose.ui.graphics.Color.Green,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    TextButton(
+                        onClick = onCancelAuto, 
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Text(if (auto?.isDone == true) "Cerrar" else "Cancelar")
+                    }
+                }
+                else -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "Cada pieza se instala por separado con su tarjeta de arriba. " +
+                                "Estos son los pasos del entorno y las pruebas:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedButton(onClick = onPrepareRootfs, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Preparar RootFS (amd64 + wine64)")
+                        }
+                        OutlinedButton(onClick = onTestWine, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Probar Wine")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Descarga e instalación de un componente del kit de ejecución
+ * ([RuntimeKitRelease]) desde su release, con verificación SHA-256.
+ */
+@Composable
+private fun RuntimeKitDownloadSection(
+    release: RuntimeKitRelease,
+    installedVersion: String?,
+    install: RuntimeKitInstallUi?,
+    onDownload: () -> Unit,
+    onCancel: () -> Unit,
+    onDismissError: () -> Unit,
+) {
+    when {
+        install?.error != null -> {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Error al instalar ${release.kind.label}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    Text(
+                        text = install.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    TextButton(onClick = onDismissError) { Text("Cerrar") }
+                }
+            }
+        }
+        install != null -> {
+            Text(
+                text = "${release.kind.label} · ${install.stage} (v${install.version})",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (install.fraction != null) {
+                LinearProgressIndicator(
+                    progress = { install.fraction },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onCancel) { Text("Cancelar") }
+            }
+        }
+        release.url.isBlank() -> {
+            Text(
+                "${release.kind.label} (v${release.version}) — aún no tiene enlace de descarga.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        installedVersion != null && installedVersion == release.version -> {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "${release.kind.label} instalado",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    Text(
+                        text = "Pieza lista · versión $installedVersion",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+            }
+        }
+        installedVersion != null -> {
+            Surface(
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "${release.kind.label} desactualizado",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
+                        Text(
+                            text = "Instalada $installedVersion → disponible v${release.version}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
+                    }
+                    Button(onClick = onDownload) { Text("Actualizar") }
+                }
+            }
+        }
+        else -> {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "${release.kind.label} (v${release.version})",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    Text(
+                        if (release.sizeBytes > 0)
+                            "Precompilado · ${formatBytes(release.sizeBytes)} · verificación SHA-256"
+                        else
+                            "Pieza esencial del kit de ejecución",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Button(onClick = onDownload) {
+                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Descargar")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RuntimeLine(label: String, ok: Boolean, okText: String, koText: String, path: String? = null) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            imageVector = if (ok) Icons.Filled.CheckCircle else Icons.Filled.Warning,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+            tint = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+        )
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.padding(start = 8.dp).align(Alignment.CenterVertically),
+        )
+        Column(Modifier.weight(1f).padding(start = 8.dp)) {
+            Text(
+                if (ok) okText else koText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (path != null) {
+                Text(
+                    path,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuideStep(number: String, what: String, where: String) {
+    Row(Modifier.fillMaxWidth()) {
+        Text(
+            number,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onTertiaryContainer,
+        )
+        Column(Modifier.padding(start = 8.dp)) {
+            Text(
+                what,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+            Text(
+                where,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+        }
+    }
+}
+
+// ------------------------------------------------------------------
+//  Tarjeta de un motor
+// ------------------------------------------------------------------
+
+@Composable
+private fun EngineCard(
+    engine: EngineUi,
+    install: InstallUi?,
+    onInstall: (EngineRelease) -> Unit,
+    onCancel: () -> Unit,
+    onDismissError: () -> Unit,
+    onActivate: (String) -> Unit,
+    onConfirmUninstall: (String) -> Unit,
+    onVerify: (String) -> Unit,
+) {
+    val compat = engine.compat
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = kindIcon(engine.kind),
+                    contentDescription = null,
+                    modifier = Modifier.size(32.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Column(
+                    Modifier.padding(start = 12.dp).weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(engine.kind.displayName, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = engine.kind.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (engine.hasUpdate) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.padding(start = 8.dp),
+                    ) {
+                        Text(
+                            text = "Actualización",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            CompatibilityChip(compat)
+
+            if (engine.activeVersion != null) {
+                Text(
+                    text = "Activo: ${engine.activeVersion}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+
+            if (engine.installed.isNotEmpty()) {
+                HorizontalDivider()
+                Text("Instaladas", style = MaterialTheme.typography.labelLarge)
+                engine.installed.forEach { version ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !version.isActive) { onActivate(version.version) },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = version.isActive,
+                            onClick = { onActivate(version.version) },
+                        )
+                        Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                            Text("v${version.version}", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = "${formatBytes(version.sizeBytes)} · ${
+                                    if (version.verifiedAt > 0) "verificado" else "sin verificar"
+                                }",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(onClick = { onVerify(version.version) }) {
+                            Text("Verificar", style = MaterialTheme.typography.labelMedium)
+                        }
+                        IconButton(onClick = { onConfirmUninstall(version.version) }) {
+                            Icon(
+                                imageVector = Icons.Filled.Delete,
+                                contentDescription = "Desinstalar v${version.version}",
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+            }
+
+            when {
+                compat.isSupported -> {
+                    val pending = engine.releases.filter { release ->
+                        engine.installed.none { it.version == release.version }
+                    }
+                    if (pending.isNotEmpty()) {
+                        Text("Otras versiones", style = MaterialTheme.typography.labelLarge)
+                        pending.forEach { release ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("v${release.version}", style = MaterialTheme.typography.bodyLarge)
+                                    Text(
+                                        text = "${release.format.label} · ${
+                                            if (release.sizeBytes > 0) formatBytes(release.sizeBytes) else "tamaño desconocido"
+                                        }",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Button(onClick = { onInstall(release) }) {
+                                    Text(if (release.version == engine.latest?.version) "Actualizar" else "Descargar")
+                                }
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "No compatible con tu dispositivo",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                            Text(
+                                text = compat.detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
+                    }
+                }
+            }
+
+            install?.let { state ->
+                HorizontalDivider()
+                if (state.error != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Error al instalar v${state.version}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                            Text(
+                                text = state.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                            TextButton(onClick = onDismissError) {
+                                Text("Cerrar")
+                            }
+                        }
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "v${state.version} · ${state.stage}",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onCancel) { Text("Cancelar") }
+                    }
+                    if (state.fraction != null) {
+                        LinearProgressIndicator(
+                            progress = { state.fraction },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeviceFact(title: String, value: String, icon: ImageVector, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.Top,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = MaterialTheme.colorScheme.primary,
+        )
+        Column(Modifier.padding(start = 6.dp)) {
+            Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun CompatibilityChip(compat: EngineCompatibility) {
+    val container = when (compat.status) {
+        CompatibilityStatus.REQUIRED -> MaterialTheme.colorScheme.primaryContainer
+        CompatibilityStatus.RECOMMENDED -> MaterialTheme.colorScheme.secondaryContainer
+        CompatibilityStatus.OPTIONAL -> MaterialTheme.colorScheme.surfaceVariant
+        CompatibilityStatus.NOT_SUPPORTED -> MaterialTheme.colorScheme.errorContainer
+    }
+    val content = when (compat.status) {
+        CompatibilityStatus.REQUIRED -> MaterialTheme.colorScheme.onPrimaryContainer
+        CompatibilityStatus.RECOMMENDED -> MaterialTheme.colorScheme.onSecondaryContainer
+        CompatibilityStatus.OPTIONAL -> MaterialTheme.colorScheme.onSurfaceVariant
+        CompatibilityStatus.NOT_SUPPORTED -> MaterialTheme.colorScheme.onErrorContainer
+    }
+    Surface(color = container, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = statusLabel(compat.status),
+                style = MaterialTheme.typography.labelSmall,
+                color = content,
+            )
+            Text(
+                text = " — ${compat.summary}",
+                style = MaterialTheme.typography.bodySmall,
+                color = content,
+                modifier = Modifier.padding(start = 6.dp),
+            )
+        }
+    }
+}
+
+private fun statusLabel(status: CompatibilityStatus): String = when (status) {
+    CompatibilityStatus.REQUIRED -> "Requerido"
+    CompatibilityStatus.RECOMMENDED -> "Recomendado"
+    CompatibilityStatus.OPTIONAL -> "Opcional"
+    CompatibilityStatus.NOT_SUPPORTED -> "No compatible"
+}
+
+private fun kindIcon(kind: EngineKind): ImageVector = when (kind) {
+    EngineKind.WINE -> Icons.Filled.WineBar
+    EngineKind.BOX64 -> Icons.Filled.Memory
+    EngineKind.DXVK -> Icons.Filled.Layers
+    EngineKind.VKD3D -> Icons.Filled.Bolt
+    EngineKind.MESA -> Icons.Filled.ViewInAr
+    EngineKind.TURNIP -> Icons.Filled.Palette
+}

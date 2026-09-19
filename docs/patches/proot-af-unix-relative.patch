@@ -1,0 +1,28 @@
+Fix PRoot AF_UNIX relative socket paths (wineserver "bind: Permission denied").
+
+Wine's wineserver does chdir(server_dir) and then bind()s a socket with a
+RELATIVE sun_path ("socket"). PRoot translates that relative path to an
+absolute host path and writes it into sockaddr_un.sun_path; when it exceeds
+108 bytes it tries a temporary binding, which fails and surfaces as
+"wineserver: bind: Permission denied".
+
+Keeping the relative path untouched lets the kernel resolve it against the
+(already translated) cwd.
+
+--- a/src/syscall/socket.c
++++ b/src/syscall/socket.c
+@@ -104,6 +104,13 @@
+ 	status = read_sockaddr_un(tracee, &sockaddr, sizeof(sockaddr), user_path, *address, size);
+ 	if (status <= 0)
+ 		return status;
+ 
++	/* AF_UNIX con ruta RELATIVA (Wine usa "socket" tras chdir(server_dir)):
++	 * no traducir; el kernel lo resuelve contra el cwd, que PRoot ya tradujo
++	 * en el chdir. Traducirlo a absoluto superaba sun_path (108 B) y rompia
++	 * el bind de wineserver con EACCES. */
++	if (user_path[0] != '/')
++		return 0;
++
+ 	status = translate_path(tracee, host_path, AT_FDCWD, user_path, true);
+ 	if (status < 0)
+ 		return status;

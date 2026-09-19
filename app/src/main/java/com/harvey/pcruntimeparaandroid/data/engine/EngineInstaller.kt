@@ -1,0 +1,250 @@
+package com.harvey.pcruntimeparaandroid.data.engine
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.archivers.zip.ZipArchiveInputStream
+import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
+import org.apache.commons.compress.compressors.zstandard.ZstdCompressorInputStream
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Descarga, verifica y descomprime componentes de forma atómica.
+ *
+ * Flujo:
+ *  1. Descarga el artefacto a un fichero temporal con progreso parcial.
+ *  2. Verifica su suma SHA-256 cuando el catálogo la expone.
+ *  3. Descomprime a un directorio temporal (`engines/.tmp-*`).
+ *  4. Renombra el directorio temporal al destino final `engines/<kind>/<version>`.
+ *
+ * Cualquier fallo intermedio limpia los restos, de modo que el estado
+ * instalado siempre es completo.
+ */
+class EngineInstaller(private val context: Context) {
+
+    val enginesRoot: File
+        get() = File(context.filesDir, "engines").apply { mkdirs() }
+
+    fun engineDir(kind: String, version: String): File = File(enginesRoot, "$kind/$version")
+
+    fun isInstalled(kind: String, version: String): Boolean = engineDir(kind, version).exists()
+
+    /** Bytes ocupados en disco por una versión instalada (0 si no existe). */
+    fun installedSize(kind: String, version: String): Long {
+        val dir = engineDir(kind, version)
+        if (!dir.exists()) return 0L
+        return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }
+
+    private val cancelled = ConcurrentHashMap<String, AtomicBoolean>()
+
+    fun cancel(kind: String, version: String) {
+        val flag = cancelled.computeIfAbsent(key(kind, version)) { AtomicBoolean() }
+        flag.set(true)
+    }
+
+    /**
+     * Instala (descarga + verifica + descomprime) la [release].
+     * Devuelve el [File] del directorio de instalación.
+     */
+    suspend fun install(release: EngineRelease, onProgress: (EngineInstallProgress) -> Unit): File =
+        withContext(Dispatchers.IO) {
+            val key = key(release.kind, release.version)
+            cancelled.put(key, AtomicBoolean(false))
+
+            val target = engineDir(release.kind, release.version)
+            val tmpDir = File(enginesRoot, ".tmp-${release.kind}-${release.version}-${System.currentTimeMillis()}")
+            var archive: File? = null
+            try {
+                if (target.exists()) throw EngineException("La versión ${release.version} ya está instalada")
+
+                archive = File.createTempFile("download", ".bin", context.cacheDir)
+
+                onProgress(EngineInstallProgress(release.kind, release.version, "Descargando ${release.url}", null))
+                val downloadFraction = download(release.url, archive) { written, total ->
+                    throwIfCancelled(key)
+                    val fraction = if (total > 0) (written.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+                    onProgress(
+                        EngineInstallProgress(
+                            kind = release.kind,
+                            version = release.version,
+                            stage = "Descargando ${release.format.label}",
+                            fraction = fraction,
+                        )
+                    )
+                }
+
+                if (release.sha256.isNotBlank()) {
+                    onProgress(EngineInstallProgress(release.kind, release.version, "Verificando suma SHA-256", 1f))
+                    throwIfCancelled(key)
+                    val actual = sha256(archive)
+                    if (!actual.equals(release.sha256, ignoreCase = true)) {
+                        throw EngineException(
+                            "Checksum incorrecto.\nEsperado: ${release.sha256}\nObtenido: $actual"
+                        )
+                    }
+                }
+
+                onProgress(EngineInstallProgress(release.kind, release.version, "Descomprimiendo paquete", 1f))
+                throwIfCancelled(key)
+                extract(release.format, archive, tmpDir)
+
+                throwIfCancelled(key)
+
+                target.parentFile?.mkdirs()
+                if (!tmpDir.renameTo(target)) {
+                    if (!tmpDir.copyRecursively(target, overwrite = true)) {
+                        throw EngineException("No se pudo mover el paquete a su destino")
+                    }
+                }
+
+                File(target, ENGINE_MANIFEST).writeText(
+                    buildString {
+                        appendLine("kind=${release.kind}")
+                        appendLine("version=${release.version}")
+                        appendLine("url=${release.url}")
+                        appendLine("sha256=${release.sha256}")
+                        appendLine("size=${downloadFraction.toLong()}")
+                    }
+                )
+                target
+            } finally {
+                archive?.delete()
+                tmpDir.deleteRecursively()
+                cancelled.remove(key)
+            }
+        }
+
+    // ------------------------------------------------------------------
+    //  Descarga con progreso y cancelación
+    // ------------------------------------------------------------------
+
+    private fun download(url: String, destination: File, onProgress: (Long, Long) -> Unit): Long {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        connection.apply {
+            connectTimeout = 15_000
+            readTimeout = 120_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "PCRuntimeParaAndroid/0.1")
+        }
+        return try {
+            val code = connection.responseCode
+            if (code !in 200..299) throw EngineException("Error de descarga HTTP $code")
+            val total = connection.contentLengthLong
+            val input = connection.inputStream
+            destination.outputStream().use { out -> input.use { it.copyBounded(out, onProgress, total) } }
+            total
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun InputStream.copyBounded(out: FileOutputStream, onProgress: (Long, Long) -> Unit, total: Long): Long {
+        val buffer = ByteArray(16 * 1024)
+        var written = 0L
+        while (true) {
+            val n = read(buffer)
+            if (n < 0) break
+            out.write(buffer, 0, n)
+            written += n
+            onProgress(written, total)
+        }
+        return written
+    }
+
+    // ------------------------------------------------------------------
+    //  Extracción (tar.gz / tar.zst / zip) con guardas de ruta
+    // ------------------------------------------------------------------
+
+    private fun extract(format: EngineRelease.ArchiveFormat, archive: File, dest: File) {
+        dest.mkdirs()
+        val input = BufferedInputStream(FileInputStream(archive))
+        when (format) {
+            EngineRelease.ArchiveFormat.TAR_GZ ->
+                extractTar(GzipCompressorInputStream(input), dest)
+            EngineRelease.ArchiveFormat.TAR_ZST ->
+                extractTar(ZstdCompressorInputStream(input), dest)
+            EngineRelease.ArchiveFormat.ZIP -> {
+                ZipArchiveInputStream(input).use { zip ->
+                    while (true) {
+                        val entry = zip.nextEntry ?: break
+                        if (!zip.canReadEntryData(entry)) continue
+                        val isDir = entry.isDirectory || entry.name.endsWith("/")
+                        val target = safeResolve(dest, entry.name)
+                        if (isDir) target.mkdirs()
+                        else {
+                            target.parentFile?.mkdirs()
+                            FileOutputStream(target).use { out -> zip.copyTo(out) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun extractTar(decompressed: InputStream, dest: File) {
+        decompressed.use { dec ->
+            TarArchiveInputStream(dec).use { tar ->
+                var entry = tar.nextEntry
+                while (entry != null) {
+                    val target = safeResolve(dest, entry.name)
+                    if (entry.isDirectory) target.mkdirs()
+                    else {
+                        target.parentFile?.mkdirs()
+                        FileOutputStream(target).use { out -> tar.copyTo(out) }
+                    }
+                    entry = tar.nextEntry
+                }
+            }
+        }
+    }
+
+    private fun safeResolve(dest: File, name: String): File {
+        val cleaned = name.replace('\\', '/')
+        if (cleaned.startsWith("/")) throw EngineException("Ruta absoluta no permitida en el paquete")
+        val parts = cleaned.split('/').filter { it.isNotEmpty() && it != "." }
+        if (parts.any { it == ".." }) throw EngineException("Ruta insegura en el paquete")
+        val resolved = parts.fold(dest) { acc, part -> File(acc, part) }
+        if (!resolved.canonicalPath.startsWith(dest.canonicalPath)) {
+            throw EngineException("Ruta insegura en el paquete")
+        }
+        return resolved
+    }
+
+    // ------------------------------------------------------------------
+    //  SHA-256
+    // ------------------------------------------------------------------
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buffer = ByteArray(16 * 1024)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                digest.update(buffer, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun throwIfCancelled(key: String) {
+        if (cancelled[key]?.get() == true) throw EngineCancelledException()
+    }
+
+    private fun key(kind: String, version: String): String = "$kind::$version"
+
+    companion object {
+        private const val ENGINE_MANIFEST = ".engine-manifest"
+    }
+}

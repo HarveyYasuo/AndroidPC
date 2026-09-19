@@ -1,0 +1,261 @@
+package com.harvey.pcruntimeparaandroid.ui.settings
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.harvey.pcruntimeparaandroid.BuildConfig
+import com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle
+import com.harvey.pcruntimeparaandroid.data.repo.MAX_CAMERA_SENSITIVITY
+import com.harvey.pcruntimeparaandroid.data.repo.MIN_CAMERA_SENSITIVITY
+import com.harvey.pcruntimeparaandroid.data.repo.ThemeMode
+import com.harvey.pcruntimeparaandroid.ui.common.formatBytes
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(viewModel: SettingsViewModel = viewModel(factory = SettingsViewModel.Factory)) {
+    val settings by viewModel.settings.collectAsState()
+    val state by viewModel.state.collectAsState()
+
+    Scaffold(
+        topBar = { TopAppBar(title = { Text("Ajustes") }) },
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            item {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = "Apariencia",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.padding(start = 8.dp),
+                            )
+                        }
+                        Text("Tema", style = MaterialTheme.typography.bodyMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(ThemeModeLabel(ThemeMode.SYSTEM, "Sistema"), ThemeModeLabel(ThemeMode.LIGHT, "Claro"), ThemeModeLabel(ThemeMode.DARK, "Oscuro")).forEach { item ->
+                                FilterChip(
+                                    selected = settings.themeMode == item.mode,
+                                    onClick = { viewModel.setThemeMode(item.mode) },
+                                    label = { Text(item.label) },
+                                )
+                            }
+                        }
+                        SwitchRow(
+                            title = "Colores dinámicos",
+                            subtitle = "Usa los colores del fondo de pantalla (Android 12+)",
+                            checked = settings.dynamicColor,
+                            onCheckedChange = viewModel::setDynamicColor,
+                        )
+                        SwitchRow(
+                            title = "Favoritos primero",
+                            subtitle = "Ordena la biblioteca mostrando primero los favoritos",
+                            checked = settings.favoritesFirst,
+                            onCheckedChange = viewModel::setFavoritesFirst,
+                        )
+                        Text("Estilo de controles en juego", style = MaterialTheme.typography.bodyMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                ControlsStyle.CLASSIC to "Clásico",
+                                ControlsStyle.CARBON to "Carbón mate",
+                            ).forEach { (style, label) ->
+                                FilterChip(
+                                    selected = settings.controlsStyle == style,
+                                    onClick = { viewModel.setControlsStyle(style) },
+                                    label = { Text(label) },
+                                )
+                            }
+                        }
+                        Text(
+                            text = "El estilo es solo visual: las teclas y el mapeo no cambian.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text("Sensibilidad de cámara", style = MaterialTheme.typography.bodyMedium)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Slider(
+                                value = settings.cameraSensitivity,
+                                onValueChange = viewModel::setCameraSensitivity,
+                                valueRange = MIN_CAMERA_SENSITIVITY..MAX_CAMERA_SENSITIVITY,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = String.format("%.2f", settings.cameraSensitivity),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        Text(
+                            text = "Afecta al táctil y al joystick derecho (cámara).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            item {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = "Caché",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.padding(start = 8.dp),
+                            )
+                        }
+                        Text(
+                            text = "Las caches regenerables se limpian solas cuando hace falta espacio.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        state.categories.forEach { category ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(category.label, style = MaterialTheme.typography.bodyLarge)
+                                    Text(
+                                        text = formatBytes(category.sizeBytes) +
+                                            (if (category.fileCount > 0) " · ${category.fileCount} archivos" else ""),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (category.sizeBytes > 0) {
+                                    TextButton(onClick = { viewModel.clearCategory(category.key) }) {
+                                        Text("Limpiar")
+                                    }
+                                }
+                            }
+                        }
+                        Button(onClick = viewModel::clearAllCaches, enabled = state.categories.any { it.sizeBytes > 0 }) {
+                            Icon(Icons.Filled.Delete, contentDescription = null)
+                            Text("Limpiar todas las caches")
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Speed, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = "Rendimiento",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.padding(start = 8.dp),
+                            )
+                        }
+                        SwitchRow(
+                            title = "Precargar lanzamientos",
+                            subtitle = "Copia los ejecutables favoritos al arrancar para lanzarlos al instante",
+                            checked = settings.preloadOnStart,
+                            onCheckedChange = viewModel::setPreloadOnStart,
+                        )
+                        SwitchRow(
+                            title = "Escaneo automático",
+                            subtitle = "Detecta juegos nuevos al abrir la app",
+                            checked = settings.autoScanOnStart,
+                            onCheckedChange = viewModel::setAutoScan,
+                        )
+                        SwitchRow(
+                            title = "Renderer GLES (experimental)",
+                            subtitle = "Sube el frame a una textura GPU en vez de pintarlo por software. " +
+                                "Medido en este dispositivo: mismo coste total, por eso está desactivado. " +
+                                "Actívalo solo para comparar.",
+                            checked = settings.glesRenderer,
+                            onCheckedChange = viewModel::setGlesRenderer,
+                        )
+                    }
+                }
+            }
+
+            item {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = "Acerca de",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.padding(start = 8.dp),
+                            )
+                        }
+                        Text("PC Runtime para Android", style = MaterialTheme.typography.titleSmall)
+                        Text("Versión ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "Launcher mediante Wine, Box64, DXVK, VKD3D-Proton y Mesa (Turnip/Zink).",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+private data class ThemeModeLabel(val mode: ThemeMode, val label: String)

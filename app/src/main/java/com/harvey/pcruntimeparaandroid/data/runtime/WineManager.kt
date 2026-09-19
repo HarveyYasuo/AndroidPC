@@ -1,0 +1,1358 @@
+package com.harvey.pcruntimeparaandroid.data.runtime
+
+import com.harvey.pcruntimeparaandroid.data.audio.PulseAudioManager
+import com.harvey.pcruntimeparaandroid.data.db.GameProfileEntity
+import com.harvey.pcruntimeparaandroid.data.display.DisplayConfig
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+
+/**
+ * Orquesta las operaciones de Wine/Box64 sobre PRoot:
+ *
+ * - [createPrefix] — inicializa un prefijo con `wineboot -i`.
+ * - [importRegistry] — aplica ediciones de registro con `wine reg import`.
+ * - [installOverlays] — copia DXVK/VKD3D a system32/syswow64 del prefijo.
+ * - [launchGame] — lanza un EXE del host bajo `proot -0 -r rootfs`.
+ *
+ * Layout dentro del rootfs: los motores se montan en `/engines`, el prefijo en
+ * `/prefix` y la carpeta del juego en `/game` (bind mounts del host).
+ *
+ * Box64: caché de traducción persistente en <prefijo>/.box64, nivel de log
+ * configurable y variables `BOX64_*` extra por juego. Cada salida de los
+ * procesos se anota en `filesDir/logs/<prefijo>.log`.
+ */
+class WineManager(
+    private val resolver: RuntimeResolver,
+    private val runner: WineRunner,
+    private val installer: RuntimeKitInstaller,
+    /** Variables de entorno aportadas por plugins activos (p.ej. HUD de FPS). */
+    private val pluginEnvProvider: (() -> Map<String, String>)? = null,
+) {
+    /** Servidor PulseAudio (AAudio) para el audio de Wine en Android. */
+    private val pulseAudio = PulseAudioManager(resolver.context, resolver)
+
+    /** Arranca el servidor de audio (idempotente). */
+    fun startAudio(): Boolean = runCatching { pulseAudio.start() }.getOrDefault(false)
+
+    fun stopAudio() = runCatching { pulseAudio.stop() }
+
+    suspend fun status(): WineStatus {
+        ensureProotTmpDir()
+        installer.repairExecutableBits()
+        return resolver.status()
+    }
+
+    /**
+     * Mata procesos huérfanos de sesiones anteriores (Xvfb, wineserver, wine…)
+     * que, al no morir con la app, mantienen ocupado el display :0 y rompen el
+     * siguiente arranque. Usa `/proc` para no depender de `pkill`.
+     */
+    suspend fun killRuntimeLeftovers() {
+        // Se hace desde el propio proceso (no vía `sh` del invitado) porque a
+        // targetSdk >= 29 no se puede execve() ningún binario de app_data_file.
+        val myUid = android.os.Process.myUid()
+        val myPid = android.os.Process.myPid()
+        // Además del wrapper de PRoot y Box64, hay que matar los procesos Wine
+        // con nombre de ejecutable (`services.exe`, `explorer.exe`,
+        // `plugplay.exe`, el propio juego…): heredan el pipe de salida del
+        // proceso lanzado, de modo que si sobreviven el lector nunca ve EOF y la
+        // sesión no termina. Por eso se compara también la línea de comandos.
+        val names = setOf(
+            "Xvfb", "wineserver", "wine", "wine64", "box64",
+            "libproot.so", "libproot_loader.so", "proot",
+        )
+        val markers = listOf("wine", "winlator", "box64", "xvfb", "proot")
+        File("/proc").listFiles()?.forEach { p ->
+            val pid = p.name.toIntOrNull() ?: return@forEach
+            if (pid == myPid) return@forEach
+            val comm = runCatching { File(p, "comm").readText().trim() }.getOrNull() ?: return@forEach
+            // No matar el servidor de audio de la app.
+            if (comm == "libpulseaudio.so") return@forEach
+            val uid = runCatching {
+                File(p, "status").readLines()
+                    .firstOrNull { it.startsWith("Uid:") }
+                    ?.split('\t', ' ')
+                    ?.filter { it.isNotBlank() }
+                    ?.getOrNull(1)
+                    ?.toIntOrNull()
+            }.getOrNull()
+            if (uid != myUid) return@forEach
+            val byName = comm in names
+            val byCmdline = runCatching {
+                val cmd = File(p, "cmdline").readBytes().toString(Charsets.UTF_8).lowercase()
+                markers.any { it in cmd }
+            }.getOrDefault(false)
+            if (byName || byCmdline) runCatching { android.os.Process.sendSignal(pid, 9) }
+        }
+    }
+
+    /** Crea el directorio `runtime/proot-tmp` que usa PRoot (PROOT_TMP_DIR). */
+    private fun ensureProotTmpDir(): File {
+        val dir = File(resolver.runtimeDir, "proot-tmp")
+        dir.mkdirs()
+        return dir
+    }
+
+    suspend fun resolve(): ResolvedEngine = resolver.resolveEngine()
+
+    // ------------------------------------------------------------------
+    //  Servidor X embebido (Xvfb)
+    // ------------------------------------------------------------------
+
+    /**
+     * Comando PRoot que arranca Xvfb sobre el mismo contenedor que Wine.
+     *
+     * El framebuffer se publica con `-fbdir /tmp/xdisplay` (host:
+     * `runtime/tmp/xdisplay`) para leerlo por `mmap` sin pasar por el protocolo
+     * X. `-noreset` evita que el servidor se reinicie cuando wineserver cierra y
+     * `-ac`/`-nolisten tcp` restringen el acceso al propio contenedor.
+     */
+    fun xserverCommand(config: DisplayConfig): List<String> {
+        val fbDir = File(resolver.runtimeDir, "tmp/xdisplay")
+        fbDir.mkdirs()
+        return prootBase("xserver", emptyList(), "/tmp").apply {
+            add("/usr/bin/Xvfb")
+            add(config.displayEnv)
+            add("-ac")
+            add("-noreset")
+            add("-nolisten"); add("tcp")
+            add("-screen"); add("0"); add(config.screenSpec)
+            add("-fbdir"); add("/tmp/xdisplay")
+            add("-dpi"); add(config.dpi.toString())
+        }
+    }
+
+    /**
+     * Entorno del servidor X. Reutiliza el del kit pero quita `LD_PRELOAD`
+     * (libandroid-shmem es bionic y Xvfb es un binario glibc del RootFS).
+     */
+    fun xserverEnv(): Map<String, String> =
+        envFor(null).toMutableMap().apply { remove("LD_PRELOAD") }
+
+    // ------------------------------------------------------------------
+    //  Construcción de comandos PRoot
+    // ------------------------------------------------------------------
+
+    private suspend fun resolvedOrThrow(): ResolvedEngine {
+        val r = resolver.resolveEngine()
+        if (r.ready) return r
+        val missing = buildList {
+            if (r.wine64 == null && r.hangoverWine == null) add("Wine")
+            if (r.wine64 != null && r.box64 == null && r.fex == null) add("Emulador (FEX/Box64)")
+            if (!resolver.rootfsUsable()) add("RootFS")
+            if (!resolver.prootUsable()) add("PRoot")
+        }
+        val hint = if (r.box64 == null || r.wine64 == null)
+            " Usa «Descargar» en el Kit de ejecución para instalar los binarios precompilados " +
+            "(Wine + Box64) sobre el rootfs." else ""
+        throw WineNotReadyException("Faltan motores activos: ${missing.joinToString(", ")}.$hint")
+    }
+
+    /**
+     * Sustituye una ruta del host por su ruta interna en el entorno PRoot:
+     * dentro del rootfs se expone tal cual (`/usr/bin/...`), y bajo el
+     * directorio de motores como `/engines/...`.
+     */
+    private fun innerPathOf(local: File): String {
+        // A targetSdk >= 29 no se puede execve() app_data_file: box64 se ejecuta
+        // siempre desde el binario nativo montado sobre /usr/bin/box64.
+        if (local.name == "box64" && resolver.box64NativeBinary != null) return "/usr/bin/box64"
+        if (resolver.isInsideRootfs(local)) {
+            val root = resolver.rootfsDir.absolutePath
+            return "/" + local.absolutePath.removePrefix(root).replace('\\', '/')
+        }
+        val root = resolver.enginesHost.absolutePath
+        val path = local.absolutePath
+        return "/engines" + path.removePrefix(root).replace('\\', '/')
+    }
+
+    private fun prootBase(
+        prefixName: String,
+        binds: List<Pair<String, String>>,
+        cwd: String,
+    ): MutableList<String> = mutableListOf<String>().apply {
+        // El bind de libxvfb.so necesita que exista /usr/bin/Xvfb en el rootfs.
+        runCatching { resolver.ensureXvfbMountPoint() }
+        add(resolver.prootFile.absolutePath)
+        add("-0")
+        add("-p") // Compatibilidad de rutas y enlaces (evita EPERM en link/unlink)
+        add("-l") // link2symlink: vital para dpkg en Android (evita Permission denied en backup links)
+        add("-r"); add(resolver.rootfsDir.absolutePath)
+        // Binds esenciales del sistema
+        add("-b"); add("/proc:/proc")
+        add("-b"); add("/sys:/sys")
+        add("-b"); add("/dev:/dev")
+
+        // Memoria compartida (finge /dev/shm para Wine)
+        val shm = File(resolver.runtimeDir, "shm")
+        shm.mkdirs()
+        runCatching { shm.setReadable(true, false); shm.setWritable(true, false); shm.setExecutable(true, false) }
+        add("-b"); add("${shm.absolutePath}:/dev/shm")
+
+        // Directorio temporal para el socket de Wine (wineserver)
+        val tmp = File(resolver.runtimeDir, "tmp")
+        tmp.mkdirs()
+        runCatching { tmp.setReadable(true, false); tmp.setWritable(true, false); tmp.setExecutable(true, false) }
+        add("-b"); add("${tmp.absolutePath}:/tmp")
+
+        // Socket X11. Si el servidor X embebido está activo, su socket vive en
+        // runtime/tmp/.X11-unix (ya montado como /tmp); no se pisa con el del
+        // host (Termux-X11) para no perder el display interno.
+        val embeddedX11 = File(resolver.runtimeDir, "tmp/.X11-unix")
+        val hostX11 = File("/tmp/.X11-unix")
+        if (hostX11.exists() && !embeddedX11.exists()) {
+            add("-b"); add("/tmp/.X11-unix:/tmp/.X11-unix")
+        }
+
+        add("-b"); add("${resolver.enginesHost.absolutePath}:/engines")
+        // Winlator: su Wine/WineServer tienen rutas ABSOLUTAS compiladas a
+        // `/data/data/com.winlator/files/rootfs/...`. Se monta nuestro rootfs en
+        // esa ruta para que resuelvan (HOME, WINEPREFIX, datadir, libdir, tmp).
+        add("-b"); add("${resolver.rootfsDir.absolutePath}:${RuntimeResolver.WINLATOR_ROOT}")
+        // Binarios nativos empaquetados (jniLibs → apk_data_file). A targetSdk>=29
+        // el kernel no puede execve app_data_file, así que box64 y Xvfb (que se
+        // ejecutan directamente) se montan desde el dir nativo.
+        resolver.box64NativeBinary?.let { add("-b"); add("${it.absolutePath}:/usr/bin/box64") }
+        resolver.xvfbNativeBinary?.let { add("-b"); add("${it.absolutePath}:/usr/bin/Xvfb") }
+        val prefixHost = resolver.prefixDir(prefixName)
+        prefixHost.mkdirs() // Asegura que el host tiene el punto de montaje para evitar avisos de sanitize
+        add("-b"); add("${prefixHost.absolutePath}:/prefix")
+        // El prefijo de Winlator vive en `WINLATOR_PREFIX`; se monta el prefijo
+        // del host ahí (después del bind del rootfs, para que prevalezca).
+        add("-b"); add("${prefixHost.absolutePath}:${RuntimeResolver.WINLATOR_PREFIX}")
+        // Temp de Winlator -> runtime/tmp (escribible desde la app).
+        add("-b"); add("${tmp.absolutePath}:${RuntimeResolver.WINLATOR_ROOT}/tmp")
+        resolver.shaderCacheHost.let { dir ->
+            dir.mkdirs()
+            add("-b"); add("${dir.absolutePath}:/shader-cache")
+        }
+        binds.forEach { (host, inner) ->
+            add("-b"); add("$host:$inner")
+        }
+        add("-w"); add(cwd)
+    }
+
+    /** Describe un binario del kit (ruta, firma ELF, arquitectura, tamaño, +x). */
+    private fun describeBinary(label: String, file: File): String {
+        val magic = runCatching {
+            readHead(file, 4)
+                .joinToString("") { b -> "%02x".format(b.toInt() and 0xff) }
+        }.getOrDefault("?")
+        val arch = runCatching {
+            val b = readHead(file, 20)
+            if (b.size >= 20 && b[0] == 0x7f.toByte() && b[1] == 'E'.code.toByte()) {
+                when ((b[18].toInt() and 0xff) or ((b[19].toInt() and 0xff) shl 8)) {
+                    62 -> "x86_64"
+                    183 -> "aarch64"
+                    3 -> "i386"
+                    else -> "machine=${b[18].toInt() and 0xff}"
+                }
+            } else {
+                "no-ELF"
+            }
+        }.getOrDefault("err")
+        return "[diag] $label -> ${file.absolutePath} · magic=$magic · arch=$arch · ${file.length()}B · x=${file.canExecute()}"
+    }
+
+    /** Comprueba los datos NLS de Wine (los exige ntdll/kernelbase al cargar). */
+    private fun describeNls(): String {
+        val root = resolver.rootfsDir
+        val nls = listOf(
+            File(root, "data/data/com.winlator/files/rootfs/usr/share/wine/nls/locale.nls"),
+            File(root, "opt/wine/share/wine/nls/locale.nls"),
+            File(root, "opt/wine-devel/share/wine/nls/locale.nls"),
+            File(root, "usr/share/wine/nls/locale.nls"),
+        ).firstOrNull { it.isFile }
+        return if (nls != null) {
+            "[diag] nls -> presente (${nls.length()}B)"
+        } else {
+            "[diag] nls -> FALTA locale.nls"
+        }
+    }
+
+    /** Existencia/tamaño de las piezas clave de Wine y espacio libre en disco. */
+    private fun describeWineLibs(): List<String> {
+        val root = resolver.rootfsDir
+        val rels = listOf(
+            "opt/wine-devel/bin/wine",
+            "opt/wine-devel/bin/wineserver",
+            "opt/wine-devel/lib/wine/x86_64-windows/msvcrt.dll",
+            "opt/wine-devel/lib/wine/x86_64-windows/kernel32.dll",
+            "opt/wine-devel/lib/wine/x86_64-windows/ntdll.dll",
+            "opt/wine-devel/lib/wine/x86_64-unix/ntdll.so",
+            "opt/wine-devel/lib/wine/i386-windows/ntdll.dll",
+            "opt/wine-devel/share/wine/wine.inf",
+            "usr/bin/wine",
+            "usr/lib/wine/aarch64-windows/wowbox64.dll",
+            "usr/lib/wine/aarch64-windows/libarm64ecfex.dll",
+            "usr/lib/wine/aarch64-windows/libwow64fex.dll",
+            "usr/lib/wine/aarch64-windows/wow64.dll",
+            // Estado del rootfs base (detección de layout multiarch vs Winlator).
+            "usr/bin/rm",
+            "usr/lib/libc.so.6",
+            "usr/lib/ld-linux-aarch64.so.1",
+            "usr/lib/aarch64-linux-gnu/libc.so.6",
+            "usr/lib/x86_64-linux-gnu/libX11.so.6",
+            "usr/lib/x86_64-linux-gnu/libXext.so.6",
+            "usr/lib/x86_64-linux-gnu/libfreetype.so.6",
+            "usr/lib/x86_64-linux-gnu/libvulkan.so.1",
+            "data/data/com.winlator/files/rootfs/opt/wine/bin/wine",
+            "data/data/com.winlator/files/rootfs/opt/wine/lib/wine/x86_64-unix/ntdll.so",
+        )
+        val lines = rels.map { rel ->
+            val f = File(root, rel)
+            if (f.isFile) "[diag] $rel -> ${f.length()}B" else "[diag] $rel -> FALTA"
+        }
+        val free = runCatching {
+            val stat = android.os.StatFs(root.absolutePath)
+            stat.availableBytes / (1024 * 1024)
+        }.getOrDefault(-1L)
+        return lines + "[diag] disco libre -> ${free} MB"
+    }
+
+    /** Envuelve el logger del invocador y además persiste cada línea en disco. */
+    private fun teeLog(prefixName: String, onLog: (String) -> Unit): (String) -> Unit {
+        val file = resolver.logFileFor(prefixName)
+        return { line ->
+            runCatching { onLog(line) }
+            // Espejo a logcat para poder depurar por adb: adb logcat -s WineOut.
+            runCatching { android.util.Log.i("WineOut", "[$prefixName] $line") }
+            RuntimeLog.append(file, line)
+        }
+    }
+
+    /**
+     * Reaprovecha un prefijo ya booteado de una versión anterior (`wine-test`)
+     * renombrándolo al prefijo compartido, para no repetir el lento `wineboot`.
+     */
+    private fun migrateLegacyPrefix(sharedPrefixHost: File) {
+        if (File(sharedPrefixHost, "drive_c").isDirectory) return
+        val legacy = File(resolver.prefixesDir, TEST_PREFIX)
+        if (legacy.absolutePath == sharedPrefixHost.absolutePath) return
+        if (!File(legacy, "drive_c").isDirectory) return
+        runCatching {
+            sharedPrefixHost.parentFile?.mkdirs()
+            if (legacy.renameTo(sharedPrefixHost)) {
+                android.util.Log.i("WineOut", "[runtime] prefijo '$TEST_PREFIX' reutilizado como prefijo compartido")
+            }
+        }
+    }
+
+    /**
+     * Algunos repacks traen el runtime VC++/UCRT en 32 bits junto a un exe de
+     * 64 bits. Wine coge esas copias nativas (i386) y no puede mapearlas en un
+     * proceso x86_64 → `c0000135`. Se renombran en la copia interna del juego
+     * para que Wine use sus implementaciones builtin (misma arquitectura).
+     */
+    private fun disableWrongArchRedistDlls(exe: File, log: (String) -> Unit) {
+        val exeInfo = PeImports.analyze(exe) ?: return
+        val dir = exe.parentFile ?: return
+        var disabled = 0
+        dir.listFiles()?.forEach { f ->
+            if (!f.isFile || !f.name.endsWith(".dll", ignoreCase = true)) return@forEach
+            if (!isRedistSystemDll(f.name)) return@forEach
+            val di = PeImports.analyze(f) ?: return@forEach
+            if (di.machine == exeInfo.machine) return@forEach
+            val target = File(dir, f.name + ".wrong-arch")
+            if (runCatching { f.renameTo(target) }.getOrDefault(false)) {
+                disabled++
+                log("[SANITIZE] desactivada DLL ${di.archLabel} incompatible: ${f.name}")
+            }
+        }
+        if (disabled > 0) {
+            log("[SANITIZE] $disabled DLL de sistema desactivadas (Wine usará las builtin x86_64)")
+        }
+    }
+
+    /** ¿Es una DLL de sistema/redistribuible (VC++, UCRT, api-set)? */
+    private fun isRedistSystemDll(name: String): Boolean {
+        val n = name.substringBeforeLast('.').lowercase()
+        return n.startsWith("api-ms-win-") || n.startsWith("ext-ms-win-") ||
+            n.startsWith("msvcp") || n.startsWith("vcruntime") ||
+            n == "concrt140" || n == "ucrtbase"
+    }
+
+    // ------------------------------------------------------------------
+    //  Operaciones Wine con log persistente
+    // ------------------------------------------------------------------
+
+    /** Crea el prefijo [prefixName] (wineboot -i si no existe) y sus carpetas Box64. */
+    suspend fun createPrefix(
+        prefixName: String,
+        is64Bit: Boolean = true,
+        onLog: (String) -> Unit = {},
+    ): Int {
+        runCatching { installer.repairExecutableBits() }
+        val r = resolvedOrThrow()
+        // 32 bits → Wine arm64 de Hangover (nativo); 64 bits → Wine x86_64 + box64.
+        val useHangover = !is64Bit && r.hangoverWine != null
+        val name = if (useHangover) "$prefixName-a64" else prefixName
+        val prefixHost = resolver.prefixDir(name)
+        migrateLegacyPrefix(prefixHost)
+        val backend = if (useHangover) "arm64" else "x64"
+        val backendMarker = File(prefixHost, ".wine-backend")
+        if (File(prefixHost, "drive_c").isDirectory) {
+            val existing = runCatching { backendMarker.readText().trim() }.getOrDefault("")
+            // Si el prefijo lo creó otro backend (p. ej. Hangover arm64 y ahora
+            // Wine x86_64), se recrea para evitar mezclas incompatibles.
+            if (existing == backend) return 0
+            runCatching { File(prefixHost, "drive_c").deleteRecursively() }
+            runCatching { backendMarker.delete() }
+        }
+        val log = teeLog(name, onLog)
+        prefixHost.mkdirs()
+        ensureBox64CacheDirs(prefixHost)
+        ensureFexConfig(prefixHost)
+        ensureWinlatorCompatPaths()
+        ensureSyswow64(prefixHost, log)
+        if (!useHangover) r.box64?.let { log(describeBinary("box64", it)) }
+        val loader = if (useHangover) r.hangoverWine!! else r.wine64!!
+        log(describeBinary("wine", loader))
+        log(describeNls())
+        describeWineLibs().forEach { log(it) }
+        val cmd = prootBase(name, emptyList(), RuntimeResolver.WINLATOR_ROOT).apply {
+            if (!useHangover) {
+                (r.box64 ?: r.fex)?.let { add(innerPathOf(it)) }
+            }
+            add(innerPathOf(loader))
+            add("wineboot")
+            add("-i")
+        }
+        // wineboot bajo box64 puede tardar minutos; se acota para distinguir
+        // "lento" de "colgado" (p. ej. el rundll32 setupapi de wine.inf).
+        val timeout = WINEBOOT_TIMEOUT_MS
+        log("[WINEBOOT] iniciando wineboot -i (máx ${timeout / 1000}s)…")
+        val code = runner.run(cmd, envFor(null), timeoutMillis = timeout, onLine = log)
+        if (code == -1) {
+            log("[WINEBOOT] TIMEOUT tras ${timeout / 1000}s: wineboot no terminó (colgado).")
+            runCatching { killRuntimeLeftovers() }
+        }
+        if (code == 0) runCatching { backendMarker.writeText(backend) }
+        return code
+    }
+
+    /**
+     * Arranca **solo Wine** (escritorio vacío, sin juego) para depurar la
+     * entrada (ratón/teclado). Equivale a `wine explorer /desktop=shell,WxH`.
+     */
+    suspend fun runWineDesktop(
+        displayConfig: DisplayConfig? = null,
+        onLog: (String) -> Unit = {},
+    ): Int {
+        runCatching { installer.repairExecutableBits() }
+        val r = resolvedOrThrow()
+        val prefix = "winlator"
+        val log = teeLog("wine-desktop", onLog)
+        createPrefix(prefix, is64Bit = true, onLog = onLog)
+        runCatching { ensureOverlays(prefix, onLog) }
+        if (startAudio()) log("[AUDIO] PulseAudio listo (AAudio)")
+        val desktop = displayConfig?.let { "${it.width}x${it.height}" } ?: "1280x720"
+        val cmd = prootBase(prefix, emptyList(), RuntimeResolver.WINLATOR_ROOT).apply {
+            add(innerPathOf(r.box64!!))
+            add(innerPathOf(r.wine64 ?: r.hangoverWine!!))
+            add("explorer")
+            add("/desktop=shell,$desktop")
+        }
+        log("[WINE] escritorio de prueba: $desktop")
+        return runner.run(cmd, envFor(null), onLine = log)
+    }
+
+    /**
+     * Aplica ediciones de registro con `wine reg import` sobre un fichero .reg
+     * generado de [edits] y depositado en el prefijo.
+     */
+    suspend fun importRegistry(
+        prefixName: String,
+        edits: List<RegistryEdit>,
+        onLog: (String) -> Unit = {},
+    ): Int {
+        if (edits.isEmpty()) return 0
+        val r = resolvedOrThrow()
+        val log = teeLog(prefixName, onLog)
+        val prefixHost = resolver.prefixDir(prefixName)
+        prefixHost.mkdirs()
+        val regFile = File(prefixHost, "registry-import.reg")
+        regFile.writeText(WineRegistry.toRegImportFile(edits))
+        val cmd = prootBase(prefixName, emptyList(), "/prefix").apply {
+            add(innerPathOf(r.box64!!))
+            add(innerPathOf(r.wine64 ?: r.hangoverWine!!))
+            add("reg"); add("import"); add("/prefix/registry-import.reg")
+        }
+        return runner.run(cmd, envFor(null), onLine = log)
+    }
+
+    /**
+     * Copia las DLL de DXVK/VKD3D instalados (dxvk: carpetas x64/x86 del motor,
+     * vkd3d: dlls de raíz) al prefijo. Marca el prefijo para no repetir.
+     */
+    suspend fun ensureOverlays(prefixName: String, onLog: (String) -> Unit = {}) {
+        val prefixHost = resolver.prefixDir(prefixName)
+        val dxvk = runCatching { resolver.pick(RuntimeResolver.dxvkKind)?.version }.getOrNull()
+        val vkd3d = runCatching { resolver.pick(RuntimeResolver.vkd3dKind)?.version }.getOrNull()
+        // El sello incluye las versiones: si se instala DXVK/VKD3D después de la
+        // primera copia, el marcador cambia y se vuelven a copiar las DLL.
+        val stamp = "dxvk=$dxvk;vkd3d=$vkd3d"
+        val marker = File(prefixHost, ".overlays-installed")
+        if (marker.exists() && runCatching { marker.readText() }.getOrDefault("") == stamp) return
+        installOverlays(prefixName, onLog)
+        marker.writeText(stamp)
+    }
+
+    suspend fun installOverlays(prefixName: String, onLog: (String) -> Unit = {}): List<String> {
+        val log = teeLog(prefixName, onLog)
+        val prefixHost = resolver.prefixDir(prefixName)
+        val sys32 = File(prefixHost, "drive_c/windows/system32")
+        val sysWow = File(prefixHost, "drive_c/windows/syswow64")
+        sys32.mkdirs(); sysWow.mkdirs()
+
+        var copied = 0
+        for (kind in listOf(RuntimeResolver.dxvkKind, RuntimeResolver.vkd3dKind)) {
+            val version = resolver.pick(kind) ?: continue
+            val dir = resolver.engineInstallDir(kind, version.version)
+            val x64 = mutableListOf<File>()
+            val x86 = mutableListOf<File>()
+            collectDllDirs(dir, depth = 5, x64 = x64, x86 = x86)
+            x64.forEach { dllDir ->
+                dllDir.listFiles { f -> f.name.endsWith(".dll") }?.forEach { f ->
+                    f.copyTo(File(sys32, f.name), overwrite = true)
+                    copied++
+                }
+            }
+            x86.forEach { dllDir ->
+                dllDir.listFiles { f -> f.name.endsWith(".dll") }?.forEach { f ->
+                    f.copyTo(File(sysWow, f.name), overwrite = true)
+                    copied++
+                }
+            }
+            log("Overlays [$kind] copiados ($copied DLLs)")
+        }
+        return listOf()
+    }
+
+    /**
+     * Prepara el RootFS instalando las dependencias críticas de Wine x86_64:
+     * multiarch (amd64), libc6:amd64 y wine64. Requiere conexión a internet.
+     */
+    /**
+     * Configuración completa del sistema (Master Setup):
+     * 1. Multiarch amd64
+     * 2. Apt Update
+     * 3. Apt Upgrade (Sistema base)
+     * 4. Instalación de Wine x86_64 y dependencias críticas
+     */
+    suspend fun setupRootfs(onLog: (String) -> Unit = {}): Int {
+        val log = teeLog("system-setup", onLog)
+
+        // Repara bits +x perdidos (el rootfs pudo extraerse sin permisos).
+        runCatching { installer.repairExecutableBits() }
+
+        // Diagnóstico host-side: ¿está completo el RootFS base?
+        listOf(
+            "bin/sh", "usr/bin/rm", "usr/bin/apt-get", "usr/bin/dpkg",
+            "lib/ld-linux-aarch64.so.1", "usr/lib/ld-linux-aarch64.so.1",
+            "usr/lib/aarch64-linux-gnu/libc.so.6",
+        ).forEach { p ->
+            val f = File(resolver.rootfsDir, p)
+            log("[check] /$p -> ${if (f.exists()) "OK (${f.length()}B)" else "FALTA"}")
+        }
+        val hasShell = File(resolver.rootfsDir, "bin/sh").exists()
+        val hasRm = File(resolver.rootfsDir, "usr/bin/rm").exists()
+        if (!hasShell || !hasRm) {
+            log("[!] RootFS incompleto: falta /bin/sh o /usr/bin/rm. Reinstala el RootFS (Preparar Todo).")
+            return 1
+        }
+
+        // 0. Configurar DNS estático y hosts internos directamente en el rootfs (evita binds problemáticos)
+        val etcDir = File(resolver.rootfsDir, "etc")
+        etcDir.mkdirs()
+        File(etcDir, "resolv.conf").writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
+        File(etcDir, "hosts").writeText("127.0.0.1 localhost\n::1 localhost\n")
+
+        // 1. Limpiar repositorios duplicados y configurar fuentes para Ubuntu Noble (24.04)
+        val sourcesFile = File(etcDir, "apt/sources.list")
+        val sourcesDir = File(etcDir, "apt/sources.list.d")
+        if (resolver.rootfsUsable()) {
+            log("Limpiando fuentes de software previas...")
+            // Noble usa DEB822 en sources.list.d/ubuntu.sources por defecto, lo borramos para evitar duplicados
+            sourcesDir.deleteRecursively()
+            sourcesDir.mkdirs()
+            
+            log("Configurando repositorios multiarch (arm64 + amd64) en Ubuntu Noble...")
+            sourcesFile.parentFile?.mkdirs()
+            sourcesFile.writeText("""
+                # Fuentes oficiales para ARM64 (Host)
+                deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports noble main restricted universe multiverse
+                deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports noble-updates main restricted universe multiverse
+                deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports noble-security main restricted universe multiverse
+                
+                # Fuentes oficiales para AMD64 (Invitado x86_64)
+                deb [arch=amd64] http://archive.ubuntu.com/ubuntu noble main restricted universe multiverse
+                deb [arch=amd64] http://archive.ubuntu.com/ubuntu noble-updates main restricted universe multiverse
+                deb [arch=amd64] http://archive.ubuntu.com/ubuntu noble-security main restricted universe multiverse
+            """.trimIndent())
+        }
+
+        // Asegurar que el directorio de trabajo para el setup existe
+        resolver.prefixDir("system-setup").mkdirs()
+
+        // Variables para evitar bloqueos interactivos de apt y evitar ruidos de LD_PRELOAD
+        val env = envFor(null).toMutableMap().apply {
+            put("DEBIAN_FRONTEND", "noninteractive")
+            put("HOME", "/root")
+        put("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin")
+
+        // FEX-Emu: RootFS x86-64 (extraído) o el propio rootfs como reserva.
+        put("FEX_ROOTFS", if (resolver.fexRootfsExtracted()) "/tmp/fex-rootfs" else "/")
+            remove("LD_PRELOAD") // No necesario para apt/dpkg dentro del guest, evita errores de ld.so
+        }
+
+        // Los bloqueos de dpkg se borran desde el host (no depende de `rm` del guest).
+        listOf("var/lib/dpkg/lock", "var/lib/dpkg/lock-frontend").forEach { p ->
+            runCatching { File(resolver.rootfsDir, p).delete() }
+        }
+
+        val steps = listOf(
+            listOf("apt-get", "install", "-y", "-f") to "Reparando posibles dependencias rotas...",
+            // El Wine de apt (si se instaló antes) deja libs en
+            // /usr/lib/x86_64-linux-gnu/wine y stubs como /usr/lib/wine/wineserver
+            // (382 B) que se mezclan con el Wine 11 del kit y rompen la carga de
+            // DLLs (msvcrt). Se eliminan: el kit aporta /usr/bin/wine y /usr/lib/wine.
+            listOf(
+                "sh", "-c",
+                "rm -rf /usr/lib/x86_64-linux-gnu/wine /usr/lib/wine/wineserver " +
+                    "/usr/lib/wine/wineserver64 /usr/lib/wine/wine64 /usr/lib/wine/wineapploader"
+            ) to "Quitando restos del Wine del sistema...",
+            listOf("sh", "-c", "if [ -d /lib64 ] && [ ! -L /lib64 ]; then if [ -z \"$(ls -A /lib64)\" ]; then rm -rf /lib64; fi; fi") to "Limpiando /lib64 si está vacío (evita conflictos de symlinks)...",
+            listOf("sh", "-c", "if [ -d /usr/lib64 ] && [ ! -L /usr/lib64 ]; then if [ -z \"$(ls -A /usr/lib64)\" ]; then rm -rf /usr/lib64; fi; fi") to "Limpiando /usr/lib64 si está vacío...",
+            listOf("dpkg", "--add-architecture", "amd64") to "Habilitando soporte para aplicaciones x86_64...",
+            listOf("apt-get", "update") to "Actualizando catálogos de software (Ubuntu)...",
+            // SALTADO: apt-get upgrade (causa Permission denied en enlaces duros de paquetes core en PRoot)
+            listOf("apt-get", "install", "-y", "--no-install-recommends", 
+                "-o", "Dpkg::Options::=--force-confold", "-o", "Dpkg::Options::=--force-confdef",
+                "libc6:amd64", "libvulkan1:amd64",
+                "libx11-6:amd64", "libxext6:amd64", "libxinerama1:amd64", "libxcursor1:amd64",
+                "libx11-6:amd64", "libxext6:amd64", "libxinerama1:amd64", "libxcursor1:amd64",
+                "libxrandr2:amd64", "libxi6:amd64", "libxcomposite1:amd64", "libxfixes3:amd64",
+                "libxrender1:amd64", "libxxf86vm1:amd64", "libfreetype6:amd64", "libfontconfig1:amd64",
+                "libgl1:amd64", "libegl1:amd64", "libgbm1:amd64", "xauth", "x11-utils",
+                // Audio de Wine (mmdevapi dlopen-ea libpulse/libasound) y dbus.
+                "libpulse0:amd64", "libasound2t64:amd64", "libdbus-1-3:amd64",
+                // Librerías NATIVAS arm64 para el Wine arm64 de Hangover (X11, GL/EGL,
+                // Vulkan y Mesa para render, incl. drivers de software/DRI).
+                "libx11-6", "libxext6", "libxinerama1", "libxcursor1", "libxrandr2",
+                "libxi6", "libxcomposite1", "libxfixes3", "libxrender1", "libxxf86vm1",
+                "libxkbcommon0", "libegl1", "libgles2", "libgl1", "libglx-mesa0",
+                "libgl1-mesa-dri", "libgbm1", "libvulkan1", "mesa-vulkan-drivers",
+                "libfreetype6", "libfontconfig1", "squashfs-tools",
+                // NO se instala el paquete `xvfb`: `/usr/bin/Xvfb` es un bind de
+                // PRoot (nuestro libxvfb.so) y dpkg falla al intentar reemplazarlo
+                // ("unable to make backup link ... Operation not permitted").
+                // PERO sí sus dependencias: el Xvfb nativo enlaza con
+                // libunwind.so.8 (libunwind8) y usa libxfont2/libfontenc1/libpixman.
+                "xserver-common", "libunwind8", "libxfont2", "libfontenc1", "libpixman-1-0")
+                to "Instalando librerías gráficas (x86_64 y arm64), Vulkan/Mesa, servidor X y utilidades..."
+        )
+
+        for ((args, msg) in steps) {
+            log("\n\n[PASO] $msg")
+            log("Comando: ${args.joinToString(" ")}")
+            val cmd = prootBase("system-setup", emptyList(), "/").apply { addAll(args) }
+            val res = runner.run(cmd, env, timeoutMillis = -1, onLine = log)
+            
+            if (res != 0 && args[1] != "update") {
+                log("\n[!] ERROR CRÍTICO en el paso: $msg (Código $res)")
+                return res
+            }
+        }
+        return 0
+    }
+
+    /**
+     * Compila Box86 directamente dentro del RootFS.
+     * Requiere internet para descargar el código fuente y las herramientas de compilación.
+     */
+    suspend fun compileBox86(onLog: (String) -> Unit = {}): Int {
+        val log = teeLog("box86-compile", onLog)
+        val env = envFor(null).toMutableMap().apply {
+            put("DEBIAN_FRONTEND", "noninteractive")
+            remove("LD_PRELOAD")
+        }
+
+        val steps = listOf(
+            listOf("apt-get", "update") to "Actualizando catálogos...",
+            listOf("dpkg", "--add-architecture", "armhf") to "Habilitando arquitectura armhf (necesaria para box86)...",
+            listOf("apt-get", "update") to "Actualizando con soporte armhf...",
+            listOf("apt-get", "install", "-y", "git", "cmake", "build-essential", "python3", "libx11-6:armhf") to "Instalando herramientas de compilación y dependencias armhf...",
+            listOf("sh", "-c", "cd /tmp && rm -rf box86 && git clone --depth 1 https://github.com/ptitseb/box86") to "Clonando repositorio oficial de Box86...",
+            listOf("sh", "-c", "cd /tmp/box86 && mkdir -p build && cd build && cmake .. -DARM_DYNAREC=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo && make -j$(nproc)") to "Compilando Box86 (esto puede tardar unos minutos)...",
+            listOf("sh", "-c", "cd /tmp/box86/build && make install") to "Instalando Box86 en el sistema...",
+            listOf("sh", "-c", "cp /usr/local/bin/box86 /usr/bin/box86") to "Finalizando instalación..."
+        )
+
+        for ((args, msg) in steps) {
+            log("\n\n[COMPILACIÓN] $msg")
+            val cmd = prootBase("system-setup", emptyList(), "/").apply { addAll(args) }
+            val res = runner.run(cmd, env, timeoutMillis = -1, onLine = log)
+            if (res != 0 && args[1] != "update") return res
+        }
+
+        // Marcar versión instalada manualmente
+        runCatching {
+            File(resolver.runtimeDir, "box86.version").writeText("source-build-" + System.currentTimeMillis())
+        }
+
+        log("\n\n[✓] BOX86 COMPILADO E INSTALADO CORRECTAMENTE")
+        return 0
+    }
+
+    /**
+     * Compila **Box64 desde la rama `main`** (más reciente que el v0.4.4 del
+     * kit, que revienta al ejecutar Wine x86_64 con `signal 11`) y lo instala en
+     * `/usr/bin/box64` (guardando el original como `box64.kit`).
+     */
+    suspend fun compileBox64(onLog: (String) -> Unit = {}): Int {
+        val log = teeLog("box64-compile", onLog)
+        val env = envFor(null).toMutableMap().apply {
+            put("DEBIAN_FRONTEND", "noninteractive")
+            remove("LD_PRELOAD")
+        }
+        val steps = listOf(
+            listOf("apt-get", "update") to "Actualizando catálogos...",
+            listOf("apt-get", "install", "-y", "git", "cmake", "build-essential", "python3") to "Instalando herramientas de compilación...",
+            listOf("sh", "-c", "cd /tmp && rm -rf box64 && git clone --depth 1 https://github.com/ptitSeb/box64") to "Clonando Box64 (main)...",
+            listOf("sh", "-c", "cd /tmp/box64 && mkdir -p build && cd build && cmake .. -DARM_DYNAREC=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo && make -j$(nproc)") to "Compilando Box64 (puede tardar unos minutos)...",
+            listOf("sh", "-c", "[ -f /usr/bin/box64.kit ] || cp /usr/bin/box64 /usr/bin/box64.kit; cp /tmp/box64/build/box64 /usr/bin/box64 && chmod 755 /usr/bin/box64") to "Instalando Box64 en /usr/bin...",
+        )
+        for ((args, msg) in steps) {
+            log("\n\n[BOX64] $msg")
+            val cmd = prootBase("system-setup", emptyList(), "/").apply { addAll(args) }
+            val res = runner.run(cmd, env, timeoutMillis = -1, onLine = log)
+            if (res != 0 && args[1] != "update") return res
+        }
+        log("\n\n[✓] BOX64 COMPILADO E INSTALADO (main)")
+        return 0
+    }
+
+    /**
+     * Lanza el ejecutable [exeHost] con `box64 wine64 /game/<nombre>`.
+     * Devuelve el código de salida de Wine (espera indefinida).
+     */
+    suspend fun runGame(
+        prefixName: String,
+        exeHost: File,
+        args: List<String> = emptyList(),
+        profile: GameProfileEntity? = null,
+        is64Bit: Boolean = true,
+        dllOverrides: List<String> = emptyList(),
+        displayConfig: DisplayConfig? = null,
+        onLog: (String) -> Unit = {},
+    ): Int {
+        runCatching { installer.repairExecutableBits() }
+        val r = resolvedOrThrow()
+        val useHangover = !is64Bit && r.hangoverWine != null
+        val name = if (useHangover) "$prefixName-a64" else prefixName
+        val log = teeLog(name, onLog)
+        if (!useHangover) r.box64?.let { log(describeBinary("box64", it)) }
+        val loader = if (useHangover) r.hangoverWine!! else r.wine64!!
+        log(describeBinary("wine", loader))
+        log(describeNls())
+        describeWineLibs().forEach { log(it) }
+        val parent = exeHost.parentFile?.absolutePath ?: exeHost.absolutePath
+        val gameBind: Pair<String, String> = parent to "/game"
+        val inner = "/game/${exeHost.name}"
+        runCatching { disableWrongArchRedistDlls(exeHost, log) }
+            .onFailure { log("[SANITIZE] no se pudo analizar la carpeta del juego: ${it.message}") }
+        runCatching { ensureDosDevices(resolver.prefixDir(name)) }
+        runCatching { ensureSyswow64(resolver.prefixDir(name), log) }
+
+        // 64 bits → Wine x86_64 bajo FEX (o box64); 32 bits → Wine arm64 Hangover.
+        val emulator = if (is64Bit) (r.box64 ?: r.fex) else (r.box86 ?: r.fex ?: r.box64)
+        // Escritorio virtual de Wine: en Xvfb los cambios de modo/ResizeBuffers
+        // fallan y la ventana queda negra. Un desktop fijo (1280x720) estabiliza
+        // el swapchain. El exe se pasa como ruta Windows (Z:\game\...).
+        val desktop = displayConfig?.let { "${it.width}x${it.height}" } ?: "1280x720"
+        val winPath = "Z:\\game\\${exeHost.name}"
+        val cmd = prootBase(name, listOf(gameBind), RuntimeResolver.WINLATOR_ROOT).apply {
+            if (!useHangover && emulator != null) add(innerPathOf(emulator))
+            add(innerPathOf(loader))
+            add("explorer")
+            add("/desktop=shell,$desktop")
+            add(winPath)
+            addAll(args)
+        }
+        // Si DXVK/VKD3D están instalados, forzar su uso (native) aunque el
+        // perfil no lo especifique; si no, Wine carga wined3d builtin.
+        val dxvkInstalled = runCatching { resolver.pick(RuntimeResolver.dxvkKind) }.getOrNull() != null
+        val vkd3dInstalled = runCatching { resolver.pick(RuntimeResolver.vkd3dKind) }.getOrNull() != null
+        val effectiveOverrides = buildList {
+            addAll(dllOverrides)
+            if (dxvkInstalled) addAll(DXVK_OVERRIDES)
+            if (vkd3dInstalled) addAll(VKD3D_OVERRIDES)
+        }
+        if (dxvkInstalled) log("[OVERLAY] DXVK instalado: d3d9/10/11/dxgi = native")
+        val env = envFor(profile, effectiveOverrides).toMutableMap().apply {
+            runCatching { rendererEnv(profile?.renderer) }.getOrDefault(emptyMap()).forEach { (k, v) -> put(k, v) }
+            // WINEARCH se deja SIEMPRE en win64: el Wine WoW64 de WineHQ no
+            // admite 'win32' (los juegos de 32 bits corren por WoW64 dentro del
+            // prefijo de 64 bits). Forzarlo causaba "WINEARCH is set to 'win32'
+            // but this is not supported in wow64 mode" y cuelgue en negro.
+            put("WINEARCH", "win64")
+            // Display por defecto para salida gráfica a servidores X externos
+            put("DISPLAY", ":0")
+        }
+        return runner.run(cmd, env, timeoutMillis = -1, onLine = log)
+    }
+
+    /**
+     * Prueba de humo de Wine: crea un prefijo de test y ejecuta
+     * `wine --version` y `wine cmd /c ver`. Devuelve el código de salida del
+     * último comando (0 = correcto). Todo el flujo (box64, rootfs, Xvfb) es el
+     * mismo que el de un juego, así que valida la cadena completa.
+     */
+    suspend fun testWine(onLog: (String) -> Unit = {}): Int {
+        runCatching { installer.repairExecutableBits() }
+        val r = resolvedOrThrow()
+        val log = teeLog(TEST_PREFIX, onLog)
+
+        // --- [RUNTIME] Radiografía de la cadena Winlator ---
+        log("[RUNTIME] rootfs      = ${resolver.rootfsDir}")
+        log("[RUNTIME] bind        = ${resolver.rootfsDir} -> ${RuntimeResolver.WINLATOR_ROOT}")
+        log("[RUNTIME] box64       = ${r.box64?.absolutePath ?: "MISSING"}")
+        log("[RUNTIME] wine        = ${(r.wine64 ?: r.hangoverWine)?.absolutePath ?: "MISSING"}")
+        log("[RUNTIME] WINEPREFIX  = ${RuntimeResolver.WINLATOR_PREFIX}")
+        log("[RUNTIME] HOME        = ${RuntimeResolver.WINLATOR_HOME}")
+        r.box64?.let { log(describeBinary("box64", it)) } ?: log("[BOX64] MISSING")
+        (r.wine64 ?: r.hangoverWine)?.let { log(describeBinary("wine", it)) } ?: log("[WINE] MISSING")
+        log(describeNls())
+        describeWineLibs().forEach { log(it) }
+        ensureWinlatorCompatPaths()
+
+        // Etapa 1: box64 --version (valida que el emulador arranca solo).
+        log("\n[BOX64] === box64 --version ===")
+        val box64 = r.box64
+        val box64Code = if (box64 == null) {
+            log("[BOX64] MISSING: no hay box64 instalado"); -1
+        } else {
+            runner.run(
+                prootBase(TEST_PREFIX, emptyList(), RuntimeResolver.WINLATOR_ROOT).apply {
+                    add(innerPathOf(box64)); add("--version")
+                },
+                envFor(null), timeoutMillis = 60_000, onLine = log,
+            )
+        }
+        log("[BOX64] box64 --version -> $box64Code")
+
+        // Etapa 2: wine --version (box64 + Wine, todavía sin prefijo).
+        log("\n[WINE] === wine --version ===")
+        val loader = r.wine64 ?: r.hangoverWine
+        val versionCode = if (loader == null) {
+            log("[WINE] MISSING: no hay wine instalado"); -1
+        } else {
+            runner.run(
+                prootBase(TEST_PREFIX, emptyList(), RuntimeResolver.WINLATOR_ROOT).apply {
+                    (r.box64 ?: r.fex)?.let { add(innerPathOf(it)) }
+                    add(innerPathOf(loader)); add("--version")
+                },
+                envFor(null), timeoutMillis = 120_000, onLine = log,
+            )
+        }
+        log("[WINE] wine --version -> $versionCode")
+
+        // Etapa 3: wineboot -i (crea el prefijo y arranca wineserver).
+        log("\n[WINEBOOT] === wineboot -i ===")
+        val bootCode = createPrefix(TEST_PREFIX, is64Bit = true) { line -> log("[WINEBOOT] $line") }
+        log("[WINEBOOT] wineboot -i -> $bootCode")
+
+        // Etapa 4: wine cmd /c ver (valida kernel32/ntdll + prefijo usable).
+        log("\n[WINE] === wine cmd /c ver ===")
+        val cmdCode = if (loader == null) -1 else {
+            runner.run(
+                prootBase(TEST_PREFIX, emptyList(), RuntimeResolver.WINLATOR_ROOT).apply {
+                    (r.box64 ?: r.fex)?.let { add(innerPathOf(it)) }
+                    add(innerPathOf(loader)); add("cmd"); add("/c"); add("ver")
+                },
+                envFor(null), timeoutMillis = 180_000, onLine = log,
+            )
+        }
+        log("[WINE] wine cmd /c ver -> $cmdCode")
+
+        // Etapa 5: estado del prefijo.
+        val driveC = File(resolver.prefixDir(TEST_PREFIX), "drive_c")
+        log("[WINEPREFIX] ${RuntimeResolver.WINLATOR_PREFIX} (drive_c=${driveC.isDirectory})")
+
+        val ok = box64Code == 0 && versionCode == 0 && bootCode == 0 && cmdCode == 0
+        log(
+            if (ok) "\n[✓] Cadena completa OK (box64=$box64Code wine=$versionCode wineboot=$bootCode cmd=$cmdCode)"
+            else "\n[!] Fallo (box64=$box64Code wine=$versionCode wineboot=$bootCode cmd=$cmdCode)"
+        )
+        return if (ok) 0 else cmdCode
+    }
+
+    /** Orquesta el arranque completo de un juego con su perfil. */
+    suspend fun launchGame(
+        prefixName: String,
+        exeHost: File,
+        is64Bit: Boolean = true,
+        args: List<String> = emptyList(),
+        profile: GameProfileEntity? = null,
+        displayConfig: DisplayConfig? = null,
+        onLog: (String) -> Unit = {},
+    ): Int {
+        val engine = resolve()
+        // 32 bits con Hangover usa un prefijo propio (Wine arm64 distinto).
+        val useHangover = !is64Bit && engine.hangoverWine != null
+        val effectiveName = if (useHangover) "$prefixName-a64" else prefixName
+        val log = teeLog(effectiveName, onLog)
+        val prefixHost = resolver.prefixDir(effectiveName)
+
+        // 0) RootFS de FEX (solo 64 bits, si FEX está instalado).
+        if (is64Bit) runCatching { ensureFexRootfsExtracted(onLog) }
+
+        // 1) Prefijo Wine + caché Box64
+        val bootCode = createPrefix(prefixName, is64Bit = is64Bit, onLog = onLog)
+        if (bootCode != 0) {
+            log("Fallo al crear el prefijo (código $bootCode)")
+            return bootCode
+        }
+        ensureBox64CacheDirs(prefixHost)
+        copyArm64ecBackends(prefixHost)
+        ensureFexConfig(prefixHost)
+        ensureWinlatorCompatPaths()
+
+        // 2) Overlays gráficos (DXVK/VKD3D) si hay motores activos
+        runCatching { ensureOverlays(effectiveName, onLog) }
+            .onFailure { e -> log("Overlays: ${e.message}") }
+
+        // 3) Overrides DLL derivados del modo de renderizado + motores activos
+        val dllOverrides = resolveDllOverrides(profile)
+
+        // 3.5) Servidor de audio PulseAudio (AAudio) para Wine.
+        if (startAudio()) log("[AUDIO] PulseAudio listo (AAudio)") else log("[AUDIO] PulseAudio no arrancó")
+
+        // 4) Ejecución
+        return runGame(prefixName, exeHost, args, profile, is64Bit, dllOverrides, displayConfig, onLog)
+    }
+
+    // ------------------------------------------------------------------
+    //  Entorno, caché Box64 y utilidades
+    // ------------------------------------------------------------------
+
+    /** Variables de entorno del kit, del perfil y de Box64. */
+    fun envFor(
+        profile: GameProfileEntity? = null,
+        dllOverrides: List<String> = emptyList(),
+    ): Map<String, String> = linkedMapOf<String, String>().apply {
+        // Usa el directorio de caché para PRoot-tmp (suele tener mejores permisos)
+        val prootTmp = File(resolver.context.cacheDir, "proot-tmp")
+        prootTmp.mkdirs()
+        put("PROOT_TMP_DIR", prootTmp.absolutePath)
+        // box64: silenciar el volcado de CADA dlsym/dlopen (inunda el log y
+        // oculta los errores reales). Con 0 solo se registran fallos.
+        put("BOX64_DLSYM_ERROR", "0")
+        // NOTA: no se preloada libandroid-shmem.so en Wine/box64. Es una
+        // biblioteca bionic y el RootFS es glibc, así que ld.so la rechaza
+        // ("cannot be preloaded ... ignored"). La memoria compartida se cubre
+        // con el bind de /dev/shm.
+
+        // Permite enlaces simbólicos en sistemas de archivos que proot normalmente rechaza
+        put("PROOT_LNK_ALLOW", "1")
+        // Se permite la aceleración seccomp de PRoot (mucho más rápida que
+        // ptrace). Si el kernel/sandbox la rechazara, PRoot cae a ptrace sólo.
+        // Resuelve avisos de "program break not found" y ayuda a Wine con el
+        // mapeo de memoria en el rango de 32 bits (necesario en muchos kernels).
+        put("BOX64_MMAP32BIT", "1")
+        // El PRoot de Termux (5.1.107.89) compila la ruta del loader como
+        // absoluta de Termux; se reubica aquí y se fuerza con PROOT_LOADER*,
+        // además de las bibliotecas dinámicas (libtalloc/libandroid-shmem).
+        // Loader de PRoot: se prefiere el del dir nativo (apk_data_file) porque
+        // a targetSdk >= 29 no se puede execve app_data_file.
+        resolver.prootLoaderFile?.let { put("PROOT_LOADER", it.absolutePath) }
+        val dist = resolver.prootDistDir
+        if (dist.isDirectory) {
+            val libexec = File(dist, "root/libexec/proot")
+            if (!containsKey("PROOT_LOADER")) {
+                File(libexec, "loader").takeIf { it.isFile }?.let {
+                    put("PROOT_LOADER", it.absolutePath)
+                }
+            }
+            File(libexec, "loader32").takeIf { it.isFile }?.let {
+                put("PROOT_LOADER_32", it.absolutePath)
+            }
+            val libDir = listOf(
+                File(dist, "root/lib"),
+                File(dist, "lib"),
+                File(dist, "usr/lib")
+            ).firstOrNull { it.isDirectory }
+
+            if (libDir != null) {
+                put("LD_LIBRARY_PATH", libDir.absolutePath)
+            }
+        }
+        // --- Entorno fiel a Winlator (rutas ABSOLUTAS a su contenedor) ---
+        // El bind de prootBase monta nuestro rootfs en WINLATOR_ROOT, así que
+        // estas rutas resuelven a los ficheros de nuestro rootfs.
+        val wl = RuntimeResolver.WINLATOR_ROOT
+        put("WINEPREFIX", RuntimeResolver.WINLATOR_PREFIX)
+        put("WINEARCH", "win64")
+        // Solo errores: los canales fixme/warn inundaban el log sin aportar.
+        put("WINEDEBUG", "err+all")
+        // esync/fsync dependen de eventfds/futex que PRoot no siempre expone;
+        // desactivados por estabilidad (Wine cae a la sincronizacion normal).
+        put("WINEESYNC", "0")
+        put("WINEFSYNC", "0")
+        put("BOX64_NOBANNER", "1")
+        // Rendimiento del dynarec. Se pueden desactivar por juego con las
+        // variables BOX64_* del perfil si algún título se comporta mal.
+        put("BOX64_DYNAREC_BIGBLOCK", "3")
+        put("BOX64_DYNAREC_FORWARD", "512")
+        put("BOX64_DYNAREC_CALLRET", "1")
+        put("BOX64_DYNAREC_SAFEFLAGS", "0")
+        put("BOX64_DYNAREC_STRONGMEM", "0")
+        // Silencia el trazado de librerias de box64 (nivel por defecto = 1).
+        put("BOX64_LOG", "0")
+        // Nota: se evitan flags BOX64_DYNAREC_* que rompían Wine 11 x86_64.
+
+        // PATH idéntico al de Winlator (Wine en /opt/wine, box64 en /usr/local/bin).
+        put("PATH", "$wl/opt/wine/bin:$wl/usr/local/bin:$wl/usr/bin:/usr/local/bin:/usr/bin:/bin")
+
+        // Temp de Wine en su ruta compilada (resuelta por el bind).
+        put("TMPDIR", "$wl/tmp")
+        put("TMP", "$wl/tmp")
+        put("TEMP", "$wl/tmp")
+        put("HOME", RuntimeResolver.WINLATOR_HOME)
+        put("USER", "xuser")
+
+        // DISPLAY y XDG_RUNTIME_DIR (Xvfb embebido escucha en :0).
+        put("DISPLAY", ":0")
+        // Audio: PulseAudio (AAudio) escuchando en el socket del invitado.
+        put("PULSE_SERVER", "unix:${PulseAudioManager.GUEST_SOCKET}")
+        put("PULSE_LATENCY_MSEC", "60")
+        put("XDG_RUNTIME_DIR", "$wl/tmp")
+
+        // Librerías x86_64 invitadas (multiarch de Ubuntu + x86_64-unix de Wine).
+        put("BOX64_LD_LIBRARY_PATH", "$wl/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/lib/wine/x86_64-unix:/usr/x86_64-linux-gnu/lib")
+
+        // El Wine de Winlator espera su servidor de memoria compartida.
+        put("ANDROID_SYSVSHM_SERVER", "$wl/tmp/shm")
+
+        // Caché de shaders persistente (Mesa) y de estado (DXVK)
+        put("MESA_SHADER_CACHE_PATH", "/shader-cache")
+        put("MESA_DISK_CACHE_CREATE_DEVICE", "0")
+        put("DXVK_STATE_PATH", "${RuntimeResolver.WINLATOR_PREFIX}/.dxvk-state")
+
+        val fps = profile?.fpsLimit ?: 0
+        // DXVK usa DXVK_FRAME_RATE para limitar FPS (DXVK_FPS_LIMIT no existe).
+        if (fps > 0) put("DXVK_FRAME_RATE", fps.toString())
+
+        val overrides = buildSet {
+            addAll(dllOverrides)
+            // Runtime VC++/UCRT siempre builtin: evita copias nativas de 32 bits
+            // de repacks que rompen un exe x86_64 con c0000135.
+            addAll(REDIST_BUILTIN_OVERRIDES)
+            // Sin .NET/mono: evita el diálogo bloqueante de wine-mono.
+            addAll(MONO_DISABLE_OVERRIDES)
+            if (profile?.dxvkVersion != null) addAll(DXVK_OVERRIDES)
+            if (profile?.vkd3dVersion != null) addAll(VKD3D_OVERRIDES)
+        }
+        if (overrides.isNotEmpty()) put("WINEDLLOVERRIDES", overrides.joinToString(";"))
+
+        decodeEnvVars(profile?.envVarsJson).forEach { (k, v) -> put(k, v) }
+
+        // Box64 por juego
+        decodeEnvVars(profile?.box64EnvJson).forEach { (k, v) -> put(k, v) }
+        if (profile?.box64Cache != false) {
+            put("BOX64_CACHE", BOX64_CACHE_INNER)
+            put("BOX64_TEMP_CACHE", BOX64_TEMP_CACHE_INNER)
+        }
+        val logLevel = profile?.box64LogLevel ?: 0
+        if (logLevel > 0) put("BOX64_LOG", logLevel.toString())
+
+        // Aportaciones de los plugins activos (ya tienen prioridad como extras).
+        pluginEnvProvider?.invoke().orEmpty().forEach { (k, v) -> put(k, v) }
+
+        // Silencio forzado de box64: su traza (Call to dlsym…) inunda el canal
+        // de log y ralentiza la emulación. Se fuerza al final para que ninguna
+        // otra fuente lo reactive durante las pruebas.
+        put("BOX64_LOG", "0")
+    }
+
+    private suspend fun resolveDllOverrides(profile: GameProfileEntity?): List<String> {
+        val mode = profile?.renderer?.uppercase()
+        val dxvkActive = resolver.pick(RuntimeResolver.dxvkKind) != null
+        val vkd3dActive = resolver.pick(RuntimeResolver.vkd3dKind) != null
+        return buildList {
+            if (mode == "DXVK" || (mode.isNullOrEmpty() && dxvkActive)) addAll(DXVK_OVERRIDES)
+            if (mode == "VKD3D" || (mode.isNullOrEmpty() && vkd3dActive)) addAll(VKD3D_OVERRIDES)
+        }
+    }
+
+    /**
+     * Variable de entorno del modo de renderizado seleccionado en el perfil.
+     *
+     * - VULKAN: `VK_ICD_FILENAMES` apuntando al ICD de Mesa/Turnip instalado.
+     * - OPENGL: Zink (GL sobre Vulkan) de Mesa.
+     * - SOFTWARE: llvmpipe (software) forzado en libgl/glvnd.
+     * - DXVK/VKD3D: base Vulkan + overrides aplicados aparte.
+     */
+    private suspend fun rendererEnv(renderer: String?): Map<String, String> =
+        when (renderer?.uppercase()) {
+            "VULKAN", "DXVK", "VKD3D" -> {
+                val icd = findIcdInner() ?: return emptyMap()
+                mapOf("VK_ICD_FILENAMES" to icd)
+            }
+            "OPENGL" -> mapOf(
+                "MESA_LOADER_DRIVER_OVERRIDE" to "zink",
+                "GALLIUM_DRIVER" to "zink",
+            )
+            "SOFTWARE" -> mapOf(
+                "MESA_LOADER_DRIVER_OVERRIDE" to "llvmpipe",
+                "GALLIUM_DRIVER" to "llvmpipe",
+                "LIBGL_ALWAYS_SOFTWARE" to "1",
+            )
+            else -> emptyMap()
+        }
+
+    /** Busca el primer JSON de ICD (Mesa/Turnip) del motor instalado y lo expone como `/engines/...`. */
+    private suspend fun findIcdInner(): String? {
+        for (kind in listOf(RuntimeResolver.turnipKind, RuntimeResolver.mesaKind)) {
+            val version = resolver.pick(kind) ?: continue
+            val dir = resolver.engineInstallDir(kind, version.version)
+            val icdHost = findIcdFile(dir, depth = 8) ?: continue
+            return innerPathOf(icdHost)
+        }
+        return null
+    }
+
+    private fun findIcdFile(dir: File, depth: Int): File? {
+        if (depth <= 0 || !dir.isDirectory) return null
+        dir.listFiles()?.forEach { child ->
+            if (child.isFile && child.name.endsWith(".json") && child.name.contains("icd", ignoreCase = true)) {
+                return child
+            }
+        }
+        dir.listFiles()?.forEach { child ->
+            if (child.isDirectory) {
+                findIcdFile(child, depth - 1)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /**
+     * El Wine de Winlator tiene rutas compiladas de su contenedor
+     * (`/data/data/com.winlator/files/rootfs/...`). Creamos al menos su `/tmp`
+     * como enlace al `/tmp` del guest para que `wineserver` pueda crear su
+     * carpeta temporal.
+     */
+    fun ensureWinlatorCompatPaths() {
+        // Los enlaces de rutas compiladas ya NO son necesarios: prootBase monta
+        // el rootfs completo en WINLATOR_ROOT. Solo garantizamos los directorios
+        // que Wine espera dentro del rootfs (home de usuario y tmp).
+        val root = resolver.rootfsDir
+        runCatching { File(root, "home/xuser").mkdirs() }
+        runCatching { File(root, "tmp").mkdirs() }
+        runCatching { File(root, "usr/local/bin").mkdirs() }
+    }
+
+    /**
+     * Puebla el `syswow64` del prefijo con las DLL de 32 bits (`i386-windows`)
+     * si está vacío. Sin esto, Wine no puede cargar el `kernel32.dll` de 32 bits
+     * (WoW64) y los juegos i386 fallan con `c0000135`.
+     */
+    private fun ensureSyswow64(prefixHost: File, log: (String) -> Unit) {
+        val sysWow = File(prefixHost, "drive_c/windows/syswow64")
+        if (sysWow.isDirectory && sysWow.listFiles()?.isNotEmpty() == true) return
+        val i386 = File(resolver.rootfsDir, "opt/wine/lib/wine/i386-windows")
+        if (!i386.isDirectory) return
+        runCatching {
+            sysWow.mkdirs()
+            var n = 0
+            i386.listFiles()?.forEach { f ->
+                if (f.isFile) {
+                    runCatching { f.copyTo(File(sysWow, f.name), overwrite = true) }.onSuccess { n++ }
+                }
+            }
+            log("[WOW64] syswow64 poblado con $n DLL de i386-windows")
+        }.onFailure { log("[WOW64] no se pudo poblar syswow64: ${it.message}") }
+    }
+
+    /**
+     * Asegura los enlaces de unidades del prefijo. El Wine de Winlator deja
+     * `z:` apuntando a su rootfs compilado (`/data/data/com.winlator/...`), con
+     * lo que Wine NO puede convertir rutas unix como `/game/...` a DOS (no hay
+     * unidad para `/`) → `failed to open ... c0000135`. Se repunta `z:` a `/`
+     * (la raíz real del PRoot), que es equivalente en contenido.
+     */
+    private fun ensureDosDevices(prefixHost: File) {
+        val dd = File(prefixHost, "dosdevices")
+        runCatching { dd.mkdirs() }
+        val c = File(dd, "c:")
+        if (!c.exists()) {
+            runCatching { java.nio.file.Files.createSymbolicLink(c.toPath(), java.nio.file.Paths.get("../drive_c")) }
+        }
+        val z = File(dd, "z:")
+        val target = runCatching {
+            if (z.exists()) java.nio.file.Files.readSymbolicLink(z.toPath()).toString() else null
+        }.getOrNull()
+        if (target != "/") {
+            runCatching { z.delete() }
+            runCatching { java.nio.file.Files.createSymbolicLink(z.toPath(), java.nio.file.Paths.get("/")) }
+        }
+    }
+
+    /**
+     * FEX-Emu requiere un RootFS x86-64. Usamos el propio rootfs (ya contiene
+     * las librerías amd64) escribiendo `$HOME/.fex-emu/Config.json`.
+     */
+    fun ensureFexConfig(prefixHost: File) {
+        val dir = File(prefixHost, ".fex-emu")
+        dir.mkdirs()
+        val rootfs = if (resolver.fexRootfsExtracted()) "/tmp/fex-rootfs" else "/"
+        runCatching {
+            File(dir, "Config.json").writeText(
+                "{\n" +
+                    "  \"Config\": {\n" +
+                    "    \"RootFS\": \"$rootfs\"\n" +
+                    "  }\n" +
+                    "}\n"
+            )
+        }
+    }
+
+    /**
+     * Extrae la imagen squashfs del RootFS de FEX a `runtime/tmp/fex-rootfs`
+     * usando `unsquashfs` (paquete `squashfs-tools`). Idempotente.
+     */
+    suspend fun ensureFexRootfsExtracted(onLog: (String) -> Unit = {}): Boolean {
+        val dir = resolver.fexRootfsDir()
+        if (File(dir, ".ok").isFile) return true
+        val img = resolver.fexRootfsImageFile()
+        if (!img.isFile) return false
+        val log = teeLog("fex-rootfs", onLog)
+        log("Extrayendo RootFS de FEX con unsquashfs (puede tardar)…")
+        dir.mkdirs()
+        val cmd = prootBase("fex-rootfs", emptyList(), "/tmp").apply {
+            add("unsquashfs"); add("-f"); add("-d"); add("/tmp/fex-rootfs"); add("/tmp/fex-rootfs.sqsh")
+        }
+        val code = runner.run(cmd, envFor(null), timeoutMillis = -1, onLine = log)
+        if (code == 0) {
+            runCatching { File(dir, ".ok").writeText("ok") }
+            runCatching { img.delete() }
+            return true
+        }
+        log("[!] unsquashfs terminó con código $code")
+        return false
+    }
+
+    /**
+     * Hangover: el Wine arm64 busca sus backends de emulación en el prefijo
+     * (`C:\windows\system32\libarm64ecfex.dll`, …). Se copian ahí antes de lanzar.
+     */
+    fun copyArm64ecBackends(prefixHost: File) {
+        val src = File(resolver.rootfsDir, "usr/lib/wine/aarch64-windows")
+        if (!src.isDirectory) return
+        val dst = File(prefixHost, "drive_c/windows/system32")
+        // `wow64.dll` lo busca init_wow64 en system32; el resto de builtins
+        // (wow64win.dll, win32u.dll…) deben cargarse como builtin, no copiados.
+        listOf(
+            "wow64.dll",
+            "libarm64ecfex.dll", "libwow64fex.dll", "wowbox64.dll",
+        ).forEach { name ->
+            val file = File(src, name)
+            if (file.isFile) {
+                dst.mkdirs()
+                runCatching { file.copyTo(File(dst, name), overwrite = true) }
+            }
+        }
+        // Limpia copias antiguas que forzaban carga "nativa" de builtins.
+        listOf("wow64win.dll", "xtajit64.dll").forEach {
+            runCatching { File(dst, it).delete() }
+        }
+    }
+
+    /** Crea las carpetas de caché de Box64 dentro del prefijo. */
+    fun ensureBox64CacheDirs(prefixHost: File) {
+        val base = File(prefixHost, ".box64")
+        File(base, "cache").mkdirs()
+        File(base, "tmp").mkdirs()
+        File(prefixHost, ".dxvk-state").mkdirs()
+    }
+
+    /** Últimas líneas del log persistente de un prefix. */
+    fun logFrom(prefixName: String, maxLines: Int = 300): List<String> =
+        RuntimeLog.tail(resolver.logFileFor(prefixName), maxLines)
+
+    /**
+     * Decodifica un JSON de variables consistente con [com.harvey.pcruntimeparaandroid.data.ProfileEnvVars]:
+     * array de objetos {"name","value"}, de pares ["K","V"] o de cadenas "K=V".
+     */
+    private fun decodeEnvVars(json: String?): Map<String, String> {
+        if (json.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val arr = JSONArray(json)
+            buildMap {
+                for (i in 0 until arr.length()) {
+                    when (val item = arr.get(i)) {
+                        is String -> item.split('=', limit = 2)
+                            .takeIf { it.size == 2 }?.let { put(it[0].trim(), it[1].trim()) }
+                        is JSONArray -> if (item.length() >= 2) put(item.getString(0), item.getString(1))
+                        is JSONObject -> {
+                            val name = item.optString("name")
+                            val value = item.optString("value")
+                            if (name.isNotBlank()) put(name.trim(), value.trim())
+                        }
+                        else -> { }
+                    }
+                }
+            }
+        }.getOrElse { emptyMap() }
+    }
+
+    private fun collectDllDirs(
+        dir: File,
+        depth: Int,
+        x64: MutableList<File>,
+        x86: MutableList<File>,
+    ) {
+        if (depth <= 0 || !dir.isDirectory) return
+        when (dir.name) {
+            "x64", "lib64", "system32" -> x64 += dir
+            "x86", "x32", "syswow64" -> x86 += dir
+        }
+        dir.listFiles()?.forEach { child ->
+            if (child.isDirectory) collectDllDirs(child, depth - 1, x64, x86)
+        }
+    }
+
+    companion object {
+        /** Prefijo usado por la prueba de humo de Wine. */
+        const val TEST_PREFIX = "wine-test"
+
+        /** Tope de tiempo para `wineboot -i` (bajo box64 es muy lento). */
+        const val WINEBOOT_TIMEOUT_MS = 10 * 60 * 1000L
+
+        const val BOX64_CACHE_INNER = "/prefix/.box64/cache"
+        const val BOX64_TEMP_CACHE_INNER = "/prefix/.box64/tmp"
+        val DXVK_OVERRIDES = listOf(
+            "d3d9=native,builtin", "d3d10core=native,builtin",
+            "d3d11=native,builtin", "dxgi=native,builtin",
+        )
+        val VKD3D_OVERRIDES = listOf("d3d12=native,builtin", "dxgi=native,builtin")
+
+        /** Runtime VC++/UCRT forzado a builtin (misma arquitectura que Wine). */
+        val REDIST_BUILTIN_OVERRIDES = listOf(
+            "msvcp140=b", "msvcp140_1=b", "msvcp140_2=b",
+            "vcruntime140=b", "vcruntime140_1=b",
+            "concrt140=b", "ucrtbase=b",
+        )
+
+        /**
+         * Desactiva mscoree (.NET): evita que Wine muestre el diálogo
+         * "wine-mono is needed" al arrancar, que bloqueaba la sesión porque
+         * todavía no hay entrada táctil para pulsar sus botones.
+         */
+        val MONO_DISABLE_OVERRIDES = listOf("mscoree=d")
+    }
+}

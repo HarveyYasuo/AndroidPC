@@ -1,0 +1,142 @@
+package com.harvey.pcruntimeparaandroid.data.repo
+
+import android.content.Context
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.dataStore by preferencesDataStore(name = "launcher_settings")
+
+/** Sensibilidad de cámara por defecto (táctil y joystick derecho). */
+const val DEFAULT_CAMERA_SENSITIVITY = 0.4f
+const val MIN_CAMERA_SENSITIVITY = 0.1f
+const val MAX_CAMERA_SENSITIVITY = 2f
+
+enum class ThemeMode(val label: String) {
+    SYSTEM("system"),
+    LIGHT("light"),
+    DARK("dark");
+
+    companion object {
+        fun from(value: String): ThemeMode = entries.firstOrNull { it.label == value } ?: SYSTEM
+    }
+}
+
+/** Estilo visual del overlay de controles virtuales (a gusto del usuario). */
+enum class ControlsStyle(val label: String) {
+    /** Estilo original: círculos translúcidos mínimos. */
+    CLASSIC("Clásico"),
+    /** Estilo mate carbón del mando de referencia (ABXY, pozos y cruceta). */
+    CARBON("Carbón mate");
+
+    companion object {
+        fun from(value: String): ControlsStyle = entries.firstOrNull { it.name == value } ?: CLASSIC
+    }
+}
+
+data class LauncherSettings(
+    val gameRoots: Set<String>,
+    val themeMode: ThemeMode,
+    val dynamicColor: Boolean,
+    val favoritesFirst: Boolean,
+    val autoScanOnStart: Boolean,
+    val preloadOnStart: Boolean,
+    val telemetryEnabled: Boolean,
+    /** Renderer de presentación: false = software (actual), true = GLES experimental. */
+    val glesRenderer: Boolean = false,
+    /** Estilo visual de los controles virtuales en sesión. */
+    val controlsStyle: ControlsStyle = ControlsStyle.CLASSIC,
+    /** Multiplicador de sensibilidad de cámara (táctil y joystick derecho). */
+    val cameraSensitivity: Float = DEFAULT_CAMERA_SENSITIVITY,
+)
+
+class SettingsRepository(private val context: Context) {
+
+    private val dataStore get() = context.dataStore
+
+    private val gameRootsKey: Preferences.Key<Set<String>> = stringSetPreferencesKey("game_roots")
+    private val themeModeKey: Preferences.Key<String> = stringPreferencesKey("theme_mode")
+    private val dynamicColorKey: Preferences.Key<Boolean> = booleanPreferencesKey("dynamic_color")
+    private val favoritesFirstKey: Preferences.Key<Boolean> = booleanPreferencesKey("favorites_first")
+    private val autoScanKey: Preferences.Key<Boolean> = booleanPreferencesKey("auto_scan_on_start")
+    private val preloadKey: Preferences.Key<Boolean> = booleanPreferencesKey("preload_on_start")
+    private val telemetryKey: Preferences.Key<Boolean> = booleanPreferencesKey("telemetry_enabled")
+    private val glesRendererKey: Preferences.Key<Boolean> = booleanPreferencesKey("gles_renderer")
+    private val controlsStyleKey: Preferences.Key<String> = stringPreferencesKey("controls_style")
+    private val cameraSensitivityKey: Preferences.Key<Float> = floatPreferencesKey("camera_sensitivity")
+
+    val settings: Flow<LauncherSettings> = dataStore.data.map { prefs ->
+        LauncherSettings(
+            gameRoots = prefs[gameRootsKey] ?: emptySet(),
+            themeMode = ThemeMode.from(prefs[themeModeKey] ?: ThemeMode.SYSTEM.label),
+            dynamicColor = prefs[dynamicColorKey] ?: true,
+            favoritesFirst = prefs[favoritesFirstKey] ?: false,
+            autoScanOnStart = prefs[autoScanKey] ?: true,
+            preloadOnStart = prefs[preloadKey] ?: true,
+            telemetryEnabled = prefs[telemetryKey] ?: false,
+            glesRenderer = prefs[glesRendererKey] ?: false,
+            controlsStyle = ControlsStyle.from(prefs[controlsStyleKey] ?: ControlsStyle.CLASSIC.name),
+            cameraSensitivity = prefs[cameraSensitivityKey] ?: DEFAULT_CAMERA_SENSITIVITY,
+        )
+    }
+
+    suspend fun addGameRoot(uri: String) {
+        dataStore.edit { prefs ->
+            prefs[gameRootsKey] = (prefs[gameRootsKey] ?: emptySet()) + uri
+        }
+    }
+
+    suspend fun removeGameRoot(uri: String) {
+        dataStore.edit { prefs ->
+            prefs[gameRootsKey] = (prefs[gameRootsKey] ?: emptySet()) - uri
+        }
+    }
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        dataStore.edit { prefs -> prefs[themeModeKey] = mode.label }
+    }
+
+    suspend fun setDynamicColor(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[dynamicColorKey] = enabled }
+    }
+
+    suspend fun setFavoritesFirst(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[favoritesFirstKey] = enabled }
+    }
+
+    suspend fun setAutoScan(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[autoScanKey] = enabled }
+    }
+
+    suspend fun setPreloadOnStart(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[preloadKey] = enabled }
+    }
+
+    /** Fase 15 — consentimiento de telemetría (desactivada por defecto). */
+    suspend fun setTelemetryEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[telemetryKey] = enabled }
+    }
+
+    /** Renderer GLES experimental (aislado; software por defecto). */
+    suspend fun setGlesRenderer(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[glesRendererKey] = enabled }
+    }
+
+    /** Estilo visual de los controles virtuales (clásico por defecto). */
+    suspend fun setControlsStyle(style: ControlsStyle) {
+        dataStore.edit { prefs -> prefs[controlsStyleKey] = style.name }
+    }
+
+    /** Sensibilidad de cámara (multiplicador acotado). */
+    suspend fun setCameraSensitivity(value: Float) {
+        dataStore.edit { prefs ->
+            prefs[cameraSensitivityKey] = value.coerceIn(MIN_CAMERA_SENSITIVITY, MAX_CAMERA_SENSITIVITY)
+        }
+    }
+}
