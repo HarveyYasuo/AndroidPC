@@ -1,7 +1,10 @@
 package com.harvey.pcruntimeparaandroid.data.runtime
 
 import android.content.Context
+import com.harvey.pcruntimeparaandroid.data.engine.DOWNLOAD_MAX_ATTEMPTS
+import com.harvey.pcruntimeparaandroid.data.engine.DOWNLOAD_RETRY_DELAY_MS
 import com.harvey.pcruntimeparaandroid.data.engine.EngineInstallProgress
+import com.harvey.pcruntimeparaandroid.data.engine.HTTP_PARTIAL_CONTENT
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.apache.commons.compress.archivers.ar.ArArchiveInputStream
@@ -174,8 +177,11 @@ class RuntimeKitInstaller(
         val stage = targetStage(release.kind)
         val tmpDir = File(resolver.runtimeDir, ".component-${release.id}-${System.currentTimeMillis()}")
         var archive: File? = null
+        var completed = false
         try {
-            archive = File.createTempFile("component", ".bin", context.cacheDir)
+            // Fichero parcial ESTABLE: si se corta la red o se cierra la app, se
+            // reanuda desde aquí en el siguiente intento (HTTP Range).
+            archive = File(context.cacheDir, "dl-${release.id}-${release.version}.part")
             onProgress(EngineInstallProgress(kind = release.id, version = release.version, stage = stage))
             download(release, archive) { written, total ->
                 throwIfCancelled(key)
@@ -185,6 +191,8 @@ class RuntimeKitInstaller(
                         version = release.version,
                         stage = stage,
                         fraction = if (total > 0) (written.toFloat() / total).coerceIn(0f, 1f) else null,
+                        writtenBytes = written,
+                        totalBytes = total.takeIf { it > 0 },
                     )
                 )
             }
@@ -226,13 +234,15 @@ class RuntimeKitInstaller(
                 RuntimeSetupComponent.WINE_ANDROID -> installWineAndroid(archive, tmpDir)
             }
             markerFor(release.kind).writeText(release.version)
+            completed = true
             android.util.Log.i("KitInstall", "OK ${release.kind} v${release.version} -> ${result.absolutePath}")
             result
         } catch (e: Exception) {
             android.util.Log.e("KitInstall", "FALLO ${release.kind} v${release.version}: ${e.message}", e)
             throw e
         } finally {
-            archive?.delete()
+            // El .part solo se borra si terminó: si no, se conserva para reanudar.
+            if (completed) archive?.delete()
             tmpDir.deleteRecursively()
             cancelled.remove(key)
         }
@@ -708,26 +718,62 @@ class RuntimeKitInstaller(
     //  Descarga con progreso y cancelación
     // ------------------------------------------------------------------
 
+    /**
+     * Descarga con **reanudación** (HTTP `Range`) y reintentos: si la conexión se
+     * corta —o el usuario cierra la app— el fichero `.part` se conserva y el
+     * siguiente intento continúa donde se quedó.
+     */
     private fun download(release: RuntimeKitRelease, destination: File, onProgress: (Long, Long) -> Unit): Long {
-        val connection = URL(release.url).openConnection() as HttpURLConnection
-        connection.apply {
-            connectTimeout = 15_000
-            readTimeout = 120_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "PCRuntimeParaAndroid/0.1")
+        var attempt = 0
+        var lastError: Exception? = null
+        while (attempt < DOWNLOAD_MAX_ATTEMPTS) {
+            attempt++
+            val already = if (destination.isFile) destination.length() else 0L
+            var connection: HttpURLConnection? = null
+            try {
+                connection = (URL(release.url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 120_000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "PCRuntimeParaAndroid/0.1")
+                    if (already > 0) setRequestProperty("Range", "bytes=$already-")
+                }
+                val code = connection.responseCode
+                if (code !in 200..299) throw RuntimeKitException("Error de descarga HTTP $code")
+                // 206 = el servidor acepta continuar desde el byte pedido.
+                val resuming = already > 0 && code == HTTP_PARTIAL_CONTENT
+                if (already > 0 && !resuming) destination.delete()
+                val base = if (resuming) already else 0L
+                val reported = connection.contentLengthLong
+                val total = if (reported > 0) reported + base else -1L
+                connection.inputStream.use { input ->
+                    FileOutputStream(destination, resuming).use { out ->
+                        input.copyBounded(out, { written, _ -> onProgress(base + written, total) }, total)
+                    }
+                }
+                if (total > 0 && destination.length() < total) {
+                    throw RuntimeKitException("Descarga incompleta (${destination.length()} de $total bytes)")
+                }
+                return destination.length()
+            } catch (e: RuntimeKitCancelledException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                if (attempt >= DOWNLOAD_MAX_ATTEMPTS) break
+                try {
+                    Thread.sleep(DOWNLOAD_RETRY_DELAY_MS)
+                } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            } finally {
+                connection?.disconnect()
+            }
         }
-        return try {
-            val code = connection.responseCode
-            if (code !in 200..299) throw RuntimeKitException("Error de descarga HTTP $code")
-            val total = connection.contentLengthLong
-            val input = connection.inputStream
-            destination.outputStream().use { out -> input.use { it.copyBounded(out, onProgress, total) } }
-            total
-        } catch (e: SocketException) {
-            throw RuntimeKitException("Error de red al descargar ${release.kind.label}: ${e.message}", e)
-        } finally {
-            connection.disconnect()
-        }
+        throw RuntimeKitException(
+            "Error de red al descargar ${release.kind.label} tras $DOWNLOAD_MAX_ATTEMPTS intentos: ${lastError?.message}",
+            lastError,
+        )
     }
 
     private fun InputStream.copyBounded(out: FileOutputStream, onProgress: (Long, Long) -> Unit, total: Long): Long {

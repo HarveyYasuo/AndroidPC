@@ -65,10 +65,12 @@ class EngineInstaller(private val context: Context) {
             val target = engineDir(release.kind, release.version)
             val tmpDir = File(enginesRoot, ".tmp-${release.kind}-${release.version}-${System.currentTimeMillis()}")
             var archive: File? = null
+            var completed = false
             try {
                 if (target.exists()) throw EngineException("La versión ${release.version} ya está instalada")
 
-                archive = File.createTempFile("download", ".bin", context.cacheDir)
+                // Parcial estable: si se corta la red o se cierra la app, se reanuda (HTTP Range).
+                archive = File(context.cacheDir, "dl-${release.kind}-${release.version}.part")
 
                 onProgress(EngineInstallProgress(release.kind, release.version, "Descargando ${release.url}", null))
                 val downloadFraction = download(release.url, archive) { written, total ->
@@ -80,6 +82,8 @@ class EngineInstaller(private val context: Context) {
                             version = release.version,
                             stage = "Descargando ${release.format.label}",
                             fraction = fraction,
+                            writtenBytes = written,
+                            totalBytes = total.takeIf { it > 0 },
                         )
                     )
                 }
@@ -117,9 +121,11 @@ class EngineInstaller(private val context: Context) {
                         appendLine("size=${downloadFraction.toLong()}")
                     }
                 )
+                completed = true
                 target
             } finally {
-                archive?.delete()
+                // El .part solo se borra si terminó: si no, se conserva para reanudar.
+                if (completed) archive?.delete()
                 tmpDir.deleteRecursively()
                 cancelled.remove(key)
             }
@@ -129,24 +135,58 @@ class EngineInstaller(private val context: Context) {
     //  Descarga con progreso y cancelación
     // ------------------------------------------------------------------
 
+    /**
+     * Descarga con **reanudación** (HTTP `Range`) y reintentos: conserva el `.part`
+     * ante cortes de red o si el usuario cierra la app.
+     */
     private fun download(url: String, destination: File, onProgress: (Long, Long) -> Unit): Long {
-        val connection = URL(url).openConnection() as HttpURLConnection
-        connection.apply {
-            connectTimeout = 15_000
-            readTimeout = 120_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "PCRuntimeParaAndroid/0.1")
+        var attempt = 0
+        var lastError: Exception? = null
+        while (attempt < DOWNLOAD_MAX_ATTEMPTS) {
+            attempt++
+            val already = if (destination.isFile) destination.length() else 0L
+            var connection: HttpURLConnection? = null
+            try {
+                connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 120_000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "PCRuntimeParaAndroid/0.1")
+                    if (already > 0) setRequestProperty("Range", "bytes=$already-")
+                }
+                val code = connection.responseCode
+                if (code !in 200..299) throw EngineException("Error de descarga HTTP $code")
+                // 206 = el servidor acepta continuar desde el byte pedido.
+                val resuming = already > 0 && code == HTTP_PARTIAL_CONTENT
+                if (already > 0 && !resuming) destination.delete()
+                val base = if (resuming) already else 0L
+                val reported = connection.contentLengthLong
+                val total = if (reported > 0) reported + base else -1L
+                connection.inputStream.use { input ->
+                    java.io.FileOutputStream(destination, resuming).use { out ->
+                        input.copyBounded(out, { written, _ -> onProgress(base + written, total) }, total)
+                    }
+                }
+                if (total > 0 && destination.length() < total) {
+                    throw EngineException("Descarga incompleta (${destination.length()} de $total bytes)")
+                }
+                return destination.length()
+            } catch (e: EngineCancelledException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                if (attempt >= DOWNLOAD_MAX_ATTEMPTS) break
+                try {
+                    Thread.sleep(DOWNLOAD_RETRY_DELAY_MS)
+                } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            } finally {
+                connection?.disconnect()
+            }
         }
-        return try {
-            val code = connection.responseCode
-            if (code !in 200..299) throw EngineException("Error de descarga HTTP $code")
-            val total = connection.contentLengthLong
-            val input = connection.inputStream
-            destination.outputStream().use { out -> input.use { it.copyBounded(out, onProgress, total) } }
-            total
-        } finally {
-            connection.disconnect()
-        }
+        throw EngineException("Error de red al descargar tras $DOWNLOAD_MAX_ATTEMPTS intentos: ${lastError?.message}")
     }
 
     private fun InputStream.copyBounded(out: FileOutputStream, onProgress: (Long, Long) -> Unit, total: Long): Long {

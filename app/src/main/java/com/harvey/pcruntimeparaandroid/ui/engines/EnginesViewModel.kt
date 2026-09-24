@@ -62,6 +62,10 @@ data class RuntimeAutoUi(
     val failed: Boolean = false,
     /** El dispositivo no puede ejecutar el runtime (p. ej. x86_64 con traducción arm64). */
     val unsupported: Boolean = false,
+    /** Avance de la pieza en curso (0..1) y sus bytes: evita que la barra parezca congelada. */
+    val fraction: Float? = null,
+    val writtenBytes: Long? = null,
+    val totalBytes: Long? = null,
 ) {
     val isRunning: Boolean get() = total > 0 && (done < total || current != null || isDone)
 }
@@ -371,7 +375,7 @@ class EnginesViewModel(
             try {
                 beforeSetup.forEach { release ->
                     step = release.kind.label
-                    _runtimeAuto.update { it?.copy(current = release.kind.label) }
+                    _runtimeAuto.update { it?.copy(current = release.kind.label, fraction = null, writtenBytes = null, totalBytes = null) }
                     installRuntimeAutomatically(release)
                     done++
                     _runtimeAuto.update { it?.copy(done = done) }
@@ -379,7 +383,7 @@ class EnginesViewModel(
 
                 // Entorno x86_64 (apt): libc6/libvulkan/X11. No instala Wine.
                 step = "Entorno (apt)"
-                _runtimeAuto.update { it?.copy(current = "Preparando entorno x86_64...") }
+                _runtimeAuto.update { it?.copy(current = "Preparando entorno x86_64...", fraction = null, writtenBytes = null, totalBytes = null) }
                 val aptCode = wineManager.setupRootfs { line ->
                     _runtimeAuto.update { it?.copy(
                         current = line,
@@ -397,7 +401,7 @@ class EnginesViewModel(
                 // Kit Wine + Box64 al final, para que sus binarios manden.
                 kitComponents.forEach { release ->
                     step = release.kind.label
-                    _runtimeAuto.update { it?.copy(current = release.kind.label) }
+                    _runtimeAuto.update { it?.copy(current = release.kind.label, fraction = null, writtenBytes = null, totalBytes = null) }
                     installRuntimeAutomatically(release)
                     done++
                     _runtimeAuto.update { it?.copy(done = done) }
@@ -405,7 +409,7 @@ class EnginesViewModel(
 
                 // Fase final: Instalar motores recomendados (DXVK, VKD3D...) automáticamente
                 step = "Motores gráficos"
-                _runtimeAuto.update { it?.copy(current = "Instalando motores gráficos recomendados...") }
+                _runtimeAuto.update { it?.copy(current = "Instalando motores gráficos recomendados...", fraction = null, writtenBytes = null, totalBytes = null) }
                 val p = _profile.value ?: deviceDetector.detect()
                 val installed = repository.observeInstalled().first()
                 val queue = repository.plan(p).mapNotNull { compat ->
@@ -416,11 +420,14 @@ class EnginesViewModel(
                 }
 
                 queue.forEach { (kind, release) ->
-                    _runtimeAuto.update { it?.copy(current = "Descargando ${kind.displayName} v${release.version}...") }
+                    _runtimeAuto.update { it?.copy(current = "Descargando ${kind.displayName} v${release.version}...", fraction = null, writtenBytes = null, totalBytes = null) }
                     repository.install(release) { progress ->
                         val logLine = "${kind.displayName}: ${progress.stage}"
                         _runtimeAuto.update { it?.copy(
-                            log = if (it.log.lastOrNull() == logLine) it.log else (it.log + logLine).takeLast(400)
+                            log = if (it.log.lastOrNull() == logLine) it.log else (it.log + logLine).takeLast(400),
+                            fraction = progress.fraction,
+                            writtenBytes = progress.writtenBytes,
+                            totalBytes = progress.totalBytes,
                         ) }
                     }
                     awaitDone(kind.id)
@@ -452,7 +459,10 @@ class EnginesViewModel(
             runtimeKitInstaller.install(release) { progress ->
                 _runtimeAuto.update { it?.copy(
                     current = "${release.kind.label}: ${progress.stage}",
-                    log = if (it.log.lastOrNull() == progress.stage) it.log else (it.log + progress.stage).takeLast(100)
+                    log = if (it.log.lastOrNull() == progress.stage) it.log else (it.log + progress.stage).takeLast(100),
+                    fraction = progress.fraction,
+                    writtenBytes = progress.writtenBytes,
+                    totalBytes = progress.totalBytes,
                 ) }
             }
         } catch (e: RuntimeKitCancelledException) {

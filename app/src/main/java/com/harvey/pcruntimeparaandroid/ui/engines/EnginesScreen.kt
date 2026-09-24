@@ -60,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.harvey.pcruntimeparaandroid.data.device.DeviceProfile
@@ -462,10 +463,20 @@ private fun RuntimeAutoSection(
                         current != null -> Text(
                             "Descargando e instalando $current…",
                             style = MaterialTheme.typography.bodySmall,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    val fraction = auto?.fraction
+                    val written = auto?.writtenBytes
+                    val pieceTotal = auto?.totalBytes
                     LinearProgressIndicator(
-                        progress = { if (total == 0) 0f else done.toFloat() / total },
+                        // Suma el avance de la pieza en curso: si no, la barra se queda clavada
+                        // durante descargas largas (wine-android son ~450 MB).
+                        progress = {
+                            if (total == 0) 0f
+                            else ((done + (fraction ?: 0f)) / total).coerceIn(0f, 1f)
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
@@ -473,6 +484,9 @@ private fun RuntimeAutoSection(
                             unsupported -> "Se requiere un chip arm64 real (móvil o tablet)."
                             failed -> "$done de $total pasos completados · puedes reintentar"
                             auto?.isDone == true -> "Configuración finalizada"
+                            fraction != null && written != null && pieceTotal != null ->
+                                "$done de $total pasos · ${formatBytes(written)} / ${formatBytes(pieceTotal)} (${(fraction * 100).toInt()}%)"
+                            fraction != null -> "$done de $total pasos · ${(fraction * 100).toInt()}% de la pieza actual"
                             else -> "$done de $total piezas listas"
                         },
                         style = MaterialTheme.typography.bodySmall,

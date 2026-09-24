@@ -24,7 +24,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -266,6 +268,7 @@ fun LauncherApp(container: AppContainer) {
             auto = auto,
             onCancel = enginesViewModel::cancelRuntimeAuto,
             onDismiss = enginesViewModel::dismissRuntimeAuto,
+            onRetry = enginesViewModel::configureRuntimeAutomatically,
         )
     }
 }
@@ -278,41 +281,91 @@ private fun RuntimeSetupDialog(
     auto: com.harvey.pcruntimeparaandroid.ui.engines.RuntimeAutoUi,
     onCancel: () -> Unit,
     onDismiss: () -> Unit,
+    onRetry: () -> Unit,
 ) {
-    val fraction = if (auto.total > 0) auto.done.toFloat() / auto.total else 0f
+    // La barra suma el avance de la pieza en curso: antes se quedaba a 0% durante
+    // descargas largas (wine-android son ~450 MB).
+    val fraction = if (auto.total > 0) {
+        ((auto.done + (auto.fraction ?: 0f)) / auto.total).coerceIn(0f, 1f)
+    } else 0f
+    val unsupported = auto.unsupported
+    val failed = auto.failed
+    val written = auto.writtenBytes
+    val pieceTotal = auto.totalBytes
+    val pieceFraction = auto.fraction
     AlertDialog(
         onDismissRequest = {},
-        title = { Text(if (auto.isDone) "Instalación terminada" else "Instalando…") },
+        title = {
+            Text(
+                when {
+                    unsupported -> "Dispositivo no compatible"
+                    failed -> "Instalación detenida"
+                    auto.isDone -> "Instalación terminada"
+                    else -> "Instalando…"
+                }
+            )
+        },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(auto.current ?: "Preparando…")
+            // Sin topes de altura, el diálogo crecía con cada línea del log (el apt
+            // escribe líneas larguísimas). Ahora el tamaño es estable: estado a 2
+            // líneas y el log en un área propia con scroll y límite.
+            Column(Modifier.fillMaxWidth()) {
+                Text(
+                    auto.current ?: "Preparando…",
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Spacer(Modifier.height(10.dp))
                 LinearProgressIndicator(
-                    progress = { fraction.coerceIn(0f, 1f) },
+                    progress = { fraction },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Paso ${auto.done} de ${auto.total} · ${(fraction * 100).toInt()}%",
+                    when {
+                        unsupported -> "Se requiere un chip arm64 real (móvil o tablet)."
+                        failed -> "${auto.done} de ${auto.total} pasos completados · puedes reintentar"
+                        auto.isDone -> "Todo listo."
+                        pieceFraction != null && written != null && pieceTotal != null ->
+                            "${auto.done} de ${auto.total} pasos · " +
+                                "${com.harvey.pcruntimeparaandroid.ui.common.formatBytes(written)} / " +
+                                "${com.harvey.pcruntimeparaandroid.ui.common.formatBytes(pieceTotal)} " +
+                                "(${(pieceFraction * 100).toInt()}%)"
+                        else -> "Paso ${auto.done} de ${auto.total}"
+                    },
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (failed || unsupported) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (auto.log.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
-                    Text(
-                        auto.log.takeLast(6).joinToString("\n"),
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 120.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        Text(
+                            auto.log.takeLast(8).joinToString("\n"),
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 40,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         },
         confirmButton = {
-            if (auto.isDone) {
-                TextButton(onClick = onDismiss) { Text("Cerrar") }
-            } else {
-                TextButton(onClick = onCancel) { Text("Cancelar") }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (failed) {
+                    TextButton(onClick = onRetry) { Text("Reintentar") }
+                }
+                TextButton(
+                    onClick = if (auto.isDone || failed || unsupported) onDismiss else onCancel,
+                ) {
+                    Text(if (auto.isDone || failed || unsupported) "Cerrar" else "Cancelar")
+                }
             }
         },
     )
