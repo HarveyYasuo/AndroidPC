@@ -23,10 +23,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -64,11 +67,26 @@ private const val VK_LEFT = 0x25
 private const val VK_RIGHT = 0x27
 private const val VK_DOWN = 0x28
 
-private val GlassText = Color(0xE6FFFFFF)
-private val GlassBorder = Color(0x59FFFFFF)
+private val GlassText = Color(0xF2FFFFFF)
+private val GlassBorder = Color(0x73FFFFFF)
 
-/** Relleno de cristal con la opacidad configurada en el control. */
-private fun glassFill(opacity: Float): Color = Color.White.copy(alpha = opacity.coerceIn(0.05f, 0.6f))
+/** Relleno de cristal con degradado (más claro arriba), según la opacidad del control. */
+private fun glassBrush(opacity: Float): Brush {
+    val alpha = opacity.coerceIn(0.05f, 0.6f)
+    return Brush.verticalGradient(
+        listOf(
+            Color(0xFFDCEBFA).copy(alpha = alpha),
+            Color(0xFFFFFFFF).copy(alpha = alpha * 0.35f),
+        ),
+    )
+}
+
+/** Etiqueta con sombra suave: se lee bien sobre escenas claras u oscuras. */
+private val glassTextStyle = TextStyle(
+    color = GlassText,
+    fontWeight = FontWeight.SemiBold,
+    shadow = Shadow(color = Color(0xCC000000), offset = Offset(0f, 1.5f), blurRadius = 4f),
+)
 
 @Composable
 fun BandsControlsOverlay(
@@ -141,32 +159,34 @@ private fun GlassActionButton(
     onPress: () -> Unit,
 ) {
     val keys = keysOf(control)
-    val shape = RoundedCornerShape(14.dp)
-    Box(
-        modifier = place
-            .clip(shape)
-            .background(glassFill(control.opacity))
-            .border(1.dp, GlassBorder, shape)
-            .pointerInput(control.id) {
-                detectTapGestures(
-                    onPress = {
-                        onPress()
-                        Thread({ input.focusGameWindow() }, "xfocus").start()
-                        keys.forEach { press(input, it, true) }
-                        tryAwaitRelease()
-                        keys.forEach { press(input, it, false) }
-                    },
-                )
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            control.label,
-            color = GlassText,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center,
-        )
+    BoxWithConstraints(place) {
+        val shape = RoundedCornerShape(minOf(maxWidth, maxHeight) * 0.30f)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(shape)
+                .background(glassBrush(control.opacity), shape)
+                .border(1.dp, GlassBorder, shape)
+                .pointerInput(control.id) {
+                    detectTapGestures(
+                        onPress = {
+                            onPress()
+                            Thread({ input.focusGameWindow() }, "xfocus").start()
+                            keys.forEach { press(input, it, true) }
+                            tryAwaitRelease()
+                            keys.forEach { press(input, it, false) }
+                        },
+                    )
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                control.label,
+                style = glassTextStyle,
+                fontSize = 14.sp,
+                textAlign = TextAlign.Center,
+            )
+        }
     }
 }
 
@@ -205,7 +225,7 @@ private fun GlassJoystick(
     Box(
         modifier = place
             .clip(CircleShape)
-            .background(glassFill(control.opacity))
+            .background(glassBrush(control.opacity), CircleShape)
             .border(1.dp, GlassBorder, CircleShape)
             .pointerInput(control.id) {
                 awaitEachGesture {
@@ -274,7 +294,7 @@ private fun GlassTouchpad(
     cameraSensitivity: Float,
     onPress: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(16.dp)
     val sensitivity = 1.6f * cameraSensitivity
     var last = Offset.Zero
     var down = Offset.Zero
@@ -283,7 +303,7 @@ private fun GlassTouchpad(
     Box(
         modifier = place
             .clip(shape)
-            .background(glassFill(control.opacity))
+            .background(glassBrush(control.opacity), shape)
             .border(1.dp, GlassBorder, shape)
             .pointerInput(control.id) {
                 awaitEachGesture {
@@ -338,11 +358,11 @@ private fun GlassMouseArea(
     config: DisplayConfig?,
     onPress: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(16.dp)
     Box(
         modifier = place
             .clip(shape)
-            .background(glassFill(control.opacity))
+            .background(glassBrush(control.opacity), shape)
             .border(1.dp, GlassBorder, shape)
             .pointerInput(control.id) {
                 var dragged = false

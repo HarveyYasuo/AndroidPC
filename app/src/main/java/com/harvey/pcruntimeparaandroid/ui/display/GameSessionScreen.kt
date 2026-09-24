@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -124,7 +125,21 @@ fun GameSessionScreen(
 
     // Fondo transparente: el vídeo lo aporta el SurfaceView (detrás). Los
     // paneles (log/arranque) sí pintan su propio negro.
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            // La sesión se compone ENCIMA de la biblioteca: si un toque cae en una
+            // zona sin control (p. ej. una banda vacía), se colaba a las filas de
+            // debajo y aparecían diálogos invisibles. Aquí se consumen todos los
+            // toques que no haya tomado ya un control.
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent().changes.forEach { it.consume() }
+                    }
+                }
+            },
+    ) {
         when {
             config != null && framebuffer != null && input != null && !showLog ->
                 GameDisplay(
