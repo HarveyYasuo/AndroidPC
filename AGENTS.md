@@ -35,6 +35,21 @@ export ANDROID_HOME=/home/harvey/Android/Sdk
 - `versionCode`/`versionName` se suben en `app/build.gradle.kts` en cada entrega a Play.
 - Consulta `docs/PUBLICACION_PLAY.md` para la ficha y los pasos de Play.
 
+## Runtime (Wine / prefijos / descargas): diagnosticar antes de tocar
+- **Antes de cambiar nada del runtime**, comparar con el último estado bueno:
+  - `git log --oneline <commit-del-último-release>..HEAD` y
+    `git diff --stat <commit> HEAD -- app/src/main/java/**/data/` para ver **qué
+    se tocó de verdad** (si el fichero sospechoso no aparece, el fallo no viene
+    de ahí).
+  - **Artefactos**: releases de GitHub vía API (`/repos/<user>/<repo>/releases`)
+    → `size` + `sha256` para descartar "fichero cambiado/corrupto" sin descargar.
+- **No proponer arreglos de runtime desde suposiciones**: primero evidencia —
+  logcat del dispositivo, ficheros reales con `run-as`, y el diff de código.
+- Al arreglar un bug de runtime, **documentar la causa en el commit** (qué
+  pasaba y por qué) para no repetirlo.
+- Versiones fijadas: **Wine 10.10 `-p3`** (`Wine10_10Parchado`) es la correcta;
+  p1/p2 se descartaron. No cambiarla sin evidencia de un dispositivo real.
+
 ## Uso eficiente de contexto (agente)
 - **LSP con moderación**: máximo 1–2 llamadas por tarea y solo sobre posiciones exactas
   (hover/definición/diagnóstico de un símbolo). **No** volcar `documentSymbol` ni listas
