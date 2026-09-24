@@ -17,21 +17,32 @@ class AiClient {
     data class ChatMessage(val role: String, val content: String)
 
     /**
-     * Envía [messages] al endpoint y devuelve el texto de la primera respuesta.
+     * Igual que [complete] pero exigiendo **JSON** como respuesta (modo JSON del
+     * proveedor) y sin creatividad. Se usa para decisiones estructuradas.
      */
-    suspend fun complete(
+    suspend fun completeJson(
         endpoint: String,
         apiKey: String,
         model: String,
-        messages: List<ChatMessage>,
-        timeoutMillis: Int = 45_000,
+        system: String,
+        user: String,
+        timeoutMillis: Int = 30_000,
     ): String = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("model", model)
-            .put("messages", JSONArray(messages.map { JSONObject().put("role", it.role).put("content", it.content) }))
-            .put("temperature", 0.4)
+            .put("messages", JSONArray(listOf(
+                JSONObject().put("role", "system").put("content", system),
+                JSONObject().put("role", "user").put("content", user),
+            )))
+            .put("temperature", 0.2)
+            .put("response_format", JSONObject().put("type", "json_object"))
+        post(endpoint, apiKey, body, timeoutMillis)
+    }
+
+    /** Envía [body] y devuelve el contenido del primer mensaje de la respuesta. */
+    private fun post(endpoint: String, apiKey: String, body: JSONObject, timeoutMillis: Int): String {
         val conn = URL(endpoint).openConnection() as HttpURLConnection
-        try {
+        return try {
             conn.requestMethod = "POST"
             conn.setRequestProperty("Content-Type", "application/json")
             conn.setRequestProperty("Accept", "application/json")
@@ -54,5 +65,22 @@ class AiClient {
         } finally {
             conn.disconnect()
         }
+    }
+
+    /**
+     * Envía [messages] al endpoint y devuelve el texto de la primera respuesta.
+     */
+    suspend fun complete(
+        endpoint: String,
+        apiKey: String,
+        model: String,
+        messages: List<ChatMessage>,
+        timeoutMillis: Int = 45_000,
+    ): String = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("model", model)
+            .put("messages", JSONArray(messages.map { JSONObject().put("role", it.role).put("content", it.content) }))
+            .put("temperature", 0.4)
+        post(endpoint, apiKey, body, timeoutMillis)
     }
 }

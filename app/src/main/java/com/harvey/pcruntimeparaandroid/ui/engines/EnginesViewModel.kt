@@ -10,6 +10,7 @@ import com.harvey.pcruntimeparaandroid.data.db.EngineVersionEntity
 import com.harvey.pcruntimeparaandroid.data.device.DeviceDetector
 import com.harvey.pcruntimeparaandroid.data.device.DeviceProfile
 import com.harvey.pcruntimeparaandroid.data.engine.EngineCancelledException
+import com.harvey.pcruntimeparaandroid.data.ai.EngineAdvice
 import com.harvey.pcruntimeparaandroid.data.engine.EngineCompatibility
 import com.harvey.pcruntimeparaandroid.data.engine.EngineKind
 import com.harvey.pcruntimeparaandroid.data.engine.EngineRelease
@@ -101,6 +102,7 @@ class EnginesViewModel(
     private val runtimeKitInstaller: RuntimeKitInstaller,
     private val wineManager: com.harvey.pcruntimeparaandroid.data.runtime.WineManager,
     private val xServerManager: com.harvey.pcruntimeparaandroid.data.display.XServerManager,
+    private val engineAdvisor: com.harvey.pcruntimeparaandroid.data.ai.EngineAdvisor,
 ) : ViewModel() {
 
     private val _installs = MutableStateFlow<Map<String, InstallUi>>(emptyMap())
@@ -132,18 +134,39 @@ class EnginesViewModel(
     val runtimeAuto: StateFlow<RuntimeAutoUi?> = _runtimeAuto.asStateFlow()
     private var runtimeAutoJob: Job? = null
 
+    /** Recomendación de motores por IA (null = plan local). */
+    private val _advice = MutableStateFlow<EngineAdvice?>(null)
+    val advice: StateFlow<EngineAdvice?> = _advice.asStateFlow()
+    private var adviceJob: Job? = null
+
+    /** Modelo del asesor ("deepseek-chat") o null si no hay clave configurada. */
+    val advisorLabel: String? get() = engineAdvisor.label
+
     val ui: StateFlow<List<EngineUi>> = combine(
         repository.observeInstalled(),
         _installs,
         _profile,
-    ) { installed, _, profile ->
-        EngineKind.entries.map { kind ->
+        _advice,
+    ) { installed, _, profile, advice ->
+        val engines = EngineKind.entries.map { kind ->
             EngineUi(
                 kind = kind,
                 activeVersion = installed.firstOrNull { it.kind == kind.id && it.isActive }?.version,
                 installed = installed.filter { it.kind == kind.id }.sortedByDescending { it.installedAt },
                 releases = repository.releasesFor(kind, profile ?: DeviceProfile.EMPTY),
                 compat = repository.compatibility(kind, profile ?: DeviceProfile.EMPTY),
+            )
+        }
+        // La IA solo reordena: la compatibilidad la fija el detector local.
+        val order = advice?.order.orEmpty()
+        if (order.isEmpty()) {
+            engines
+        } else {
+            engines.sortedWith(
+                compareBy(
+                    { order.indexOf(it.kind.id).takeIf { index -> index >= 0 } ?: Int.MAX_VALUE },
+                    { EngineKind.entries.indexOf(it.kind) },
+                ),
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -158,9 +181,37 @@ class EnginesViewModel(
         if (_detecting.value) return
         _detecting.value = true
         viewModelScope.launch {
-            _profile.value = deviceDetector.detect()
+            val profile = deviceDetector.detect()
+            _profile.value = profile
             _detecting.value = false
+            loadAdvice(profile)
         }
+    }
+
+    /**
+     * Pide (o recupera de la caché) la recomendación de motores. Es **una sola
+     * llamada por dispositivo**: si ya hay una guardada para esta huella, no se
+     * gasta ninguna llamada.
+     */
+    private fun loadAdvice(profile: DeviceProfile, force: Boolean = false) {
+        if (adviceJob?.isActive == true) return
+        if (!engineAdvisor.configured) return
+        adviceJob = viewModelScope.launch {
+            val compat = com.harvey.pcruntimeparaandroid.data.engine.EngineCompatibilityEvaluator
+                .evaluate(profile)
+            val advice = runCatching {
+                if (force) engineAdvisor.reanalyze(profile, compat)
+                else engineAdvisor.advise(profile, compat)
+            }.getOrNull()
+            _advice.value = advice
+        }
+    }
+
+    /** Botón «Re-analizar»: fuerza una llamada nueva a la IA. */
+    fun reanalyzeAdvice() {
+        val profile = _profile.value ?: return
+        _advice.value = null
+        loadAdvice(profile, force = true)
     }
 
     /** (Re)comprueba el estado del kit de ejecución (PRoot/rootfs/binarios). */
@@ -744,6 +795,7 @@ class EnginesViewModel(
                     app.container.runtimeKitInstaller,
                     app.container.wineManager,
                     app.container.xServerManager,
+                    app.container.engineAdvisor,
                 )
             }
         }

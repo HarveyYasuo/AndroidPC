@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore by preferencesDataStore(name = "launcher_settings")
@@ -56,6 +57,10 @@ data class LauncherSettings(
     val cameraSensitivity: Float = DEFAULT_CAMERA_SENSITIVITY,
     /** Vibración al pulsar los controles en pantalla. */
     val vibrationEnabled: Boolean = true,
+    /** Huella del hardware para la que se pidió la recomendación de motores (IA). */
+    val engineAdviceFingerprint: String? = null,
+    /** Recomendación de motores cacheada (JSON) para esa huella. Una sola llamada por dispositivo. */
+    val engineAdviceJson: String? = null,
 )
 
 class SettingsRepository(private val context: Context) {
@@ -73,6 +78,8 @@ class SettingsRepository(private val context: Context) {
     private val controlsStyleKey: Preferences.Key<String> = stringPreferencesKey("controls_style")
     private val cameraSensitivityKey: Preferences.Key<Float> = floatPreferencesKey("camera_sensitivity")
     private val vibrationKey: Preferences.Key<Boolean> = booleanPreferencesKey("vibration_enabled")
+    private val engineAdviceFingerprintKey: Preferences.Key<String> = stringPreferencesKey("engine_advice_fingerprint")
+    private val engineAdviceJsonKey: Preferences.Key<String> = stringPreferencesKey("engine_advice_json")
 
     val settings: Flow<LauncherSettings> = dataStore.data.map { prefs ->
         LauncherSettings(
@@ -86,6 +93,9 @@ class SettingsRepository(private val context: Context) {
             glesRenderer = prefs[glesRendererKey] ?: false,
             controlsStyle = ControlsStyle.from(prefs[controlsStyleKey] ?: ControlsStyle.CARBON.name),
             cameraSensitivity = prefs[cameraSensitivityKey] ?: DEFAULT_CAMERA_SENSITIVITY,
+            vibrationEnabled = prefs[vibrationKey] ?: true,
+            engineAdviceFingerprint = prefs[engineAdviceFingerprintKey],
+            engineAdviceJson = prefs[engineAdviceJsonKey],
         )
     }
 
@@ -111,6 +121,25 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setVibration(enabled: Boolean) {
         dataStore.edit { prefs -> prefs[vibrationKey] = enabled }
+    }
+
+    /** Recomendación de motores cacheada, solo si la huella del dispositivo coincide. */
+    suspend fun engineAdviceFor(fingerprint: String): String? = settings.first().let { current ->
+        current.engineAdviceJson?.takeIf { current.engineAdviceFingerprint == fingerprint }
+    }
+
+    suspend fun setEngineAdvice(fingerprint: String, json: String) {
+        dataStore.edit { prefs ->
+            prefs[engineAdviceFingerprintKey] = fingerprint
+            prefs[engineAdviceJsonKey] = json
+        }
+    }
+
+    suspend fun clearEngineAdvice() {
+        dataStore.edit { prefs ->
+            prefs.remove(engineAdviceFingerprintKey)
+            prefs.remove(engineAdviceJsonKey)
+        }
     }
 
     suspend fun setFavoritesFirst(enabled: Boolean) {

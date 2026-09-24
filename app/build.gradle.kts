@@ -28,6 +28,20 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+// Claves locales NO versionadas (ver .gitignore): fichero `deepseek.properties`
+// o variables de entorno con el mismo nombre. Nunca van escritas en el código.
+val deepseekFile = rootProject.layout.projectDirectory.file("deepseek.properties")
+val deepseekText = providers.fileContents(deepseekFile).asText
+
+fun deepseekSecret(name: String): String {
+    providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }?.let { return it }
+    val text = runCatching { deepseekText.get() }.getOrDefault("")
+    if (text.isBlank()) return ""
+    val props = Properties()
+    props.load(text.reader())
+    return props.getProperty(name) ?: ""
+}
+
 android {
     namespace = "com.harvey.pcruntimeparaandroid"
     compileSdk {
@@ -45,8 +59,22 @@ android {
         // (PRoot/Box64/Xvfb) empaquetados en jniLibs y bindeados a /usr/bin, y
         // (2) Wine 10.10 recompilado (fallback anónimo en virtual.c). Ver docs.
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.2.2"
+        versionCode = 5
+        versionName = "0.2.3"
+
+        // Recomendador de motores con DeepSeek: una sola llamada por dispositivo.
+        // La clave vive en `deepseek.properties` (no versionado) o en el entorno.
+        buildConfigField("String", "DEEPSEEK_API_KEY", "\"${deepseekSecret("DEEPSEEK_API_KEY")}\"")
+        buildConfigField(
+            "String",
+            "DEEPSEEK_BASE_URL",
+            "\"${deepseekSecret("DEEPSEEK_BASE_URL").ifBlank { "https://api.deepseek.com" }}\"",
+        )
+        buildConfigField(
+            "String",
+            "DEEPSEEK_MODEL",
+            "\"${deepseekSecret("DEEPSEEK_MODEL").ifBlank { "deepseek-chat" }}\"",
+        )
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

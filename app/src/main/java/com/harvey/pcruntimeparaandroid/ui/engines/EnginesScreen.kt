@@ -19,6 +19,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
@@ -88,6 +89,7 @@ fun EnginesScreen(
     val runtimeBusy by viewModel.runtimeBusy.collectAsState()
     val runtimeKitInstall by viewModel.runtimeKitInstall.collectAsState()
     val runtimeAuto by viewModel.runtimeAuto.collectAsState()
+    val advice by viewModel.advice.collectAsState()
     var uninstallTarget by remember { mutableStateOf<Pair<EngineKind, String>?>(null) }
 
     Scaffold(
@@ -147,10 +149,37 @@ fun EnginesScreen(
                     onTestWine = viewModel::testWine,
                 )
             }
+            if (advice != null || viewModel.advisorLabel != null) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = when {
+                                advice != null -> "Orden y avisos de la IA (${advice?.model ?: viewModel.advisorLabel}) · una sola llamada por dispositivo"
+                                else -> "Motores"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.padding(start = 8.dp).weight(1f),
+                        )
+                        if (viewModel.advisorLabel != null) {
+                            TextButton(onClick = viewModel::reanalyzeAdvice) { Text("Re-analizar") }
+                        }
+                    }
+                }
+            }
             items(ui, key = { it.kind.id }) { engine ->
                 EngineCard(
                     engine = engine,
                     install = installs[engine.kind.id],
+                    advice = advice?.reasonFor(engine.kind.id),
                     onInstall = { viewModel.install(engine.kind, it) },
                     onCancel = { viewModel.cancel(engine.kind) },
                     onDismissError = { viewModel.dismissError(engine.kind) },
@@ -772,6 +801,7 @@ private fun GuideStep(number: String, what: String, where: String) {
 private fun EngineCard(
     engine: EngineUi,
     install: InstallUi?,
+    advice: String? = null,
     onInstall: (EngineRelease) -> Unit,
     onCancel: () -> Unit,
     onDismissError: () -> Unit,
@@ -811,6 +841,32 @@ private fun EngineCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onTertiaryContainer,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            if (advice != null) {
+                // Resaltado de la IA: qué instalar/activar primero y por qué.
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = MaterialTheme.shapes.small,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = advice,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(start = 6.dp),
                         )
                     }
                 }

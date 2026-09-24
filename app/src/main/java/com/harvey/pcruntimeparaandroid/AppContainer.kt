@@ -2,6 +2,7 @@ package com.harvey.pcruntimeparaandroid
 
 import android.content.Context
 import com.harvey.pcruntimeparaandroid.data.ai.AiClient
+import com.harvey.pcruntimeparaandroid.data.ai.EngineAdvisor
 import com.harvey.pcruntimeparaandroid.data.cache.AppCacheManager
 import com.harvey.pcruntimeparaandroid.data.cache.Preloader
 import com.harvey.pcruntimeparaandroid.data.cache.ShaderCacheManager
@@ -109,6 +110,11 @@ class AppContainer(context: Context) {
 
     val aiClient: AiClient by lazy {
         AiClient()
+    }
+
+    /** Recomendador de motores con IA (DeepSeek): una llamada por dispositivo. */
+    val engineAdvisor: EngineAdvisor by lazy {
+        EngineAdvisor(aiClient, settingsRepository)
     }
 
     val gameFilesManager: GameFilesManager by lazy {

@@ -14,6 +14,8 @@
 .cxx
 local.properties
 keystore.properties
+# Clave del recomendador DeepSeek (no versionar)
+deepseek.properties
 # Salidas de build / artefactos grandes
 .kotlin
 .idea/
