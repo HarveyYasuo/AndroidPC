@@ -88,11 +88,20 @@ class EngineInstaller(private val context: Context) {
                     )
                 }
 
+                if (release.sizeBytes > 0 && archive.length() != release.sizeBytes) {
+                    // Parcial inservible: se borra para que el reintento empiece de cero.
+                    archive.delete()
+                    throw EngineException("Descarga incompleta (${archive.length()} de ${release.sizeBytes} bytes)")
+                }
+
                 if (release.sha256.isNotBlank()) {
                     onProgress(EngineInstallProgress(release.kind, release.version, "Verificando suma SHA-256", 1f))
                     throwIfCancelled(key)
                     val actual = sha256(archive)
                     if (!actual.equals(release.sha256, ignoreCase = true)) {
+                        // Un parcial corrupto no se puede reanudar: se borra para
+                        // reintentar desde cero (si no, quedaría atascado).
+                        archive.delete()
                         throw EngineException(
                             "Checksum incorrecto.\nEsperado: ${release.sha256}\nObtenido: $actual"
                         )
@@ -159,6 +168,19 @@ class EngineInstaller(private val context: Context) {
                 // 206 = el servidor acepta continuar desde el byte pedido.
                 val resuming = already > 0 && code == HTTP_PARTIAL_CONTENT
                 if (already > 0 && !resuming) destination.delete()
+                if (resuming) {
+                    // El servidor debe empezar EXACTAMENTE donde se pidió: un
+                    // desajuste deja un fichero del tamaño correcto pero corrupto.
+                    val start = connection.getHeaderField("Content-Range").orEmpty()
+                        .substringAfter("bytes ", "")
+                        .substringBefore("-")
+                        .trim()
+                        .toLongOrNull()
+                    if (start != null && start != already) {
+                        destination.delete()
+                        throw EngineException("Reanudación desajustada (pedido $already, servidor $start)")
+                    }
+                }
                 val base = if (resuming) already else 0L
                 val reported = connection.contentLengthLong
                 val total = if (reported > 0) reported + base else -1L

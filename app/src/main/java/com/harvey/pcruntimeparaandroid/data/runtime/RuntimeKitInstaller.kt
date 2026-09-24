@@ -199,9 +199,20 @@ class RuntimeKitInstaller(
 
             onProgress(EngineInstallProgress(kind = release.id, version = release.version, stage = "Verificando SHA-256", fraction = 1f))
             throwIfCancelled(key)
+            if (release.sizeBytes > 0 && archive.length() != release.sizeBytes) {
+                // Parcial inservible: se borra para que el reintento empiece de cero.
+                archive.delete()
+                throw RuntimeKitException(
+                    "Descarga incompleta (${archive.length()} de ${release.sizeBytes} bytes). Vuelve a intentarlo."
+                )
+            }
             if (release.sha256.isNotBlank()) {
                 val actual = sha256(archive)
                 if (!actual.equals(release.sha256, ignoreCase = true)) {
+                    // Un parcial corrupto no se puede reanudar: si se dejara, el
+                    // siguiente intento se quedaría atascado pidiendo un rango ya
+                    // completo. Se borra para reintentar desde cero.
+                    archive.delete()
                     throw RuntimeKitException(
                         "Checksum incorrecto.\nEsperado: ${release.sha256}\nObtenido: $actual"
                     )
@@ -743,6 +754,20 @@ class RuntimeKitInstaller(
                 // 206 = el servidor acepta continuar desde el byte pedido.
                 val resuming = already > 0 && code == HTTP_PARTIAL_CONTENT
                 if (already > 0 && !resuming) destination.delete()
+                if (resuming) {
+                    // El servidor debe empezar EXACTAMENTE donde se pidió: un
+                    // desajuste aquí deja un fichero con el tamaño correcto pero
+                    // corrupto (y el checksum falla al final).
+                    val start = connection.getHeaderField("Content-Range").orEmpty()
+                        .substringAfter("bytes ", "")
+                        .substringBefore("-")
+                        .trim()
+                        .toLongOrNull()
+                    if (start != null && start != already) {
+                        destination.delete()
+                        throw RuntimeKitException("Reanudación desajustada (pedido $already, servidor $start)")
+                    }
+                }
                 val base = if (resuming) already else 0L
                 val reported = connection.contentLengthLong
                 val total = if (reported > 0) reported + base else -1L
