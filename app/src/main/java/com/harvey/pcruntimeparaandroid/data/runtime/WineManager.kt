@@ -395,14 +395,16 @@ class WineManager(
         val backendMarker = File(prefixHost, ".wine-backend")
         if (File(prefixHost, "drive_c").isDirectory) {
             val existing = runCatching { backendMarker.readText().trim() }.getOrDefault("")
-            // Solo se invalida si el prefijo lo creó OTRO backend (p. ej. Hangover
-            // arm64 y ahora Wine x86_64). Si el marcador NO existe es que el boot
-            // anterior no terminó: NO se borra nada, porque borrar aquí dejaba el
-            // prefijo vacío en cada reintento (wineboot nunca llegaba a completarse).
-            if (existing.isNotEmpty() && existing != backend) {
+            // Prefijo creado por ESTE backend: ya está listo → sin wineboot.
+            if (existing == backend) return 0
+            // Prefijo de OTRO backend: se invalida para no mezclar entornos.
+            if (existing.isNotEmpty()) {
                 runCatching { File(prefixHost, "drive_c").deleteRecursively() }
                 runCatching { backendMarker.delete() }
             }
+            // Marcador AUSENTE = boot anterior interrumpido: NO se borra (borrar
+            // aquí dejaba el prefijo vacío en cada reintento) y se reintenta
+            // `wineboot` encima, que ahora puede continuar y terminar.
         }
         val log = teeLog(name, onLog)
         prefixHost.mkdirs()
