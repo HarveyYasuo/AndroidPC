@@ -58,6 +58,10 @@ data class RuntimeAutoUi(
     val current: String?,
     val log: List<String> = emptyList(),
     val isDone: Boolean = false,
+    /** El plan se detuvo en un paso: se puede reintentar y retoma lo ya instalado. */
+    val failed: Boolean = false,
+    /** El dispositivo no puede ejecutar el runtime (p. ej. x86_64 con traducción arm64). */
+    val unsupported: Boolean = false,
 ) {
     val isRunning: Boolean get() = total > 0 && (done < total || current != null || isDone)
 }
@@ -293,8 +297,35 @@ class EnginesViewModel(
      * componentes que faltan (RootFS → PRoot → binarios Wine+Box64).
      */
     fun configureRuntimeAutomatically() {
-        if (_runtimeAuto.value?.isRunning == true) return
+        // En curso: no relanzar. Si el plan falló, volver a pulsar equivale a reintentar.
+        _runtimeAuto.value?.let { if (it.isRunning && !it.failed) return }
         runtimeAutoJob = viewModelScope.launch {
+            // Guarda de arquitectura: el runtime son binarios arm64 nativos (PRoot arm64
+            // + box64 + Wine + rootfs arm64). En x86_64 —aunque el sistema anuncie
+            // arm64-v8a por traducción— los pasos que ejecutan binarios arm64 (el apt y
+            // todos los siguientes) fallan y el plan se quedaba a medias sin explicación.
+            val detected = _profile.value ?: deviceDetector.detect().also { _profile.value = it }
+            if (!detected.isArm64) {
+                _runtimeAuto.value = RuntimeAutoUi(
+                    total = 1,
+                    done = 0,
+                    current = "Arquitectura ${detected.primaryAbi}: no soportada",
+                    log = listOf(
+                        "Arquitectura principal detectada: ${detected.primaryAbi}",
+                        "ABIs del sistema: ${detected.abis.joinToString(", ")}",
+                        "",
+                        "Esta aplicación ejecuta su runtime con binarios arm64 nativos",
+                        "(PRoot arm64 + box64 + Wine + rootfs arm64).",
+                        "",
+                        "En un dispositivo x86_64 —aunque anuncie arm64-v8a por traducción—",
+                        "el 'apt' y el resto de pasos que ejecutan binarios arm64 no funcionan.",
+                        "Usa un dispositivo con chip arm64 real (móvil o tablet).",
+                    ),
+                    isDone = true,
+                    unsupported = true,
+                )
+                return@launch
+            }
             // Refresca el estado real ANTES de planificar: si no, con `_runtime`
             // nulo se reinstalaría todo aunque ya estuviera listo.
             _runtime.value = runCatching { runtimeResolver.status() }.getOrNull()
@@ -320,10 +351,26 @@ class EnginesViewModel(
             val kitComponents = plan.filter { it.kind in postSetup }
             val beforeSetup = plan.filter { it.kind !in postSetup }
             val total = plan.size + 1
-            _runtimeAuto.value = RuntimeAutoUi(total, 0, null, emptyList())
+            _runtimeAuto.value = RuntimeAutoUi(
+                total = total,
+                done = 0,
+                current = null,
+                log = listOf(
+                    "Pasos del plan: $total (${plan.size} piezas pendientes + 1 entorno apt).",
+                    if (plan.isEmpty()) {
+                        "No falta ninguna pieza del kit; solo se refresca el entorno."
+                    } else {
+                        "Pendientes: " + plan.joinToString { it.kind.label }
+                    },
+                    "",
+                ),
+            )
             var done = 0
+            // Paso en curso, para poder decir exactamente dónde se detuvo el plan.
+            var step = "Preparación del plan"
             try {
                 beforeSetup.forEach { release ->
+                    step = release.kind.label
                     _runtimeAuto.update { it?.copy(current = release.kind.label) }
                     installRuntimeAutomatically(release)
                     done++
@@ -331,6 +378,7 @@ class EnginesViewModel(
                 }
 
                 // Entorno x86_64 (apt): libc6/libvulkan/X11. No instala Wine.
+                step = "Entorno (apt)"
                 _runtimeAuto.update { it?.copy(current = "Preparando entorno x86_64...") }
                 val aptCode = wineManager.setupRootfs { line ->
                     _runtimeAuto.update { it?.copy(
@@ -348,6 +396,7 @@ class EnginesViewModel(
 
                 // Kit Wine + Box64 al final, para que sus binarios manden.
                 kitComponents.forEach { release ->
+                    step = release.kind.label
                     _runtimeAuto.update { it?.copy(current = release.kind.label) }
                     installRuntimeAutomatically(release)
                     done++
@@ -355,6 +404,7 @@ class EnginesViewModel(
                 }
 
                 // Fase final: Instalar motores recomendados (DXVK, VKD3D...) automáticamente
+                step = "Motores gráficos"
                 _runtimeAuto.update { it?.copy(current = "Instalando motores gráficos recomendados...") }
                 val p = _profile.value ?: deviceDetector.detect()
                 val installed = repository.observeInstalled().first()
@@ -378,7 +428,15 @@ class EnginesViewModel(
 
                 _runtimeAuto.update { it?.copy(current = "Instalación completa", log = it.log + "\n\n[✓] TODO EL SISTEMA ESTÁ LISTO", isDone = true) }
             } catch (e: Exception) {
-                _runtimeAuto.update { it?.copy(current = "Fallo en la instalación", log = it.log + "\n\n[!] ERROR: ${e.message}", isDone = true) }
+                _runtimeAuto.update {
+                    it?.copy(
+                        current = "Fallo en: $step",
+                        log = it.log + "\n\n[!] ERROR en $step: ${e.message}" +
+                            "\n[!] Pulsa «Reintentar»: se retoma desde el primer paso pendiente.",
+                        isDone = true,
+                        failed = true,
+                    )
+                }
             } finally {
                 if (coroutineContext[Job]?.isActive == true && _runtimeAuto.value?.isDone != true) {
                     _runtimeAuto.value = null
@@ -403,6 +461,9 @@ class EnginesViewModel(
             throw e
         } catch (e: Exception) {
             _runtimeAuto.update { it?.copy(log = it.log + "Error: ${e.message}") }
+            // Detiene el plan (el catch de arriba marca el paso): continuar dejaría
+            // un runtime a medias y un "TODO LISTO" falso. «Reintentar» retoma aquí.
+            throw e
         }
     }
 

@@ -204,7 +204,7 @@ private fun DeviceCard(
             }
 
             Row {
-                DeviceFact("Arquitectura", profile.abis.joinToString(", "), Icons.Filled.Memory, Modifier.weight(1f))
+                DeviceFact("Arquitectura", profile.primaryAbi, Icons.Filled.Memory, Modifier.weight(1f))
                 DeviceFact(
                     "Procesador",
                     "${profile.socLabel.ifBlank { "?" }} · ${profile.cores} núc.",
@@ -218,6 +218,16 @@ private fun DeviceCard(
             }
             Row {
                 DeviceFact("Android", profile.androidLabel, Icons.Filled.Android, Modifier.weight(1f))
+            }
+
+            if (!profile.isArm64) {
+                Text(
+                    "Runtime no soportado: esta aplicación necesita un chip arm64 nativo. " +
+                        "Este dispositivo (${profile.primaryAbi}) ejecuta arm64 por traducción, " +
+                        "así que la instalación automática no puede completarse.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
 
             HorizontalDivider()
@@ -419,6 +429,7 @@ private fun RuntimeAutoSection(
     onTestWine: () -> Unit,
 ) {
     val running = auto?.isRunning == true
+    val context = androidx.compose.ui.platform.LocalContext.current
     var showAdvanced by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     Surface(
         color = if (running) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
@@ -435,8 +446,20 @@ private fun RuntimeAutoSection(
                     val done = auto?.done ?: 0
                     val total = auto?.total ?: 0
                     val current = auto?.current
-                    if (current != null) {
-                        Text(
+                    val failed = auto?.failed == true
+                    val unsupported = auto?.unsupported == true
+                    when {
+                        unsupported -> Text(
+                            "Dispositivo no compatible",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        failed -> Text(
+                            "Instalación detenida: $current",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        current != null -> Text(
                             "Descargando e instalando $current…",
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -446,9 +469,14 @@ private fun RuntimeAutoSection(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        if (auto?.isDone == true) "Configuración finalizada" else "$done de $total piezas listas",
+                        when {
+                            unsupported -> "Se requiere un chip arm64 real (móvil o tablet)."
+                            failed -> "$done de $total pasos completados · puedes reintentar"
+                            auto?.isDone == true -> "Configuración finalizada"
+                            else -> "$done de $total piezas listas"
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (failed || unsupported) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     
                     if (auto?.log?.isNotEmpty() == true) {
@@ -480,11 +508,32 @@ private fun RuntimeAutoSection(
                         }
                     }
 
-                    TextButton(
-                        onClick = onCancelAuto, 
-                        modifier = Modifier.align(Alignment.End)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(if (auto?.isDone == true) "Cerrar" else "Cancelar")
+                        if (auto?.log?.isNotEmpty() == true) {
+                            TextButton(onClick = {
+                                val text = (auto?.log ?: emptyList()).joinToString("\n")
+                                runCatching {
+                                    val clip = android.content.ClipData.newPlainText("runtime_log", text)
+                                    (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                                        .setPrimaryClip(clip)
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "Log copiado (${auto?.log?.size ?: 0} líneas)",
+                                        android.widget.Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            }) { Text("Copiar log") }
+                        }
+                        if (failed) {
+                            TextButton(onClick = onConfigureAutomatically) { Text("Reintentar") }
+                        }
+                        TextButton(onClick = onCancelAuto) {
+                            Text(if (auto?.isDone == true || failed || unsupported) "Cerrar" else "Cancelar")
+                        }
                     }
                 }
                 else -> {
