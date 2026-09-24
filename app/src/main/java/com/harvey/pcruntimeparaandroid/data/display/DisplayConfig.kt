@@ -41,10 +41,33 @@ data class DisplayConfig(
          * dispositivo (con su relación de aspecto real) acotando el lado largo.
          * Así se adapta a cualquier móvil en vez de a una resolución fija.
          */
-        fun autoFor(context: android.content.Context): DisplayConfig {
+        /**
+         * [aspect] fuerza la proporción del framebuffer (p. ej. 4:3 con el estilo
+         * «Bandas»): el área de juego queda centrada con bandas laterales para los
+         * controles y, de paso, se renderizan menos píxeles. `null` = proporción de
+         * la pantalla del dispositivo.
+         */
+        fun autoFor(context: android.content.Context, aspect: Float? = null): DisplayConfig {
             val dm = context.resources.displayMetrics
             val longSide = maxOf(dm.widthPixels, dm.heightPixels)
             val shortSide = minOf(dm.widthPixels, dm.heightPixels)
+            if (aspect != null && aspect > 0f) {
+                val width = if (aspect <= longSide.toFloat() / shortSide) {
+                    (shortSide * aspect).toInt()
+                } else {
+                    longSide
+                }
+                val height = (width / aspect).toInt()
+                val constrained = if (maxOf(width, height) > MAX_LONG_SIDE) {
+                    MAX_LONG_SIDE.toFloat() / maxOf(width, height)
+                } else {
+                    1f
+                }
+                return DisplayConfig(
+                    width = ((width * constrained).toInt() and 1.inv()).coerceAtLeast(2),
+                    height = ((height * constrained).toInt() and 1.inv()).coerceAtLeast(2),
+                )
+            }
             val scale = if (longSide > MAX_LONG_SIDE) MAX_LONG_SIDE.toFloat() / longSide else 1f
             val w = ((longSide * scale).toInt() and 1.inv()).coerceAtLeast(2)
             val h = ((shortSide * scale).toInt() and 1.inv()).coerceAtLeast(2)

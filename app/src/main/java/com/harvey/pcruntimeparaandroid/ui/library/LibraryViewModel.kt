@@ -314,7 +314,7 @@ class LibraryViewModel(
                     sessionHidden = false,
                 )
             }
-            val displayConfig = xServerManager.autoDisplayConfig()
+            val displayConfig = xServerManager.autoDisplayConfig(style.viewportAspect)
             val ready = withContext(Dispatchers.IO) { xServerManager.start(displayConfig) }
             if (ready) {
                 val fb = xServerManager.framebufferFile(displayConfig).absolutePath
@@ -375,7 +375,7 @@ class LibraryViewModel(
             val displayConfig = if ((profile?.resolutionWidth ?: 0) > 0 && (profile?.resolutionHeight ?: 0) > 0) {
                 DisplayConfig(width = profile!!.resolutionWidth, height = profile.resolutionHeight)
             } else {
-                xServerManager.autoDisplayConfig()
+                xServerManager.autoDisplayConfig(style.viewportAspect)
             }
             val displayReady = withContext(Dispatchers.IO) { xServerManager.start(displayConfig) }
             if (displayReady) {

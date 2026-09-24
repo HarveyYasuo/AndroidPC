@@ -51,7 +51,7 @@ class XServerManager(
     val config: DisplayConfig get() = currentConfig
 
     /** Resolución "Auto" a partir de la pantalla actual del dispositivo. */
-    fun autoDisplayConfig(): DisplayConfig = DisplayConfig.autoFor(context)
+    fun autoDisplayConfig(aspect: Float? = null): DisplayConfig = DisplayConfig.autoFor(context, aspect)
 
     fun isRunning(): Boolean = process?.isAlive == true
 

@@ -30,11 +30,21 @@ enum class ThemeMode(val label: String) {
 }
 
 /** Estilo visual del overlay de controles virtuales (a gusto del usuario). */
-enum class ControlsStyle(val label: String) {
+enum class ControlsStyle(
+    val label: String,
+    /** Proporción del área de juego forzada por el estilo (null = pantalla completa). */
+    val viewportAspect: Float? = null,
+) {
     /** Estilo original: círculos translúcidos mínimos. */
     CLASSIC("Clásico"),
     /** Estilo mate carbón del mando de referencia (ABXY, pozos y cruceta). */
-    CARBON("Carbón mate");
+    CARBON("Carbón mate"),
+    /**
+     * Diseño «juego al centro»: el framebuffer pasa a 4:3 (menos píxeles que
+     * renderizar) y los controles viven en las bandas laterales, sin tapar el
+     * juego: joystick + WASD a la izquierda, clics + touchpad a la derecha.
+     */
+    BANDS("Bandas (juego al centro)", 4f / 3f);
 
     companion object {
         fun from(value: String): ControlsStyle = entries.firstOrNull { it.name == value } ?: CARBON

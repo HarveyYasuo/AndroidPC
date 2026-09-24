@@ -141,6 +141,13 @@ fun GameSessionScreen(
                         cameraSensitivity = cameraSensitivity,
                         haptics = haptics,
                     )
+                com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.BANDS ->
+                    BandsControlsOverlay(
+                        input = input,
+                        framebufferAspect = config?.let { it.width.toFloat() / it.height.toFloat() } ?: 1f,
+                        cameraSensitivity = cameraSensitivity,
+                        haptics = haptics,
+                    )
             }
         }
 

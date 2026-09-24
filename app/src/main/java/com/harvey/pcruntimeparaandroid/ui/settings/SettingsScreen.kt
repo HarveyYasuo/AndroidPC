@@ -89,6 +89,7 @@ fun SettingsScreen(
                             listOf(
                                 ControlsStyle.CARBON to "Carbón mate",
                                 ControlsStyle.CLASSIC to "Clásico",
+                                ControlsStyle.BANDS to "Bandas",
                             ).forEach { (style, label) ->
                                 FilterChip(
                                     selected = settings.controlsStyle == style,
