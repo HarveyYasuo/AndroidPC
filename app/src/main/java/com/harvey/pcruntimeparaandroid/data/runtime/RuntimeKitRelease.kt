@@ -150,11 +150,14 @@ private val RELEASES: List<RuntimeKitRelease> = listOf(
         RuntimeKitRelease(
             kind = RuntimeSetupComponent.WINE_ANDROID,
             id = "wine-android",
-            // -p3: build completo (Vulkan/DXVK + X11 + fuentes + audio) y 32 bits.
-            version = "10.10-35-p3",
-            url = "https://github.com/HarveyYasuo/wine10_parcheado/releases/download/Wine10_10Parchado/wine10-android-35-p3.tgz",
-            sha256 = "b34f23a86254636db72385ab12846f30cbf329f95a802b145a0fba1ec3de8ff7",
-            sizeBytes = 450_948_474L,
+            // -p2: build que creaba prefijos correctamente. La p3 (posterior, 2 h
+            // más tarde) dejaba drive_c/windows/system32 vacío y Wine moría con
+            // "could not load kernel32.dll". Si se vuelve a p3, validar antes un
+            // arranque limpio (borrar prefijos) en un dispositivo real.
+            version = "10.10-35-p2",
+            url = "https://github.com/HarveyYasuo/wine10_parcheado/releases/download/wine10parcheada/wine10-android-35-p2.tgz",
+            sha256 = "945ed6b0508c750791431bd0a40fff85b73933ec89cb32d9dadb7a20ee3cc226",
+            sizeBytes = 448_693_948L,
         ),
     )
 
