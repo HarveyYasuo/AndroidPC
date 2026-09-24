@@ -153,6 +153,19 @@ fun GameSessionScreen(
             else -> StartingIndicator(message)
         }
 
+        // Franja para revelar la barra superior cuando está oculta. Va DEBAJO de los
+        // controles y más estrecha (55 % central) para no robar el toque de Esc/Enter,
+        // que viven en las esquinas superiores de las bandas.
+        if (!barVisible && !showLog) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.55f)
+                    .height(40.dp)
+                    .align(Alignment.TopCenter)
+                    .clickable { revealKey++ },
+            )
+        }
+
         // Controles virtuales sobre el juego. El estilo es solo visual.
         if (!showLog && controlsVisible && input != null && controlLayout != null) {
             when (controlsStyle) {
@@ -178,16 +191,6 @@ fun GameSessionScreen(
                         haptics = haptics,
                     )
             }
-        }
-
-        if (!barVisible && !showLog) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .align(Alignment.TopCenter)
-                    .clickable { revealKey++ },
-            )
         }
 
         if (barVisible || showLog) Row(
