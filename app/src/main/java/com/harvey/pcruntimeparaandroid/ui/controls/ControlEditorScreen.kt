@@ -70,6 +70,8 @@ import com.harvey.pcruntimeparaandroid.data.controls.ControlBinding
 import com.harvey.pcruntimeparaandroid.data.controls.ControlCodec
 import com.harvey.pcruntimeparaandroid.data.controls.ControlKind
 import com.harvey.pcruntimeparaandroid.data.controls.ControlLayout
+import com.harvey.pcruntimeparaandroid.data.controls.ControlPlacement
+import com.harvey.pcruntimeparaandroid.data.controls.ControlZone
 import com.harvey.pcruntimeparaandroid.data.controls.DefaultControlLayout
 import com.harvey.pcruntimeparaandroid.data.controls.GamepadAction
 import com.harvey.pcruntimeparaandroid.data.controls.GamepadButton
@@ -156,6 +158,9 @@ fun ControlEditorScreen(
                         )
                         ControlKind.GESTURE -> ControlBinding(kind = kind, x = 0.5f, y = 0.5f, gesture = Gesture.SWIPE_UP)
                         ControlKind.MOUSE -> ControlBinding(kind = kind, x = 0.5f, y = 0.5f, size = 0.3f, opacity = 0.2f)
+                        ControlKind.TOUCHPAD -> ControlBinding(
+                            kind = kind, x = 0.5f, y = 0.5f, size = 0.4f, sizeY = 0.7f, opacity = 0.22f,
+                        )
                     }
                     layout = layout.copy(controls = layout.controls + binding)
                     selectedId = binding.id
@@ -333,23 +338,50 @@ private fun CanvasArea(
     ) {
         val pxW = constraints.maxWidth
         val pxH = constraints.maxHeight
+        val screenAspect = if (pxH > 0) pxW.toFloat() / pxH else 1f
+        // Vista previa del estilo «Bandas»: 4:3 (proporción por defecto) para que
+        // cada control se dibuje en su zona igual que en la partida.
+        val viewportAspect = 4f / 3f
+        val viewFraction = if (screenAspect > viewportAspect) viewportAspect / screenAspect else 1f
+        val bandFraction = ((1f - viewFraction) / 2f).coerceAtLeast(0.001f)
+        val hasZones = layout.controls.any { it.zone != ControlZone.SCREEN }
+
+        if (hasZones) {
+            // Guías de las bandas laterales del estilo «Bandas».
+            listOf(bandFraction, 1f - bandFraction).forEach { edge ->
+                Box(
+                    Modifier
+                        .offset { IntOffset((edge * pxW).roundToInt(), 0) }
+                        .width(1.dp)
+                        .height(pxH.dp)
+                        .background(Color(0x33FFFFFF)),
+                )
+            }
+        }
 
         layout.controls.forEach { control ->
-            val sizePx = (control.size * pxW).coerceAtLeast(24f).roundToInt()
-            val x = (control.x * pxW).roundToInt()
-            val y = (control.y * pxH).roundToInt()
+            val rect = ControlPlacement.place(control, screenAspect, viewportAspect)
+            val wPx = (rect.width * pxW).coerceAtLeast(24f)
+            val hPx = (rect.height * pxH).coerceAtLeast(24f)
 
             Box(
                 Modifier
-                    .offset { IntOffset(x - sizePx / 2, y - sizePx / 2) }
-                    .size(sizePx.dp)
+                    .offset { IntOffset((rect.left * pxW).roundToInt(), (rect.top * pxH).roundToInt()) }
+                    .size(wPx.dp, hPx.dp)
                     .then(
                         if (!playing) {
                             Modifier.pointerInput(control.id) {
                                 detectDragGestures { _, drag ->
+                                    // En las bandas, el desplazamiento se mide en
+                                    // anchos de banda (igual que en la partida).
+                                    val dx = when (control.zone) {
+                                        ControlZone.LEFT_BAND, ControlZone.RIGHT_BAND ->
+                                            drag.x / (bandFraction * pxW).coerceAtLeast(1f)
+                                        else -> drag.x / pxW
+                                    }
                                     onMove(
                                         control.id,
-                                        (control.x + drag.x / pxW).coerceIn(0.02f, 0.98f),
+                                        (control.x + dx).coerceIn(0.02f, 0.98f),
                                         (control.y + drag.y / pxH).coerceIn(0.02f, 0.98f),
                                     )
                                 }
@@ -574,6 +606,27 @@ private fun ControlView(
             }
         }
 
+        ControlKind.TOUCHPAD -> {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(base.copy(alpha = 0.15f))
+                    .border(borderW, borderColor)
+                    .then(
+                        if (playing) {
+                            Modifier.pointerInput(control.id) {
+                                detectTapGestures {
+                                    bridge.mouseButton(1, true)
+                                    onEvent("Clic izquierdo")
+                                }
+                            }
+                        } else Modifier
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("▤", fontSize = 22.sp)
+            }
+        }
         ControlKind.MOUSE -> {
             Box(
                 Modifier
@@ -666,6 +719,40 @@ private fun PropPanel(
             )
             Text("Opacidad: ${(control.opacity * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall)
 
+            HorizontalDivider()
+            Text(
+                "Zona (estilo «Bandas»: juego al centro)",
+                style = MaterialTheme.typography.labelSmall,
+            )
+            androidx.compose.foundation.layout.Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            ) {
+                ControlZone.entries.forEach { zone ->
+                    androidx.compose.material3.FilterChip(
+                        selected = control.zone == zone,
+                        onClick = { onChange(control.copy(zone = zone)) },
+                        label = { Text(zone.label) },
+                    )
+                }
+            }
+            if (control.zone != ControlZone.SCREEN) {
+                // En zonas de banda el alto se mide en anchos de banda; en la barra
+                // inferior, en alto de pantalla.
+                val range = if (control.zone == ControlZone.BOTTOM_BAR) 0.04f..0.30f else 0.2f..2.5f
+                val heightValue = control.sizeY ?: control.size
+                Slider(
+                    value = heightValue.coerceIn(range.start, range.endInclusive),
+                    onValueChange = { onChange(control.copy(sizeY = it)) },
+                    valueRange = range,
+                )
+                Text(
+                    "Alto: ${(heightValue * 100).roundToInt()}%" + if (control.sizeY == null) " (cuadrado)" else "",
+                    style = MaterialTheme.typography.labelSmall,
+                )
+                TextButton(onClick = { onChange(control.copy(sizeY = null)) }) { Text("Cuadrado") }
+            }
+
             when (control.kind) {
                 ControlKind.BUTTON, ControlKind.MACRO -> {
                     HorizontalDivider()
@@ -719,6 +806,12 @@ private fun PropPanel(
                     ) { selected ->
                         JoystickMode.entries.firstOrNull { it.name == selected }?.let { onChange(control.copy(joystickMode = it)) }
                     }
+                }
+                ControlKind.TOUCHPAD -> {
+                    Text(
+                        "Touchpad relativo: arrastra para mover la cámara; tocar sin arrastrar = clic izquierdo.",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
                 }
                 else -> { }
             }

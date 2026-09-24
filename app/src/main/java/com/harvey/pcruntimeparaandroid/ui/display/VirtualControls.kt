@@ -77,7 +77,7 @@ fun VirtualControlsOverlay(
                     ActionButton(c, input, place)
                 ControlKind.DPAD -> DpadControl(c, input, place)
                 ControlKind.JOYSTICK -> JoystickControl(c, input, place, cameraSensitivity)
-                ControlKind.MOUSE -> MouseArea(c, input, place)
+                ControlKind.MOUSE, ControlKind.TOUCHPAD -> MouseArea(c, input, place)
             }
         }
     }

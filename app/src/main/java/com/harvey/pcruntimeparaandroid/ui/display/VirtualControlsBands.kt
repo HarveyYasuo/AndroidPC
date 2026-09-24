@@ -24,49 +24,58 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.harvey.pcruntimeparaandroid.data.controls.CONTROL_MOUSE_LEFT
+import com.harvey.pcruntimeparaandroid.data.controls.CONTROL_MOUSE_RIGHT
+import com.harvey.pcruntimeparaandroid.data.controls.ControlBinding
+import com.harvey.pcruntimeparaandroid.data.controls.ControlKind
+import com.harvey.pcruntimeparaandroid.data.controls.ControlLayout
+import com.harvey.pcruntimeparaandroid.data.controls.ControlPlacement
+import com.harvey.pcruntimeparaandroid.data.controls.JoystickMode
+import com.harvey.pcruntimeparaandroid.data.display.DisplayConfig
 import com.harvey.pcruntimeparaandroid.data.display.X11Input
 
 /**
- * Overlay de controles en **bandas laterales** (diseño «juego al centro»).
+ * Overlay del estilo **«Bandas»** (juego al centro).
  *
- * El framebuffer tiene una proporción de juego (4:3 con este estilo), así que
- * `GameDisplay` dibuja el vídeo centrado y deja bandas negras a los lados: aquí
- * se colocan los controles **dentro de esas bandas**, sin tapar el juego.
+ * En este estilo el framebuffer tiene una proporción de juego (4:3 o 16:9), así
+ * que `GameDisplay` dibuja el vídeo centrado con bandas negras a los lados: aquí
+ * se colocan los controles **dentro de las bandas**, según la zona de cada
+ * control ([ControlPlacement]), sin tapar el juego.
  *
- * Es un estilo más (no sustituye a Clásico ni a Carbón mate). Usa un conjunto
- * fijo de controles pensado para este diseño: joystick + WASD (izquierda),
- * clics de ratón + touchpad (derecha), Space (abajo) y Esc/Enter (arriba).
- * PENDIENTE: hacerlo editable en el editor de controles (hoy ese editor aplica
- * a los estilos superpuestos).
+ * Es un estilo más: Clásico y Carbón mate siguen igual. El layout es el del
+ * perfil activo (editable en «Controles»), y todos los controles se dibujan con
+ * el acabado de cristal de este estilo.
  */
 
 private const val VK_W = 0x57
 private const val VK_A = 0x41
 private const val VK_S = 0x53
 private const val VK_D = 0x44
-private const val VK_SPACE = 0x20
-private const val VK_ESCAPE = 0x1B
-private const val VK_RETURN = 0x0D
+private const val VK_UP = 0x26
+private const val VK_LEFT = 0x25
+private const val VK_RIGHT = 0x27
+private const val VK_DOWN = 0x28
 
-/** Cristal: relleno tenue + borde claro, como en la referencia. */
-private val GlassFill = Color(0x1FFFFFFF)
-private val GlassFillStrong = Color(0x33FFFFFF)
-private val GlassBorder = Color(0x59FFFFFF)
 private val GlassText = Color(0xE6FFFFFF)
+private val GlassBorder = Color(0x59FFFFFF)
+
+/** Relleno de cristal con la opacidad configurada en el control. */
+private fun glassFill(opacity: Float): Color = Color.White.copy(alpha = opacity.coerceIn(0.05f, 0.6f))
 
 @Composable
 fun BandsControlsOverlay(
+    layout: ControlLayout,
     input: X11Input,
-    /** Proporción del framebuffer (ancho/alto): marca dónde empiezan las bandas. */
-    framebufferAspect: Float,
+    /** Framebuffer actual (define la proporción del área de juego y el mapeo absoluto). */
+    config: DisplayConfig?,
     modifier: Modifier = Modifier,
     cameraSensitivity: Float = com.harvey.pcruntimeparaandroid.data.repo.DEFAULT_CAMERA_SENSITIVITY,
     /** Vibración al pulsar (se desactiva en Ajustes). */
@@ -80,125 +89,190 @@ fun BandsControlsOverlay(
     BoxWithConstraints(modifier.fillMaxSize()) {
         val screenW = maxWidth
         val screenH = maxHeight
-        val screenRatio = screenW.value / screenH.value
-        val ratio = if (framebufferAspect > 0f) framebufferAspect else screenRatio
-        val viewW: Dp = if (screenRatio > ratio) screenH * ratio else screenW
-        val bandW: Dp = ((screenW - viewW) / 2).coerceAtLeast(0.dp)
+        val screenAspect = screenW.value / screenH.value
+        val viewportAspect = config?.let { it.width.toFloat() / it.height } ?: screenAspect
 
-        // ---- medidas base -------------------------------------------------
-        fun at(x: Dp, y: Dp, side: Dp) = Modifier.offset(x = x - side / 2, y = y - side / 2).size(side)
-
-        val leftCx = bandW / 2
-        val rightCx = screenW - bandW / 2
-        val small = minOf(bandW * 0.44f, screenH * 0.075f).coerceAtLeast(34.dp)
-        val wasd = minOf(bandW * 0.30f, screenH * 0.105f).coerceAtLeast(30.dp)
-        val stick = minOf(bandW * 0.94f, screenH * 0.36f).coerceAtLeast(72.dp)
-        val click = minOf(bandW * 0.42f, screenH * 0.15f).coerceAtLeast(40.dp)
-
-        // ---- banda izquierda: Esc + WASD + joystick -----------------------
-        GlassKeyButton("Esc", small, at(leftCx, screenH * 0.055f, small), input, VK_ESCAPE, ::buzz)
-        GlassKeyButton("W", wasd, at(leftCx, screenH * 0.26f, wasd), input, VK_W, ::buzz)
-        GlassKeyButton("A", wasd, at(leftCx - wasd * 1.12f, screenH * 0.26f + wasd * 1.16f, wasd), input, VK_A, ::buzz)
-        GlassKeyButton("S", wasd, at(leftCx, screenH * 0.26f + wasd * 1.16f, wasd), input, VK_S, ::buzz)
-        GlassKeyButton("D", wasd, at(leftCx + wasd * 1.12f, screenH * 0.26f + wasd * 1.16f, wasd), input, VK_D, ::buzz)
-        GlassJoystick(modifier = at(leftCx, screenH * 0.73f, stick), input = input, cameraSensitivity = cameraSensitivity, onPress = ::buzz)
-
-        // ---- banda derecha: Enter + clics + touchpad ----------------------
-        GlassKeyButton("Enter", small, at(rightCx, screenH * 0.055f, small), input, VK_RETURN, ::buzz)
-        GlassMouseButton("Click\nIzq.", click, at(rightCx - click * 0.58f, screenH * 0.22f, click), input, 1, ::buzz)
-        GlassMouseButton("Click\nDer.", click, at(rightCx + click * 0.58f, screenH * 0.22f, click), input, 3, ::buzz)
-        GlassTouchpad(
-            modifier = Modifier
-                .offset(x = screenW - bandW * 0.94f, y = screenH * 0.33f)
-                .size(width = bandW * 0.88f, height = screenH * 0.50f),
-            input = input,
-            cameraSensitivity = cameraSensitivity,
-        )
-
-        // ---- barra inferior: Space ---------------------------------------
-        GlassKeyButton(
-            "Space",
-            screenH * 0.085f,
-            Modifier
-                .offset(x = screenW / 2 - minOf(viewW * 0.24f, screenW * 0.20f), y = screenH * 0.90f)
-                .size(width = minOf(viewW * 0.48f, screenW * 0.40f), height = screenH * 0.085f),
-            input,
-            VK_SPACE,
-            ::buzz,
-        )
+        layout.controls.forEach { control ->
+            val rect = ControlPlacement.place(control, screenAspect, viewportAspect)
+            if (rect.width <= 0f || rect.height <= 0f) return@forEach
+            val place = Modifier
+                .offset(x = screenW * rect.left, y = screenH * rect.top)
+                .size(width = screenW * rect.width, height = screenH * rect.height)
+            when (control.kind) {
+                ControlKind.BUTTON, ControlKind.MACRO, ControlKind.GESTURE ->
+                    GlassActionButton(control, input, place, ::buzz)
+                ControlKind.JOYSTICK ->
+                    GlassJoystick(control, input, place, cameraSensitivity, ::buzz)
+                ControlKind.TOUCHPAD ->
+                    GlassTouchpad(control, input, place, cameraSensitivity, ::buzz)
+                ControlKind.MOUSE ->
+                    GlassMouseArea(control, input, place, config, ::buzz)
+                ControlKind.DPAD ->
+                    GlassDpad(control, input, place, ::buzz)
+            }
+        }
     }
 }
 
-/** Botón de cristal que mantiene pulsada una tecla mientras se toca. */
+/** Teclas efectivas de un control (por defecto, las de su etiqueta si es WASD). */
+private fun keysOf(control: ControlBinding): List<Int> = when {
+    control.keys.isNotEmpty() -> control.keys
+    control.label.equals("W", true) -> listOf(VK_W)
+    control.label.equals("A", true) -> listOf(VK_A)
+    control.label.equals("S", true) -> listOf(VK_S)
+    control.label.equals("D", true) -> listOf(VK_D)
+    else -> emptyList()
+}
+
+private fun press(input: X11Input, key: Int, down: Boolean) {
+    when (key) {
+        CONTROL_MOUSE_LEFT -> input.button(1, down)
+        CONTROL_MOUSE_RIGHT -> input.button(3, down)
+        else -> input.key(key, down)
+    }
+}
+
+/** Botón de cristal: mantiene pulsadas sus teclas (o clics de ratón) mientras se toca. */
 @Composable
-private fun GlassKeyButton(
-    label: String,
-    side: Dp,
-    place: Modifier,
+private fun GlassActionButton(
+    control: ControlBinding,
     input: X11Input,
-    vk: Int,
+    place: Modifier,
     onPress: () -> Unit,
 ) {
+    val keys = keysOf(control)
+    val shape = RoundedCornerShape(14.dp)
     Box(
         modifier = place
-            .clip(RoundedCornerShape(side * 0.22f))
-            .background(GlassFill)
-            .border(1.dp, GlassBorder, RoundedCornerShape(side * 0.22f))
-            .pointerInput(vk) {
+            .clip(shape)
+            .background(glassFill(control.opacity))
+            .border(1.dp, GlassBorder, shape)
+            .pointerInput(control.id) {
                 detectTapGestures(
                     onPress = {
                         onPress()
                         Thread({ input.focusGameWindow() }, "xfocus").start()
-                        input.key(vk, true)
+                        keys.forEach { press(input, it, true) }
                         tryAwaitRelease()
-                        input.key(vk, false)
+                        keys.forEach { press(input, it, false) }
                     },
                 )
             },
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = GlassText, fontSize = 14.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+        Text(
+            control.label,
+            color = GlassText,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
-/** Botón de cristal de ratón (izq./der.). */
+/** Cruz de dirección en cristal (4 teclas). */
 @Composable
-private fun GlassMouseButton(
-    label: String,
-    side: Dp,
-    place: Modifier,
+private fun GlassDpad(
+    control: ControlBinding,
     input: X11Input,
-    button: Int,
+    place: Modifier,
     onPress: () -> Unit,
 ) {
+    val keys = if (control.keys.size >= 4) control.keys else listOf(VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN)
+    fun side(vk: Int) = ControlBinding(kind = ControlKind.BUTTON, id = "${control.id}-$vk", opacity = control.opacity, keys = listOf(vk))
+    Box(place) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val half = maxWidth / 2
+            val halfH = maxHeight / 2
+            GlassActionButton(side(keys[1]), input, Modifier.offset(x = half / 2, y = 0.dp).size(half, halfH), onPress) // arriba
+            GlassActionButton(side(keys[0]), input, Modifier.offset(x = 0.dp, y = halfH / 2).size(half, halfH), onPress) // izq.
+            GlassActionButton(side(keys[2]), input, Modifier.offset(x = half, y = halfH / 2).size(half, halfH), onPress)   // der.
+            GlassActionButton(side(keys[3]), input, Modifier.offset(x = half / 2, y = halfH).size(half, halfH), onPress)   // abajo
+        }
+    }
+}
+
+/** Joystick de cristal: MOVE → WASD; RELATIVE → ratón relativo. */
+@Composable
+private fun GlassJoystick(
+    control: ControlBinding,
+    input: X11Input,
+    place: Modifier,
+    cameraSensitivity: Float,
+    onPress: () -> Unit,
+) {
+    var knob by remember { mutableStateOf(Offset.Zero) }
     Box(
         modifier = place
-            .clip(RoundedCornerShape(side * 0.22f))
-            .background(GlassFill)
-            .border(1.dp, GlassBorder, RoundedCornerShape(side * 0.22f))
-            .pointerInput(button) {
-                detectTapGestures(
-                    onPress = {
-                        onPress()
-                        Thread({ input.focusGameWindow() }, "xfocus").start()
-                        input.button(button, true)
-                        tryAwaitRelease()
-                        input.button(button, false)
-                    },
-                )
+            .clip(CircleShape)
+            .background(glassFill(control.opacity))
+            .border(1.dp, GlassBorder, CircleShape)
+            .pointerInput(control.id) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    onPress()
+                    Thread({ input.focusGameWindow() }, "xfocus").start()
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    val r = size.width / 2f
+                    var pressed = setOf<Int>()
+
+                    fun apply(position: Offset) {
+                        var nx = (position.x - cx) / r
+                        var ny = (position.y - cy) / r
+                        val length = kotlin.math.hypot(nx, ny)
+                        if (length > 1f) {
+                            nx /= length
+                            ny /= length
+                        }
+                        knob = Offset(nx * r * 0.32f, ny * r * 0.32f)
+                        if (control.joystickMode == JoystickMode.RELATIVE) {
+                            val scale = 12f * cameraSensitivity
+                            input.moveRel((nx * scale).toInt(), (ny * scale).toInt())
+                        } else {
+                            val deadZone = 0.35f
+                            val want = buildSet {
+                                if (nx < -deadZone || nx > deadZone) add(if (nx > 0) VK_D else VK_A)
+                                if (ny < -deadZone || ny > deadZone) add(if (ny > 0) VK_S else VK_W)
+                            }
+                            (pressed - want).forEach { input.key(it, false) }
+                            (want - pressed).forEach { input.key(it, true) }
+                            pressed = want
+                        }
+                    }
+
+                    apply(down.position)
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.changes.all { !it.pressed }) break
+                        event.changes.lastOrNull { it.pressed }?.let { apply(it.position) }
+                    }
+                    pressed.forEach { input.key(it, false) }
+                    knob = Offset.Zero
+                }
             },
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = GlassText, fontSize = 12.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+        Canvas(Modifier.fillMaxSize()) {
+            val r = size.minDimension / 2f
+            drawCircle(Color(0x22FFFFFF), radius = r * 0.98f, center = center)
+            drawCircle(
+                Color(0x59FFFFFF),
+                radius = r * 0.32f,
+                center = Offset(center.x + knob.x, center.y + knob.y),
+            )
+        }
     }
 }
 
 /** Touchpad: arrastrar mueve el ratón en relativo; tocar sin arrastrar = clic izq. */
 @Composable
 private fun GlassTouchpad(
-    modifier: Modifier,
+    control: ControlBinding,
     input: X11Input,
+    place: Modifier,
     cameraSensitivity: Float,
+    onPress: () -> Unit,
 ) {
     val shape = RoundedCornerShape(14.dp)
     val sensitivity = 1.6f * cameraSensitivity
@@ -207,13 +281,14 @@ private fun GlassTouchpad(
     var moved = false
 
     Box(
-        modifier = modifier
+        modifier = place
             .clip(shape)
-            .background(GlassFillStrong)
+            .background(glassFill(control.opacity))
             .border(1.dp, GlassBorder, shape)
-            .pointerInput(Unit) {
+            .pointerInput(control.id) {
                 awaitEachGesture {
                     val first = awaitFirstDown()
+                    onPress()
                     Thread({ input.focusGameWindow() }, "xfocus").start()
                     last = first.position
                     down = first.position
@@ -245,21 +320,8 @@ private fun GlassTouchpad(
             },
         contentAlignment = Alignment.BottomCenter,
     ) {
-        Canvas(Modifier.fillMaxSize()) {
-            // Punteado tenue para que se lea como superficie táctil.
-            val step = size.minDimension / 7f
-            var y = step
-            while (y < size.height) {
-                var x = step
-                while (x < size.width) {
-                    drawCircle(Color(0x14FFFFFF), radius = 1.6f, center = Offset(x, y))
-                    x += step
-                }
-                y += step
-            }
-        }
         Text(
-            "Touchpad",
+            control.label,
             color = Color(0x99FFFFFF),
             fontSize = 11.sp,
             modifier = Modifier.offset(y = (-6).dp),
@@ -267,69 +329,61 @@ private fun GlassTouchpad(
     }
 }
 
-/** Joystick de cristal: mueve con WASD (o el ratón en modo relativo). */
+/** Área de ratón absoluto: la posición del dedo dentro del área mapea a la pantalla. */
 @Composable
-private fun GlassJoystick(
-    modifier: Modifier,
+private fun GlassMouseArea(
+    control: ControlBinding,
     input: X11Input,
-    cameraSensitivity: Float,
+    place: Modifier,
+    config: DisplayConfig?,
     onPress: () -> Unit,
 ) {
-    var knob by remember { mutableStateOf(Offset.Zero) }
+    val shape = RoundedCornerShape(14.dp)
     Box(
-        modifier = modifier
-            .clip(CircleShape)
-            .background(GlassFill)
-            .border(1.dp, GlassBorder, CircleShape)
-            .pointerInput(Unit) {
+        modifier = place
+            .clip(shape)
+            .background(glassFill(control.opacity))
+            .border(1.dp, GlassBorder, shape)
+            .pointerInput(control.id) {
+                var dragged = false
                 awaitEachGesture {
-                    val down = awaitFirstDown()
+                    val first = awaitFirstDown()
                     onPress()
                     Thread({ input.focusGameWindow() }, "xfocus").start()
-                    val cx = size.width / 2f
-                    val cy = size.height / 2f
-                    val r = size.width / 2f
-                    var pressed = setOf<Int>()
+                    dragged = false
 
-                    fun apply(position: Offset) {
-                        var nx = (position.x - cx) / r
-                        var ny = (position.y - cy) / r
-                        val length = kotlin.math.hypot(nx, ny)
-                        if (length > 1f) {
-                            nx /= length
-                            ny /= length
+                    fun move(position: Offset) {
+                        val width = size.width.toFloat().coerceAtLeast(1f)
+                        val height = size.height.toFloat().coerceAtLeast(1f)
+                        val nx = (position.x / width).coerceIn(0f, 1f)
+                        val ny = (position.y / height).coerceIn(0f, 1f)
+                        if (config != null) {
+                            input.moveAbs((nx * config.width).toInt(), (ny * config.height).toInt())
                         }
-                        knob = Offset(nx * r * 0.32f, ny * r * 0.32f)
-                        val deadZone = 0.35f
-                        val want = buildSet {
-                            if (nx < -deadZone || nx > deadZone) add(if (nx > 0) VK_D else VK_A)
-                            if (ny < -deadZone || ny > deadZone) add(if (ny > 0) VK_S else VK_W)
-                        }
-                        (pressed - want).forEach { input.key(it, false) }
-                        (want - pressed).forEach { input.key(it, true) }
-                        pressed = want
                     }
 
-                    apply(down.position)
+                    move(first.position)
                     while (true) {
                         val event = awaitPointerEvent()
-                        if (event.changes.all { !it.pressed }) break
-                        event.changes.lastOrNull { it.pressed }?.let { apply(it.position) }
+                        val change = event.changes.lastOrNull { it.pressed } ?: break
+                        dragged = true
+                        move(change.position)
+                        change.consume()
                     }
-                    pressed.forEach { input.key(it, false) }
-                    knob = Offset.Zero
+                    if (!dragged) {
+                        input.button(1, true)
+                        Thread.sleep(30)
+                        input.button(1, false)
+                    }
                 }
             },
-        contentAlignment = Alignment.Center,
+        contentAlignment = Alignment.BottomCenter,
     ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val r = size.minDimension / 2f
-            drawCircle(Color(0x22FFFFFF), radius = r * 0.98f, center = center)
-            drawCircle(
-                Color(0x40FFFFFF),
-                radius = r * 0.34f,
-                center = Offset(center.x + knob.x, center.y + knob.y),
-            )
-        }
+        Text(
+            control.label,
+            color = Color(0x99FFFFFF),
+            fontSize = 11.sp,
+            modifier = Modifier.offset(y = (-6).dp),
+        )
     }
 }

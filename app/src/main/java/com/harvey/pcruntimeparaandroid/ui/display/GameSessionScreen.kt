@@ -21,11 +21,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -70,12 +75,20 @@ fun GameSessionScreen(
     cameraSensitivity: Float = com.harvey.pcruntimeparaandroid.data.repo.DEFAULT_CAMERA_SENSITIVITY,
     /** Vibración al pulsar los controles en pantalla. */
     haptics: Boolean = true,
+    /** Proporción del área de juego con el estilo «Bandas». */
+    bandsAspect: com.harvey.pcruntimeparaandroid.data.repo.BandsAspect =
+        com.harvey.pcruntimeparaandroid.data.repo.BandsAspect.RATIO_4_3,
+    /** Cambiar controles sin salir de la partida. */
+    onChangeControlsStyle: (com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle) -> Unit = {},
+    onChangeBandsAspect: (com.harvey.pcruntimeparaandroid.data.repo.BandsAspect) -> Unit = {},
+    onChangeHaptics: (Boolean) -> Unit = {},
     onMinimize: () -> Unit,
     onClose: () -> Unit,
 ) {
     var showLog by remember { mutableStateOf(false) }
-    // Controles en pantalla (se pueden ocultar).
+    // Controles en pantalla (se pueden ocultar) y su panel de ajuste rápido.
     var controlsVisible by remember { mutableStateOf(true) }
+    var showControlsConfig by remember { mutableStateOf(false) }
 
     // La sesión de juego gira a horizontal automáticamente. Al salir se vuelve a
     // la orientación del sensor (sin bloqueo para el resto de la app).
@@ -143,8 +156,9 @@ fun GameSessionScreen(
                     )
                 com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.BANDS ->
                     BandsControlsOverlay(
+                        layout = controlLayout,
                         input = input,
-                        framebufferAspect = config?.let { it.width.toFloat() / it.height.toFloat() } ?: 1f,
+                        config = config,
                         cameraSensitivity = cameraSensitivity,
                         haptics = haptics,
                     )
@@ -188,6 +202,13 @@ fun GameSessionScreen(
                     tint = Color.White,
                 )
             }
+            IconButton(onClick = { showControlsConfig = true }) {
+                Icon(
+                    imageVector = Icons.Filled.Tune,
+                    contentDescription = "Controles y área de juego",
+                    tint = Color.White,
+                )
+            }
             IconButton(onClick = onMinimize) {
                 Icon(
                     imageVector = Icons.Filled.KeyboardArrowDown,
@@ -202,6 +223,57 @@ fun GameSessionScreen(
                     tint = Color.White,
                 )
             }
+        }
+
+        // Ajuste rápido de controles **sin salir de la partida**: el estilo cambia
+        // al momento; la proporción del área de juego se aplica al reiniciar.
+        if (showControlsConfig) {
+            AlertDialog(
+                onDismissRequest = { showControlsConfig = false },
+                title = { Text("Controles y área de juego") },
+                text = {
+                    Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
+                        Text("Estilo de controles", style = MaterialTheme.typography.bodyMedium)
+                        Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                            com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.entries.forEach { option ->
+                                FilterChip(
+                                    selected = controlsStyle == option,
+                                    onClick = { onChangeControlsStyle(option) },
+                                    label = { Text(option.label.substringBefore(" (")) },
+                                )
+                            }
+                        }
+                        if (controlsStyle == com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.BANDS) {
+                            Text("Área de juego", style = MaterialTheme.typography.bodyMedium)
+                            Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                                com.harvey.pcruntimeparaandroid.data.repo.BandsAspect.entries.forEach { option ->
+                                    FilterChip(
+                                        selected = bandsAspect == option,
+                                        onClick = { onChangeBandsAspect(option) },
+                                        label = { Text(option.label) },
+                                    )
+                                }
+                            }
+                            Text(
+                                "La proporción se aplica al reiniciar la partida (el estilo, al momento).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Vibración al pulsar",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(checked = haptics, onCheckedChange = onChangeHaptics)
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showControlsConfig = false }) { Text("Listo") }
+                },
+            )
         }
     }
 }

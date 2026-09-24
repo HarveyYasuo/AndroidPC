@@ -12,7 +12,10 @@ import com.harvey.pcruntimeparaandroid.data.db.GameEntity
 import com.harvey.pcruntimeparaandroid.data.db.GameProfileEntity
 import com.harvey.pcruntimeparaandroid.data.controls.ControlCodec
 import com.harvey.pcruntimeparaandroid.data.controls.ControlLayout
+import com.harvey.pcruntimeparaandroid.data.controls.ControlZone
+import com.harvey.pcruntimeparaandroid.data.controls.DefaultBandsLayout
 import com.harvey.pcruntimeparaandroid.data.controls.DefaultControlLayout
+import com.harvey.pcruntimeparaandroid.data.repo.BandsAspect
 import com.harvey.pcruntimeparaandroid.data.display.DisplayConfig
 import com.harvey.pcruntimeparaandroid.data.display.XServerManager
 import com.harvey.pcruntimeparaandroid.data.display.XServerState
@@ -70,6 +73,8 @@ data class LibraryUiState(
     /** Estilo visual de los controles virtuales en sesión. */
     val controlsStyle: com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle =
         com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.CARBON,
+    /** Proporción del área de juego con el estilo «Bandas» (4:3 o 16:9). */
+    val bandsAspect: BandsAspect = BandsAspect.RATIO_4_3,
     /** Multiplicador de sensibilidad de cámara (táctil + joystick derecho). */
     val cameraSensitivity: Float = com.harvey.pcruntimeparaandroid.data.repo.DEFAULT_CAMERA_SENSITIVITY,
     /** Vibración al pulsar los controles en pantalla. */
@@ -297,6 +302,7 @@ class LibraryViewModel(
             val camSens = launchSettings?.cameraSensitivity
                 ?: com.harvey.pcruntimeparaandroid.data.repo.DEFAULT_CAMERA_SENSITIVITY
             val haptics = launchSettings?.vibrationEnabled ?: true
+            val bandsAspect = launchSettings?.bandsAspect ?: BandsAspect.RATIO_4_3
             _state.update {
                 it.copy(
                     runTarget = null,
@@ -305,16 +311,19 @@ class LibraryViewModel(
                     runLog = emptyList(),
                     runMessage = null,
                     displayConfig = null,
-                    controlLayout = DefaultControlLayout,
+                    controlLayout = if (style == com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.BANDS) DefaultBandsLayout else DefaultControlLayout,
                     glesRenderer = gles,
                     controlsStyle = style,
+                    bandsAspect = bandsAspect,
                     cameraSensitivity = camSens,
                     vibration = haptics,
                     framebufferPath = null,
                     sessionHidden = false,
                 )
             }
-            val displayConfig = xServerManager.autoDisplayConfig(style.viewportAspect)
+            val displayConfig = xServerManager.autoDisplayConfig(
+                if (style == com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.BANDS) bandsAspect.value else null,
+            )
             val ready = withContext(Dispatchers.IO) { xServerManager.start(displayConfig) }
             if (ready) {
                 val fb = xServerManager.framebufferFile(displayConfig).absolutePath
@@ -333,21 +342,53 @@ class LibraryViewModel(
         }
     }
 
+    /**
+     * Cambia el estilo de controles **en plena partida**: se aplica al momento y
+     * queda guardado para las siguientes.
+     */
+    fun setControlsStyle(style: com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle) {
+        _state.update { it.copy(controlsStyle = style) }
+        viewModelScope.launch { runCatching { settingsRepository.setControlsStyle(style) } }
+    }
+
+    /** Cambia la proporción del área de juego (se aplica al reiniciar la partida). */
+    fun setBandsAspect(aspect: BandsAspect) {
+        _state.update { it.copy(bandsAspect = aspect) }
+        viewModelScope.launch { runCatching { settingsRepository.setBandsAspect(aspect) } }
+    }
+
+    /** Vibración al pulsar los controles, también desde la partida. */
+    fun setVibration(enabled: Boolean) {
+        _state.update { it.copy(vibration = enabled) }
+        viewModelScope.launch { runCatching { settingsRepository.setVibration(enabled) } }
+    }
+
     fun launchGame(game: GameEntity) {
         if (_state.value.runBusy) return
         viewModelScope.launch {
-            // Layout de controles del perfil activo (o el de por defecto).
-            val controlLayout = runCatching {
+            // Layout de controles: el del perfil activo o el de por defecto del estilo.
+            val launchSettings = runCatching { settingsRepository.settings.first() }.getOrNull()
+            val gles = launchSettings?.glesRenderer ?: false
+            val style = launchSettings?.controlsStyle
+                ?: com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.CARBON
+            val storedLayout = runCatching {
                 val profiles = gameRepository.controlProfilesForGame(game.id)
                 val active = profiles.firstOrNull { it.id == game.activeControlProfileId }
                     ?: profiles.firstOrNull()
                 active?.layoutJson?.let { ControlCodec.decode(it) }
                     ?.takeIf { it.controls.isNotEmpty() && it.version >= 3 }
-            }.getOrNull() ?: DefaultControlLayout
-            val launchSettings = runCatching { settingsRepository.settings.first() }.getOrNull()
-            val gles = launchSettings?.glesRenderer ?: false
-            val style = launchSettings?.controlsStyle
-                ?: com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.CARBON
+            }.getOrNull()
+            // Un layout con zonas pertenece al estilo «Bandas»; si no declara zonas,
+            // se usa el preset de bandas para que los controles caigan en ellas.
+            val hasZones = storedLayout?.controls?.any { it.zone != ControlZone.SCREEN } == true
+            val isBands = style == com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.BANDS
+            val controlLayout = when {
+                isBands && !hasZones -> DefaultBandsLayout
+                storedLayout != null -> storedLayout
+                isBands -> DefaultBandsLayout
+                else -> DefaultControlLayout
+            }
+            val bandsAspect = launchSettings?.bandsAspect ?: BandsAspect.RATIO_4_3
             val camSens = launchSettings?.cameraSensitivity
                 ?: com.harvey.pcruntimeparaandroid.data.repo.DEFAULT_CAMERA_SENSITIVITY
             val haptics = launchSettings?.vibrationEnabled ?: true
@@ -375,7 +416,9 @@ class LibraryViewModel(
             val displayConfig = if ((profile?.resolutionWidth ?: 0) > 0 && (profile?.resolutionHeight ?: 0) > 0) {
                 DisplayConfig(width = profile!!.resolutionWidth, height = profile.resolutionHeight)
             } else {
-                xServerManager.autoDisplayConfig(style.viewportAspect)
+                xServerManager.autoDisplayConfig(
+                    if (style == com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.BANDS) bandsAspect.value else null,
+                )
             }
             val displayReady = withContext(Dispatchers.IO) { xServerManager.start(displayConfig) }
             if (displayReady) {

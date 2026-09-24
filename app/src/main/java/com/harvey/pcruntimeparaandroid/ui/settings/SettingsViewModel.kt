@@ -7,6 +7,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.harvey.pcruntimeparaandroid.PCLauncherApplication
 import com.harvey.pcruntimeparaandroid.data.cache.AppCacheManager
+import com.harvey.pcruntimeparaandroid.data.repo.BandsAspect
 import com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle
 import com.harvey.pcruntimeparaandroid.data.repo.LauncherSettings
 import com.harvey.pcruntimeparaandroid.data.repo.SettingsRepository
@@ -70,6 +71,10 @@ class SettingsViewModel(
 
     fun setControlsStyle(style: ControlsStyle) {
         viewModelScope.launch { settingsRepository.setControlsStyle(style) }
+    }
+
+    fun setBandsAspect(aspect: BandsAspect) {
+        viewModelScope.launch { settingsRepository.setBandsAspect(aspect) }
     }
 
     fun setCameraSensitivity(value: Float) {

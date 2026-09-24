@@ -32,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.harvey.pcruntimeparaandroid.BuildConfig
+import com.harvey.pcruntimeparaandroid.data.repo.BandsAspect
 import com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle
 import com.harvey.pcruntimeparaandroid.data.repo.MAX_CAMERA_SENSITIVITY
 import com.harvey.pcruntimeparaandroid.data.repo.MIN_CAMERA_SENSITIVITY
@@ -103,6 +104,24 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (settings.controlsStyle == ControlsStyle.BANDS) {
+                            Text("Área de juego (estilo Bandas)", style = MaterialTheme.typography.bodyMedium)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                BandsAspect.entries.forEach { aspect ->
+                                    FilterChip(
+                                        selected = settings.bandsAspect == aspect,
+                                        onClick = { viewModel.setBandsAspect(aspect) },
+                                        label = { Text(aspect.label) },
+                                    )
+                                }
+                            }
+                            Text(
+                                "4:3 deja bandas anchas para los controles (y menos píxeles que renderizar); " +
+                                    "16:9 es más cómodo para juegos panorámicos. Se aplica al iniciar la partida.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         SwitchRow(
                             title = "Vibración al pulsar",
                             subtitle = "Vibra al tocar los botones de los controles en pantalla",

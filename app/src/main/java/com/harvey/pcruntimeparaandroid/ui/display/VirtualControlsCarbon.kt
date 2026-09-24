@@ -93,6 +93,7 @@ fun CarbonControlsOverlay(
                 ControlKind.DPAD -> CarbonDpad(c, input, place)
                 ControlKind.JOYSTICK -> CarbonJoystick(c, input, place, cameraSensitivity)
                 ControlKind.MOUSE -> CarbonMouseArea(c, input, place)
+                ControlKind.TOUCHPAD -> CarbonTouchpad(c, input, place, cameraSensitivity)
             }
         }
     }
@@ -365,6 +366,65 @@ private fun CarbonMouseArea(c: ControlBinding, input: X11Input, place: Modifier)
             )
         }
         Text("🖱", color = CarbonLetterActive, fontSize = 16.sp)
+    }
+}
+
+/** Touchpad relativo con acabado carbón: arrastrar mueve la cámara; tocar = clic izq. */
+@Composable
+private fun CarbonTouchpad(c: ControlBinding, input: X11Input, place: Modifier, cameraSensitivity: Float) {
+    val sensitivity = 1.6f * cameraSensitivity
+    var last = Offset.Zero
+    var down = Offset.Zero
+    var moved = false
+    Box(
+        modifier = place.clip(CircleShape).pointerInput(c.id) {
+            awaitEachGesture {
+                val first = awaitFirstDown()
+                Thread({ input.focusGameWindow() }, "xfocus").start()
+                last = first.position
+                down = first.position
+                moved = false
+                while (true) {
+                    val ev = awaitPointerEvent()
+                    val change = ev.changes.lastOrNull { it.pressed } ?: break
+                    val position = change.position
+                    if (!moved &&
+                        (kotlin.math.abs(position.x - down.x) > 8f || kotlin.math.abs(position.y - down.y) > 8f)
+                    ) {
+                        moved = true
+                        last = down
+                    }
+                    if (moved) {
+                        val dx = ((position.x - last.x) * sensitivity).toInt()
+                        val dy = ((position.y - last.y) * sensitivity).toInt()
+                        if (dx != 0 || dy != 0) input.moveRel(dx, dy)
+                        last = position
+                    }
+                    change.consume()
+                }
+                if (!moved) {
+                    input.button(1, true)
+                    Thread.sleep(30)
+                    input.button(1, false)
+                }
+            }
+        },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val r = size.minDimension / 2f
+            drawCircle(CarbonWellOuter, radius = r, center = center)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0xFF2C2C31), Color(0xFF161619)),
+                    center = Offset(center.x - r * 0.18f, center.y - r * 0.24f),
+                    radius = r * 1.4f,
+                ),
+                radius = r * 0.86f,
+                center = center,
+            )
+        }
+        Text("▤", color = CarbonLetterActive, fontSize = 16.sp)
     }
 }
 

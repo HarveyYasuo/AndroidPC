@@ -14,6 +14,23 @@ enum class ControlKind(val label: String) {
     MACRO("Macro"),
     GESTURE("Gesto"),
     MOUSE("Ratón (área)"),
+    TOUCHPAD("Touchpad (relativo)"),
+}
+
+/**
+ * Dónde vive un control dentro del estilo «Bandas» (juego al centro).
+ * En los estilos superpuestos (Clásico/Carbón) solo se usa [SCREEN].
+ */
+@Serializable
+enum class ControlZone(val label: String) {
+    /** Coordenadas relativas a toda la pantalla (como en los estilos superpuestos). */
+    SCREEN("Pantalla"),
+    /** Banda izquierda: `x` es relativo al ancho de la banda, `y` al alto de pantalla. */
+    LEFT_BAND("Banda izq."),
+    /** Banda derecha: `x` es relativo al ancho de la banda. */
+    RIGHT_BAND("Banda der."),
+    /** Franja inferior centrada: `x`/`y` relativos a la pantalla. */
+    BOTTOM_BAR("Barra inferior"),
 }
 
 @Serializable
@@ -94,6 +111,13 @@ data class ControlBinding(
     val gesture: Gesture = Gesture.TAP,
     val joystickMode: JoystickMode = JoystickMode.MOVE,
     val haptic: Boolean = true,
+    /** Zona del estilo «Bandas» (por defecto, pantalla completa). */
+    val zone: ControlZone = ControlZone.SCREEN,
+    /**
+     * Alto del control. En zonas de banda se mide igual que [size] (anchos de
+     * banda); en [ControlZone.BOTTOM_BAR], en alto de pantalla. `null` = cuadrado.
+     */
+    val sizeY: Float? = null,
 ) {
     fun displayLabel(): String = when (kind) {
         ControlKind.BUTTON, ControlKind.MACRO -> label
@@ -101,6 +125,52 @@ data class ControlBinding(
         ControlKind.DPAD -> "✚"
         ControlKind.GESTURE -> gesture.name.removePrefix("SWIPE_").lowercase()
         ControlKind.MOUSE -> "🖱"
+        ControlKind.TOUCHPAD -> "▤"
+    }
+}
+
+/** Rectángulo en fracciones (0..1) del ancho/alto de la pantalla. */
+data class ControlRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+    val width: Float get() = right - left
+    val height: Float get() = bottom - top
+}
+
+/**
+ * Coloca un control según su [ControlZone]. Lo usan el overlay de Bandas y la
+ * vista previa del editor, así lo que se ve al editar es lo que se juega.
+ */
+object ControlPlacement {
+    fun place(control: ControlBinding, screenAspect: Float, viewportAspect: Float): ControlRect {
+        val aspect = if (screenAspect > 0f) screenAspect else 1f
+        val viewport = if (viewportAspect > 0f) viewportAspect else aspect
+        // Fracción del ancho de pantalla que ocupa el área de juego (letterbox).
+        val viewFraction = if (aspect > viewport) viewport / aspect else 1f
+        val band = ((1f - viewFraction) / 2f).coerceAtLeast(0.001f)
+        return when (control.zone) {
+            ControlZone.SCREEN -> {
+                val unit = if (aspect > 1f) 1f / aspect else 1f
+                centered(control.x, control.y, control.size * unit, (control.sizeY ?: control.size) * unit)
+            }
+            ControlZone.LEFT_BAND -> {
+                val width = control.size * band
+                centered(control.x * band, control.y, width, (control.sizeY ?: control.size) * band)
+            }
+            ControlZone.RIGHT_BAND -> {
+                val width = control.size * band
+                centered(1f - band + control.x * band, control.y, width, (control.sizeY ?: control.size) * band)
+            }
+            ControlZone.BOTTOM_BAR ->
+                centered(control.x, control.y, control.size, control.sizeY ?: 0.09f)
+        }
+    }
+
+    /** Coloca el rectángulo centrado en (cx, cy) sin salirse de la pantalla. */
+    private fun centered(cx: Float, cy: Float, width: Float, height: Float): ControlRect {
+        val w = width.coerceIn(0f, 1f)
+        val h = height.coerceIn(0f, 1f)
+        val left = (cx - w / 2f).coerceIn(0f, (1f - w).coerceAtLeast(0f))
+        val top = (cy - h / 2f).coerceIn(0f, (1f - h).coerceAtLeast(0f))
+        return ControlRect(left, top, left + w, top + h)
     }
 }
 
@@ -110,8 +180,9 @@ data class ControlLayout(
     /**
      * v2 = layout mando por defecto (cruz + 2 joysticks + △○×□).
      * v3 = □ mapeado a tecla (el clic sintético no surte efecto en Xvfb).
+     * v4 = añade zonas (estilo «Bandas») y alto de barra por control.
      */
-    val version: Int = 3,
+    val version: Int = 4,
     val controls: List<ControlBinding> = emptyList(),
     val gamepad: List<GamepadMapping> = emptyList(),
 )
@@ -162,6 +233,64 @@ val DefaultControlLayout = ControlLayout(
         ControlBinding(
             kind = ControlKind.BUTTON, label = "×", x = 0.89f, y = 0.54f, size = 0.10f,
             keys = listOf(0x20),
+        ),
+    ),
+)
+
+/**
+ * Controles por defecto del estilo **«Bandas»** (juego al centro, 4:3): joystick
+ * y WASD en la banda izquierda, clics y touchpad en la derecha, y Space abajo.
+ * Se usa cuando el estilo activo es «Bandas» y el perfil no define zonas.
+ */
+val DefaultBandsLayout = ControlLayout(
+    version = 4,
+    controls = listOf(
+        // Banda izquierda: Esc + WASD + joystick de movimiento.
+        ControlBinding(
+            kind = ControlKind.BUTTON, label = "Esc", zone = ControlZone.LEFT_BAND,
+            x = 0.5f, y = 0.055f, size = 0.44f, opacity = 0.35f, keys = listOf(0x1B),
+        ),
+        ControlBinding(
+            kind = ControlKind.BUTTON, label = "W", zone = ControlZone.LEFT_BAND,
+            x = 0.5f, y = 0.26f, size = 0.30f, opacity = 0.35f, keys = listOf(0x57),
+        ),
+        ControlBinding(
+            kind = ControlKind.BUTTON, label = "A", zone = ControlZone.LEFT_BAND,
+            x = 0.16f, y = 0.40f, size = 0.30f, opacity = 0.35f, keys = listOf(0x41),
+        ),
+        ControlBinding(
+            kind = ControlKind.BUTTON, label = "S", zone = ControlZone.LEFT_BAND,
+            x = 0.50f, y = 0.40f, size = 0.30f, opacity = 0.35f, keys = listOf(0x53),
+        ),
+        ControlBinding(
+            kind = ControlKind.BUTTON, label = "D", zone = ControlZone.LEFT_BAND,
+            x = 0.84f, y = 0.40f, size = 0.30f, opacity = 0.35f, keys = listOf(0x44),
+        ),
+        ControlBinding(
+            kind = ControlKind.JOYSTICK, label = "L", zone = ControlZone.LEFT_BAND,
+            x = 0.5f, y = 0.73f, size = 0.92f, opacity = 0.30f, joystickMode = JoystickMode.MOVE,
+        ),
+        // Banda derecha: Enter + clics de ratón + touchpad.
+        ControlBinding(
+            kind = ControlKind.BUTTON, label = "Enter", zone = ControlZone.RIGHT_BAND,
+            x = 0.5f, y = 0.055f, size = 0.44f, opacity = 0.35f, keys = listOf(0x0D),
+        ),
+        ControlBinding(
+            kind = ControlKind.BUTTON, label = "Click izq.", zone = ControlZone.RIGHT_BAND,
+            x = 0.26f, y = 0.20f, size = 0.44f, opacity = 0.35f, keys = listOf(CONTROL_MOUSE_LEFT),
+        ),
+        ControlBinding(
+            kind = ControlKind.BUTTON, label = "Click der.", zone = ControlZone.RIGHT_BAND,
+            x = 0.74f, y = 0.20f, size = 0.44f, opacity = 0.35f, keys = listOf(CONTROL_MOUSE_RIGHT),
+        ),
+        ControlBinding(
+            kind = ControlKind.TOUCHPAD, label = "Touchpad", zone = ControlZone.RIGHT_BAND,
+            x = 0.5f, y = 0.60f, size = 0.90f, sizeY = 1.60f, opacity = 0.22f,
+        ),
+        // Franja inferior: barra Space.
+        ControlBinding(
+            kind = ControlKind.BUTTON, label = "Space", zone = ControlZone.BOTTOM_BAR,
+            x = 0.5f, y = 0.945f, size = 0.42f, sizeY = 0.085f, opacity = 0.35f, keys = listOf(0x20),
         ),
     ),
 )

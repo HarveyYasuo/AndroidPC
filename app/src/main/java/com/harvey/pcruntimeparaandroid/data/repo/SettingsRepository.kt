@@ -32,22 +32,32 @@ enum class ThemeMode(val label: String) {
 /** Estilo visual del overlay de controles virtuales (a gusto del usuario). */
 enum class ControlsStyle(
     val label: String,
-    /** Proporción del área de juego forzada por el estilo (null = pantalla completa). */
-    val viewportAspect: Float? = null,
 ) {
     /** Estilo original: círculos translúcidos mínimos. */
     CLASSIC("Clásico"),
     /** Estilo mate carbón del mando de referencia (ABXY, pozos y cruceta). */
     CARBON("Carbón mate"),
     /**
-     * Diseño «juego al centro»: el framebuffer pasa a 4:3 (menos píxeles que
-     * renderizar) y los controles viven en las bandas laterales, sin tapar el
+     * Diseño «juego al centro»: el framebuffer pasa a 4:3 o 16:9 (menos píxeles
+     * que renderizar) y los controles viven en las bandas laterales, sin tapar el
      * juego: joystick + WASD a la izquierda, clics + touchpad a la derecha.
      */
-    BANDS("Bandas (juego al centro)", 4f / 3f);
+    BANDS("Bandas (juego al centro)");
 
     companion object {
         fun from(value: String): ControlsStyle = entries.firstOrNull { it.name == value } ?: CARBON
+    }
+}
+
+/** Proporción del área de juego con el estilo «Bandas» (juego al centro). */
+enum class BandsAspect(val label: String, val value: Float) {
+    /** Bandas anchas y menos píxeles que renderizar. */
+    RATIO_4_3("4:3", 4f / 3f),
+    /** Bandas estrechas, para juegos panorámicos. */
+    RATIO_16_9("16:9", 16f / 9f);
+
+    companion object {
+        fun from(value: String): BandsAspect = entries.firstOrNull { it.name == value } ?: RATIO_4_3
     }
 }
 
@@ -63,6 +73,8 @@ data class LauncherSettings(
     val glesRenderer: Boolean = false,
     /** Estilo visual de los controles virtuales en sesión. */
     val controlsStyle: ControlsStyle = ControlsStyle.CARBON,
+    /** Proporción del área de juego con el estilo «Bandas». */
+    val bandsAspect: BandsAspect = BandsAspect.RATIO_4_3,
     /** Multiplicador de sensibilidad de cámara (táctil y joystick derecho). */
     val cameraSensitivity: Float = DEFAULT_CAMERA_SENSITIVITY,
     /** Vibración al pulsar los controles en pantalla. */
@@ -86,6 +98,7 @@ class SettingsRepository(private val context: Context) {
     private val telemetryKey: Preferences.Key<Boolean> = booleanPreferencesKey("telemetry_enabled")
     private val glesRendererKey: Preferences.Key<Boolean> = booleanPreferencesKey("gles_renderer")
     private val controlsStyleKey: Preferences.Key<String> = stringPreferencesKey("controls_style")
+    private val bandsAspectKey: Preferences.Key<String> = stringPreferencesKey("bands_aspect")
     private val cameraSensitivityKey: Preferences.Key<Float> = floatPreferencesKey("camera_sensitivity")
     private val vibrationKey: Preferences.Key<Boolean> = booleanPreferencesKey("vibration_enabled")
     private val engineAdviceFingerprintKey: Preferences.Key<String> = stringPreferencesKey("engine_advice_fingerprint")
@@ -102,6 +115,7 @@ class SettingsRepository(private val context: Context) {
             telemetryEnabled = prefs[telemetryKey] ?: false,
             glesRenderer = prefs[glesRendererKey] ?: false,
             controlsStyle = ControlsStyle.from(prefs[controlsStyleKey] ?: ControlsStyle.CARBON.name),
+            bandsAspect = BandsAspect.from(prefs[bandsAspectKey] ?: BandsAspect.RATIO_4_3.name),
             cameraSensitivity = prefs[cameraSensitivityKey] ?: DEFAULT_CAMERA_SENSITIVITY,
             vibrationEnabled = prefs[vibrationKey] ?: true,
             engineAdviceFingerprint = prefs[engineAdviceFingerprintKey],
@@ -177,6 +191,10 @@ class SettingsRepository(private val context: Context) {
     /** Estilo visual de los controles virtuales (clásico por defecto). */
     suspend fun setControlsStyle(style: ControlsStyle) {
         dataStore.edit { prefs -> prefs[controlsStyleKey] = style.name }
+    }
+
+    suspend fun setBandsAspect(aspect: BandsAspect) {
+        dataStore.edit { prefs -> prefs[bandsAspectKey] = aspect.name }
     }
 
     /** Sensibilidad de cámara (multiplicador acotado). */
