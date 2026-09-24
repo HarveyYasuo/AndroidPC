@@ -140,12 +140,20 @@ data class ControlRect(val left: Float, val top: Float, val right: Float, val bo
  * vista previa del editor, así lo que se ve al editar es lo que se juega.
  */
 object ControlPlacement {
+    /**
+     * Ancho mínimo de banda: si el framebuffer tiene la proporción de la pantalla
+     * (p. ej. al pasar a «Bandas» en una partida ya en marcha, sin reiniciar), no
+     * hay bandas reales y sin este mínimo los controles quedarían invisibles
+     * pegados al borde. Con él se solapan un poco sobre el juego, pero se usan.
+     */
+    private const val MIN_BAND = 0.13f
+
     fun place(control: ControlBinding, screenAspect: Float, viewportAspect: Float): ControlRect {
         val aspect = if (screenAspect > 0f) screenAspect else 1f
         val viewport = if (viewportAspect > 0f) viewportAspect else aspect
         // Fracción del ancho de pantalla que ocupa el área de juego (letterbox).
         val viewFraction = if (aspect > viewport) viewport / aspect else 1f
-        val band = ((1f - viewFraction) / 2f).coerceAtLeast(0.001f)
+        val band = ((1f - viewFraction) / 2f).coerceIn(MIN_BAND, 0.45f)
         return when (control.zone) {
             ControlZone.SCREEN -> {
                 val unit = if (aspect > 1f) 1f / aspect else 1f

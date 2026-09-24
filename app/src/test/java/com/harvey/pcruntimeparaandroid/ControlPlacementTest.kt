@@ -106,4 +106,23 @@ class ControlPlacementTest {
         // Sin bandas, la zona queda como un punto en el borde (no rompe ni sale de rango).
         assertTrue(cuadrado.left >= 0f && cuadrado.right <= 1f)
     }
+
+    @Test
+    fun `sin bandas reales se mantiene un ancho minimo utilizable`() {
+        // Framebuffer con la misma proporción que la pantalla (recién cambiado a
+        // «Bandas» sin reiniciar): los controles no deben colapsar a la nada.
+        val derecha = ControlPlacement.place(
+            ControlBinding(zone = ControlZone.RIGHT_BAND, x = 0.5f, y = 0.5f, size = 1f),
+            2.17f,
+            2.17f,
+        )
+        val izquierda = ControlPlacement.place(
+            ControlBinding(zone = ControlZone.LEFT_BAND, x = 0.5f, y = 0.5f, size = 1f),
+            2.17f,
+            2.17f,
+        )
+        assertTrue(izquierda.width >= 0.12f)
+        assertTrue(derecha.width >= 0.12f)
+        assertTrue(derecha.left > 0.7f)
+    }
 }
