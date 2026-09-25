@@ -101,6 +101,22 @@ Limpieza interna (lint sin errores), solo arm64 y minSdk 26.
   hay que reconstruir el pack de audio (PulseAudio de Winlator) con **NDK r28+**
   (`-Wl,-z,max-page-size=16384`) o tomar uno de una fuente que ya use NDK moderno, y
   **verificarlo antes** (script + toolchain) como manda la regla de runtime.
+
+  **Estado 2026-09-25 (cierre del aviso por partes):**
+  - ✅ **`libzstd-jni` resuelto**: subido a `1.5.7-20` (clang 21) → Play ya **no** lo lista.
+  - ⏳ Quedan **5**, todas el **stack PulseAudio 13** que enviamos como `jniLibs`
+    (clang 9.0.9 = NDK r21): `libltdl`, `libpulse`, `libpulseaudio`, `libpulsecommon-13.0`,
+    `libpulsecore-13.0`, `libsndfile`. Su **alineación es correcta** (verificado el AAB):
+    Play las señala por el **toolchain**, no por `p_align`.
+  - 🔎 Comprobado en el **rootfs oficial de Winlator** (`rootfs.tzst`, 65.254.618 B = el que
+    ya descarga la app): trae **PulseAudio 17.0** (`libpulsecommon-17.0.so`) y
+    `libsndfile.so.1.0.37`, ambos **sin firma de clang** → **no los señalaría**. Pero es otra
+    **versión mayor** y el juego de librerías no es equivalente (no trae `libpulseaudio.so`
+    ni `libpulsecore`), así que **no se adopta** sin un proyecto de audio aparte con pruebas.
+  - 🧭 Decisión: el aviso queda **asumido y documentado** (es informativo y las libs son
+    válidas para 16 KB). Si algún día se quiere eliminar, hay dos rutas: (a) recompilar el
+    stack 13 con NDK r28+, o (b) migrar el audio al stack 17 del rootfs (más trabajo y riesgo
+    de regresión en audio, que hoy funciona).
 - **Edge-to-edge**: quitado `LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES` (obsoleto) en
   `MainActivity` y el atributo del manifiesto; el contenido respeta el cutout con
   `WindowInsets.displayCutout` en Compose.
