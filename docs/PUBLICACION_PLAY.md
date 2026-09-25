@@ -15,7 +15,8 @@ Todo lo de abajo está pensado para subirlo tal cual.
 | `versionCode` | `3` (subir +1 en cada entrega) |
 | `minSdk` / `targetSdk` | 26 / 36 |
 | ABI | **arm64-v8a** (fijado con `ndk.abiFilters`; el runtime es arm64) |
-| Alineación nativa | **16 KB** (todos los `.so` con `p_align=0x4000`) |
+| Alineación nativa | **16 KB** verificada con `scripts\check-elf-pages.ps1` |
+| Aviso 16 KB de Play | Persistente: es por **toolchain** (clang 8/9) en 5 `.so` de audio, no por alineación → ver §16 KB |
 | Permisos | `INTERNET`, `ACCESS_NETWORK_STATE`, `VIBRATE` |
 | Firma | Keystore `keyOG` (upload key) — `keystore.properties` |
 | AAB | `app/build/outputs/bundle/release/app-release.aab` |
@@ -76,10 +77,30 @@ Limpieza interna (lint sin errores), solo arm64 y minSdk 26.
 ```
 
 ### Reparaciones aplicadas (avisos de Play)
-- **16 KB**: los `.so` prebuilt tenían `p_align=0x1000`; se re-alinearon a `0x4000`
-  (relleno + corrección de offsets de program/section headers, verificado con `readelf`).
-  Se eliminó la dependencia **conscrypt** (sin uso) que aportaba `libconscrypt_jni.so`.
-  `zstd-jni` ya venía alineado. Fijado a **arm64-v8a**.
+- **16 KB (alineación)**: los `.so` prebuilt tenían `p_align=0x1000`; se re-alinearon a
+  `0x4000` (relleno + corrección de offsets de program/section headers). Se eliminó
+  **conscrypt** (sin uso) y se fijó **arm64-v8a**.
+  **Verificado (2026-09-25)** con `scripts\check-elf-pages.ps1` sobre el **AAB 0.2.4**: los
+  20 `.so` de `base/lib/arm64-v8a/` cumplen `p_align >= 0x4000` y
+  `p_offset ≡ p_vaddr (mod 0x4000)` → **0 incorrectos**.
+- **16 KB (aviso que persiste en Play)**: Play sigue listando librerías, pero el motivo **no
+  es la alineación** (está correcta) sino el **toolchain** con el que se compilaron, que es
+  justo lo que dice su mensaje ("versión anterior del NDK"):
+
+  | `.so` | clang grabado en el ELF | Estado |
+  |---|---|---|
+  | `libltdl`, `libpulse`, `libpulseaudio`, `libpulsecommon-13.0`, `libpulsecore-13.0`, `libsndfile` | **9.0.9** (NDK ~r21) | **pendiente**: reconstruir con NDK r28+ |
+  | `libzstd-jni` | 8.0.2 (NDK ~r20) | **resuelto**: subido a `1.5.7-20` (clang 21) |
+  | `libopus`, `libvorbis*`, `libc++_shared`, `libproot`, `libbox64`, `libxvfb` | 18.0.x / 21.0 | OK (Play no los señala) |
+
+  Comprobar el toolchain de un `.so` (además del script de alineación):
+  ```powershell
+  $b=[IO.File]::ReadAllBytes("ruta\lib.so"); [Text.Encoding]::ASCII.GetString($b) -match "clang version [0-9.]+" | Out-Null; $Matches[0]
+  ```
+  El aviso **no bloquea la publicación** (es de "Calidad técnica"). Para eliminarlo del todo
+  hay que reconstruir el pack de audio (PulseAudio de Winlator) con **NDK r28+**
+  (`-Wl,-z,max-page-size=16384`) o tomar uno de una fuente que ya use NDK moderno, y
+  **verificarlo antes** (script + toolchain) como manda la regla de runtime.
 - **Edge-to-edge**: quitado `LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES` (obsoleto) en
   `MainActivity` y el atributo del manifiesto; el contenido respeta el cutout con
   `WindowInsets.displayCutout` en Compose.
