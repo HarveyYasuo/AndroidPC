@@ -78,13 +78,18 @@ class EnginesInstallFlowTest {
             tapDesc("Listo para jugar", 3_000)
         }
 
-        // 3) Esperar el fin de la instalación (RootFS + apt + box64 + Wine…)
-        log("esperando a que termine la instalación (hasta 25 min)…")
-        val termino = device.wait(Until.hasObject(By.textContains("Configuración finalizada")), 25 * 60_000)
-        val detenida = !termino && device.wait(Until.hasObject(By.textContains("Instalación detenida")), 5_000)
-        log("instalación terminada=$termino detenida=$detenida")
-        Thread.sleep(5_000)
-        tapText("Cerrar", 5_000)
+        // 3) Esperar el fin de la INSTALACIÓN DEL KIT (RootFS + apt + box64 + Wine).
+        //    Los MOTORES (DXVK/Mesa/VKD3D) pueden tardar muchísimo según la red y no
+        //    hacen falta para el escritorio: si siguen, seguimos nosotros.
+        log("esperando el kit (hasta 12 min)…")
+        val kitListo = device.wait(Until.hasObject(By.textContains("Todo listo")), 12 * 60_000) ||
+            device.wait(Until.hasObject(By.textContains("Instalación terminada")), 1_000) ||
+            device.wait(Until.hasObject(By.textContains("Instalación detenida")), 1_000)
+        log("kit listo (o fin del plan)=$kitListo")
+        if (!kitListo) log("el plan sigue (probablemente motores): continuamos al escritorio")
+        Thread.sleep(3_000)
+        if (!tapText("Cerrar", 4_000)) tapText("Cancelar", 4_000)
+        Thread.sleep(2_000)
 
         // 4) Escritorio de Wine (el que se cuelga en el móvil del tester)
         log("lanzando «Probar Wine»…")
@@ -92,7 +97,7 @@ class EnginesInstallFlowTest {
         log("probar wine pulsado=$wine")
 
         // 5) Dejar correr la sesión: el vídeo y el logcat capturan qué ocurre.
-        Thread.sleep(6 * 60_000)
+        Thread.sleep(4 * 60_000)
 
         // 6) Abrir el registro y comprobar que existe el botón «Copiar log» (0.2.6)
         tapDesc("Ver registro", 10_000)
