@@ -1,5 +1,7 @@
 package com.harvey.pcruntimeparaandroid.data.display
 
+import kotlin.math.roundToInt
+
 /**
  * Parámetros del servidor X embebido (Xvfb) y de su framebuffer.
  *
@@ -64,13 +66,13 @@ data class DisplayConfig(
                     1f
                 }
                 return DisplayConfig(
-                    width = ((width * constrained).toInt() and 1.inv()).coerceAtLeast(2),
-                    height = ((height * constrained).toInt() and 1.inv()).coerceAtLeast(2),
+                    width = ((width * constrained).roundToInt() and 1.inv()).coerceAtLeast(2),
+                    height = ((height * constrained).roundToInt() and 1.inv()).coerceAtLeast(2),
                 )
             }
             val scale = if (longSide > MAX_LONG_SIDE) MAX_LONG_SIDE.toFloat() / longSide else 1f
-            val w = ((longSide * scale).toInt() and 1.inv()).coerceAtLeast(2)
-            val h = ((shortSide * scale).toInt() and 1.inv()).coerceAtLeast(2)
+            val w = ((longSide * scale).roundToInt() and 1.inv()).coerceAtLeast(2)
+            val h = ((shortSide * scale).roundToInt() and 1.inv()).coerceAtLeast(2)
             return DisplayConfig(width = w, height = h)
         }
     }

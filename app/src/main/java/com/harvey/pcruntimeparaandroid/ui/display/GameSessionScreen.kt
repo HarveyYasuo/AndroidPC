@@ -299,6 +299,8 @@ fun GameSessionScreen(
 @Composable
 private fun LogPanel(log: List<String>, message: String?) {
     val scroll = rememberScrollState()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var copied by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -308,6 +310,29 @@ private fun LogPanel(log: List<String>, message: String?) {
         message?.let {
             Text(text = it, style = MaterialTheme.typography.bodySmall, color = Color(0xFF80CBC4))
             Spacer(Modifier.size(8.dp))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "Registro (${log.size} líneas)",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF78909C),
+                modifier = Modifier.weight(1f),
+            )
+            // Copiar en un toque: seleccionar texto en pantalla táctil es incómodo
+            // (y el aislamiento de toques de la sesión lo complica aún más).
+            TextButton(onClick = {
+                runCatching {
+                    val clip = android.content.ClipData.newPlainText("run_log", log.joinToString("\n"))
+                    (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                        .setPrimaryClip(clip)
+                    copied = true
+                    android.widget.Toast.makeText(
+                        context,
+                        "Log copiado (${log.size} líneas)",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }) { Text(if (copied) "Copiado ✓" else "Copiar log") }
         }
         SelectionContainer {
             Text(
