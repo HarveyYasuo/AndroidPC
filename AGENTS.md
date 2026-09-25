@@ -11,7 +11,10 @@
 - Correr build/lint tras cambios significativos.
 
 ## Entorno (WSL)
-- **Proyecto**: `~/AndroidPC` (filesystem nativo ext4; mucho más rápido que `/mnt/c`).
+- **Proyecto**: `/mnt/d/AndroidPC` (= `D:\AndroidPC`). Movido desde `~/AndroidPC` (ext4)
+  el 2026-09-25 para liberar espacio en C:. **Ojo**: `/mnt/d` es 9p, así que los builds
+  son **más lentos** que en ext4 (medido antes: ~156× más lento en ficheros pequeños).
+  Si hace falta un build rápido, copiar el proyecto a `~` y compilar allí.
 - **JDK**: Temurin 21 en `/home/harvey/jdk21` (`JAVA_HOME`).
 - **Android SDK**: `/home/harvey/Android/Sdk` (`sdk.dir` en `local.properties`).
 - **Firma**: `keystore.properties` (no versionado) → `storeFile=/mnt/c/Users/Harvey/keyOG`.
