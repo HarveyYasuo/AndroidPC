@@ -58,6 +58,22 @@ class EnginesInstallFlowTest {
         return true
     }
 
+    /** Baja por la pantalla hasta que [text] sea visible (UiAutomator solo pulsa nodos visibles). */
+    private fun scrollTo(text: String): Boolean {
+        repeat(5) {
+            if (device.hasObject(By.textContains(text))) return true
+            device.swipe(
+                device.displayWidth / 2,
+                (device.displayHeight * 0.75f).toInt(),
+                device.displayWidth / 2,
+                (device.displayHeight * 0.25f).toInt(),
+                20,
+            )
+            Thread.sleep(1_000)
+        }
+        return device.hasObject(By.textContains(text))
+    }
+
     @Test
     fun instalaRuntimeYAbreEscritorioDeWine() {
         val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)!!
@@ -97,7 +113,15 @@ class EnginesInstallFlowTest {
 
         // 4) Escritorio de Wine (el que se cuelga en el móvil del tester)
         log("lanzando «Probar Wine»…")
-        val wine = tapTextContains("Probar Wine", 20_000)
+        scrollTo("Probar Wine")
+        var wine = tapTextContains("Probar Wine", 8_000)
+        if (!wine) {
+            log("no visible en Motores: se prueba desde el menú de Ajustes")
+            device.pressBack()
+            Thread.sleep(1_500)
+            scrollTo("Probar Wine")
+            wine = tapTextContains("Probar Wine", 8_000)
+        }
         log("probar wine pulsado=$wine")
 
         // 5) Dejar correr la sesión: el vídeo y el logcat capturan qué ocurre.
