@@ -575,7 +575,13 @@ private fun RuntimeAutoSection(
                             TextButton(onClick = onConfigureAutomatically) { Text("Reintentar") }
                         }
                         TextButton(onClick = onCancelAuto) {
-                            Text(if (auto?.isDone == true || failed || unsupported) "Cerrar" else "Cancelar")
+                            Text(
+                                when {
+                                    auto?.isDone == true || failed || unsupported -> "Cerrar"
+                                    auto?.kitReady == true -> "Instalar luego"
+                                    else -> "Cancelar"
+                                }
+                            )
                         }
                     }
                 }

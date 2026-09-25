@@ -300,6 +300,7 @@ private fun RuntimeSetupDialog(
                 when {
                     unsupported -> "Dispositivo no compatible"
                     failed -> "Instalación detenida"
+                    auto.kitReady -> "Kit listo: ya puedes jugar"
                     auto.isDone -> "Instalación terminada"
                     else -> "Instalando…"
                 }
@@ -364,7 +365,13 @@ private fun RuntimeSetupDialog(
                 TextButton(
                     onClick = if (auto.isDone || failed || unsupported) onDismiss else onCancel,
                 ) {
-                    Text(if (auto.isDone || failed || unsupported) "Cerrar" else "Cancelar")
+                    Text(
+                        when {
+                            auto.isDone || failed || unsupported -> "Cerrar"
+                            auto.kitReady -> "Instalar luego"
+                            else -> "Cancelar"
+                        }
+                    )
                 }
             }
         },

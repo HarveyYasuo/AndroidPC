@@ -88,7 +88,11 @@ class EnginesInstallFlowTest {
         log("kit listo (o fin del plan)=$kitListo")
         if (!kitListo) log("el plan sigue (probablemente motores): continuamos al escritorio")
         Thread.sleep(3_000)
-        if (!tapText("Cerrar", 4_000)) tapText("Cancelar", 4_000)
+        // El panel puede ofrecer: Cerrar (si terminó), Instalar luego (kit listo,
+        // motores bajando) o Cancelar (aún en marcha).
+        if (!tapText("Cerrar", 4_000)) {
+            if (!tapText("Instalar luego", 3_000)) tapText("Cancelar", 3_000)
+        }
         Thread.sleep(2_000)
 
         // 4) Escritorio de Wine (el que se cuelga en el móvil del tester)

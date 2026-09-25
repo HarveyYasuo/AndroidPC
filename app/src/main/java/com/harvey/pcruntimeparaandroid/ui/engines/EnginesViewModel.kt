@@ -63,6 +63,12 @@ data class RuntimeAutoUi(
     val failed: Boolean = false,
     /** El dispositivo no puede ejecutar el runtime (p. ej. x86_64 con traducción arm64). */
     val unsupported: Boolean = false,
+    /**
+     * El kit de ejecución ya está completo: **con esto ya se puede jugar**. Lo que
+     * queda (motores DXVK/Mesa/VKD3D) es opcional y puede tardar mucho según la red,
+     * así que la UI lo marca como tal y permite saltarlo ("Instalar luego").
+     */
+    val kitReady: Boolean = false,
     /** Avance de la pieza en curso (0..1) y sus bytes: evita que la barra parezca congelada. */
     val fraction: Float? = null,
     val writtenBytes: Long? = null,
@@ -458,6 +464,23 @@ class EnginesViewModel(
                     _runtimeAuto.update { it?.copy(done = done) }
                 }
 
+                // El kit ya está completo: a partir de aquí el usuario YA puede jugar.
+                // Los motores (DXVK/Mesa/VKD3D) son opcionales y pueden tardar mucho
+                // según la conexión, así que se anuncian como tales y se pueden saltar.
+                runCatching { refreshRuntime() }
+                _runtimeAuto.update {
+                    it?.copy(
+                        current = "Kit listo: ya puedes jugar",
+                        kitReady = true,
+                        fraction = null,
+                        writtenBytes = null,
+                        totalBytes = null,
+                        log = it.log + "\n\n[✓] Kit de ejecución listo: YA PUEDES JUGAR." +
+                            "\n[i] Ahora se descargan los motores gráficos recomendados (opcional)." +
+                            "\n[i] Puedes pulsar «Instalar luego» y ponerlos cuando quieras desde «Motores».",
+                    )
+                }
+
                 // Fase final: Instalar motores recomendados (DXVK, VKD3D...) automáticamente
                 step = "Motores gráficos"
                 _runtimeAuto.update { it?.copy(current = "Instalando motores gráficos recomendados...", fraction = null, writtenBytes = null, totalBytes = null) }
@@ -471,7 +494,7 @@ class EnginesViewModel(
                 }
 
                 queue.forEach { (kind, release) ->
-                    _runtimeAuto.update { it?.copy(current = "Descargando ${kind.displayName} v${release.version}...", fraction = null, writtenBytes = null, totalBytes = null) }
+                    _runtimeAuto.update { it?.copy(current = "${kind.displayName}: descargando (opcional)", fraction = null, writtenBytes = null, totalBytes = null) }
                     repository.install(release) { progress ->
                         val logLine = "${kind.displayName}: ${progress.stage}"
                         _runtimeAuto.update { it?.copy(
