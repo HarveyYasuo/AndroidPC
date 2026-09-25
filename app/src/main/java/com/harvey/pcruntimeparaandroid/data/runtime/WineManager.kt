@@ -664,10 +664,27 @@ class WineManager(
             log("\n\n[PASO] $msg")
             log("Comando: ${args.joinToString(" ")}")
             val cmd = prootBase("system-setup", emptyList(), "/").apply { addAll(args) }
-            val res = runner.run(cmd, env, timeoutMillis = -1, onLine = log)
-            
+            var res = runner.run(cmd, env, timeoutMillis = -1, onLine = log)
+
+            // Refresco + reintento único para instalaciones de apt: es el fallo típico
+            // cuando el índice de arm64 (ports.ubuntu.com) no cargó y saltan
+            // "Unable to locate package libxfont2 / libfontenc1 / libpixman-1-0".
+            if (res != 0 && args.size > 1 && args[0] == "apt-get" && args[1] == "install") {
+                log("\n[!] La instalación falló; refrescando catálogos y reintentando una vez…")
+                runCatching {
+                    runner.run(
+                        prootBase("system-setup", emptyList(), "/").apply { add("apt-get"); add("update") },
+                        env,
+                        timeoutMillis = -1,
+                        onLine = log,
+                    )
+                }
+                res = runner.run(cmd, env, timeoutMillis = -1, onLine = log)
+            }
+
             if (res != 0 && args[1] != "update") {
                 log("\n[!] ERROR CRÍTICO en el paso: $msg (Código $res)")
+                log("[i] Si el error es «Unable to locate package», revisa la conexión al repositorio arm64 (ports.ubuntu.com).")
                 return res
             }
         }
