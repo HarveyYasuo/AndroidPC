@@ -501,11 +501,17 @@ class WineManager(
         val stamp = "dxvk=$dxvk;vkd3d=$vkd3d"
         val marker = File(prefixHost, ".overlays-installed")
         if (marker.exists() && runCatching { marker.readText() }.getOrDefault("") == stamp) return
-        installOverlays(prefixName, onLog)
+        val copied = installOverlays(prefixName, onLog)
+        // Si hay motores activos pero no se copió ninguna DLL, NO se sella: así el
+        // siguiente arranque lo reintenta en vez de quedarse con DXVK a medias.
+        if ((dxvk != null || vkd3d != null) && copied == 0) {
+            onLog("[OVERLAY] No se copió ninguna DLL; no se marca como aplicado (se reintentará).")
+            return
+        }
         marker.writeText(stamp)
     }
 
-    suspend fun installOverlays(prefixName: String, onLog: (String) -> Unit = {}): List<String> {
+    suspend fun installOverlays(prefixName: String, onLog: (String) -> Unit = {}): Int {
         val log = teeLog(prefixName, onLog)
         val prefixHost = resolver.prefixDir(prefixName)
         val sys32 = File(prefixHost, "drive_c/windows/system32")
@@ -533,7 +539,7 @@ class WineManager(
             }
             log("Overlays [$kind] copiados ($copied DLLs)")
         }
-        return listOf()
+        return copied
     }
 
     /**

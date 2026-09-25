@@ -244,6 +244,13 @@ class RuntimeKitInstaller(
                 RuntimeSetupComponent.WL_ROOTFS -> installWinlatorRootfs(archive, tmpDir)
                 RuntimeSetupComponent.WINE_ANDROID -> installWineAndroid(archive, tmpDir)
             }
+            // Verificación final: una extracción parcial no debe sellar el componente
+            // como instalado (antes podía quedar "instalado" pero a medias).
+            if (!binariesPresent(release)) {
+                throw RuntimeKitException(
+                    "La instalación de ${release.kind.label} quedó incompleta (faltan binarios clave). Vuelve a intentarlo.",
+                )
+            }
             markerFor(release.kind).writeText(release.version)
             completed = true
             android.util.Log.i("KitInstall", "OK ${release.kind} v${release.version} -> ${result.absolutePath}")
