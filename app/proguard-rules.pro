@@ -45,6 +45,11 @@
     <fields>;
 }
 
+# --- zstd-jni -------------------------------------------------------------
+# Su JNI localiza campos por nombre (GetFieldID); R8 los renombraba y ART
+# abortaba al extraer los .tzst (box64 y rootfs de Winlator) → cierre de la app.
+-keep class com.github.luben.zstd.** { *; }
+
 # --- Librerías que pueden faltar en tiempo de compilación ----------------
 -dontwarn org.slf4j.**
 -dontwarn org.conscrypt.**
