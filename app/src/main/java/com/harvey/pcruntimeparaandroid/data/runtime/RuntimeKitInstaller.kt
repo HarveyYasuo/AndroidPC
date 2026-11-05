@@ -17,6 +17,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import com.harvey.pcruntimeparaandroid.data.net.DOWNLOAD_USER_AGENT
 import java.net.HttpURLConnection
 import java.net.SocketException
 import java.net.URL
@@ -775,6 +776,16 @@ class RuntimeKitInstaller(
         destination: File,
         onProgress: (Long, Long) -> Unit,
     ): Long {
+        // Un .part completo (p. ej. de un intento interrumpido justo al final)
+        // no debe reanudarse: pedir `Range` en el EOF provoca 416/400 y deja la
+        // instalación bloqueada. Se reutiliza tal cual (el SHA-256 se valida
+        // después) o se descarta si sobra.
+        val expected = release.sizeBytes
+        if (expected > 0 && destination.isFile) {
+            val len = destination.length()
+            if (len == expected) return len
+            if (len > expected) destination.delete()
+        }
         var attempt = 0
         var lastError: Exception? = null
         while (attempt < DOWNLOAD_MAX_ATTEMPTS) {
@@ -786,10 +797,16 @@ class RuntimeKitInstaller(
                     connectTimeout = 15_000
                     readTimeout = 120_000
                     instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "PCRuntimeParaAndroid/0.1")
+                    setRequestProperty("User-Agent", DOWNLOAD_USER_AGENT)
                     if (already > 0) setRequestProperty("Range", "bytes=$already-")
                 }
                 val code = connection.responseCode
+                if (already > 0 && (code == 400 || code == 416)) {
+                    // El servidor no acepta reanudar desde ahí (MediaFire suele
+                    // devolver 400 y GitHub 416): se reinicia desde cero.
+                    destination.delete()
+                    throw RuntimeKitException("Reanudación rechazada ($code); se reinicia desde cero")
+                }
                 if (code !in 200..299) throw RuntimeKitException("Error de descarga HTTP $code")
                 // 206 = el servidor acepta continuar desde el byte pedido.
                 val resuming = already > 0 && code == HTTP_PARTIAL_CONTENT

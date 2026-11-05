@@ -154,6 +154,14 @@ class EngineInstaller(private val context: Context) {
             release.mirrors.filterTo(this) { it.isNotBlank() }
         }
         if (sources.isEmpty()) throw EngineException("No hay URL de descarga para ${release.kind} ${release.version}")
+        // Si el .part ya está completo (intento interrumpido al final), se
+        // reutiliza: pedir `Range` en el EOF provoca 416/400.
+        val expected = release.sizeBytes
+        if (expected > 0 && destination.isFile) {
+            val len = destination.length()
+            if (len == expected) return len
+            if (len > expected) destination.delete()
+        }
         var lastError: Exception? = null
         for ((index, source) in sources.withIndex()) {
             try {
@@ -185,10 +193,17 @@ class EngineInstaller(private val context: Context) {
                     connectTimeout = 15_000
                     readTimeout = 120_000
                     instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "PCRuntimeParaAndroid/0.1")
+                    setRequestProperty("User-Agent", com.harvey.pcruntimeparaandroid.data.net.DOWNLOAD_USER_AGENT)
                     if (already > 0) setRequestProperty("Range", "bytes=$already-")
                 }
                 val code = connection.responseCode
+                if (already > 0 && (code == 400 || code == 416)) {
+                    // MediaFire devuelve 400 y GitHub 416 si el rango empieza en
+                    // el EOF: se borra el parcial y el siguiente intento empieza
+                    // desde cero.
+                    destination.delete()
+                    throw EngineException("Reanudación rechazada ($code); se reinicia desde cero")
+                }
                 if (code !in 200..299) throw EngineException("Error de descarga HTTP $code")
                 // 206 = el servidor acepta continuar desde el byte pedido.
                 val resuming = already > 0 && code == HTTP_PARTIAL_CONTENT
