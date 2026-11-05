@@ -475,14 +475,137 @@ class WineManager(
         runCatching { ensureOverlays(prefix, onLog) }
         if (startAudio()) log("[AUDIO] PulseAudio listo (AAudio)")
         val desktop = displayConfig?.let { "${it.width}x${it.height}" } ?: "1280x720"
-        val cmd = prootBase(prefix, emptyList(), RuntimeResolver.WINLATOR_ROOT).apply {
-            add(innerPathOf(r.box64!!))
-            add(innerPathOf(r.wine64 ?: r.hangoverWine!!))
-            add("explorer")
-            add("/desktop=shell,$desktop")
+        // Intento sin PRoot (más rápido): preflight `wine --version`. Si falla,
+        // se usa el camino clásico con PRoot.
+        val fast = fastPreflight(log)
+        val cmd = if (fast) {
+            val rootfs = resolver.rootfsDir.absolutePath
+            fastCommand(
+                listOf("$rootfs/opt/wine/bin/wine", "explorer", "/desktop=shell,$desktop"),
+            )
+        } else {
+            prootBase(prefix, emptyList(), RuntimeResolver.WINLATOR_ROOT).apply {
+                add(innerPathOf(r.box64!!))
+                add(innerPathOf(r.wine64 ?: r.hangoverWine!!))
+                add("explorer")
+                add("/desktop=shell,$desktop")
+            }
         }
-        log("[WINE] escritorio de prueba: $desktop")
-        return runner.run(cmd, envFor(null), onLine = log)
+        log("[WINE] escritorio de prueba: $desktop" + if (fast) " (sin PRoot)" else " (PRoot)")
+        val env = if (fast) fastEnv(prefix, envFor(null).toMutableMap()) else envFor(null)
+        return runner.run(cmd, env, onLine = log)
+    }
+
+    // ------------------------------------------------------------------
+    //  Lanzamiento sin PRoot (modo rápido)
+    //
+    //  Igual que Winlator 11: `box64 wine …` directo, sin ptrace. El loader
+    //  arm64 del rootfs ejecuta box64 (su PT_INTERP apunta a /lib, que solo
+    //  existe dentro del contenedor) y Wine recibe WINEDATADIR/WINEDLLPATH/
+    //  WINELOADER/WINESERVER con las rutas reales del rootfs en el host.
+    // ------------------------------------------------------------------
+
+    @Volatile
+    private var fastPreflightResult: Boolean? = null
+
+    /** ¿Están todos los binarios para intentar el arranque sin PRoot? */
+    private fun fastLaunchReady(): Boolean {
+        // El único ejecutable permitido por SELinux (targetSdk 36) es el de
+        // nativeLibraryDir. Hace falta un box64 **Bionic** (NDK) ahí.
+        val native = resolver.nativeBinary("libbox64.so") ?: return false
+        if (!native.isFile || !isBionicElf(native)) return false
+        val rootfs = resolver.rootfsDir
+        return resolver.rootfsUsable() &&
+            File(rootfs, "opt/wine/bin/wine").isFile &&
+            File(rootfs, "opt/wine/share/wine").isDirectory
+    }
+
+    /** ELF Android/Bionic (PT_INTERP = /system/bin/linker64). */
+    private fun isBionicElf(file: File): Boolean = runCatching {
+        val head = ByteArray(4096)
+        file.inputStream().use { it.read(head) }
+        String(head, Charsets.ISO_8859_1).contains("linker64")
+    }.getOrDefault(false)
+
+    private fun fastLibs(): String {
+        val rootfs = resolver.rootfsDir.absolutePath
+        return listOf("lib", "usr/lib", "lib/aarch64-linux-gnu", "usr/lib/aarch64-linux-gnu")
+            .joinToString(":") { "$rootfs/$it" }
+    }
+
+    /** Entorno para Wine sin PRoot: todas las rutas son las reales del host. */
+    private fun fastEnv(prefixName: String, base: MutableMap<String, String>): MutableMap<String, String> {
+        val rootfs = resolver.rootfsDir.absolutePath
+        val tmp = File(resolver.runtimeDir, "tmp").absolutePath
+        val prefix = resolver.prefixDir(prefixName).absolutePath
+        base["WINEPREFIX"] = prefix
+        base["WINEDATADIR"] = "$rootfs/opt/wine/share/wine"
+        base["WINEDLLPATH"] = "$rootfs/opt/wine/lib/wine"
+        base["WINELOADER"] = "$rootfs/opt/wine/bin/wine"
+        base["WINESERVER"] = "$rootfs/opt/wine/bin/wineserver"
+        base["HOME"] = "$rootfs/home/xuser"
+        base["TMPDIR"] = tmp
+        base["TMP"] = tmp
+        base["TEMP"] = tmp
+        base["XDG_RUNTIME_DIR"] = tmp
+        base["PATH"] = "$rootfs/opt/wine/bin:$rootfs/usr/local/bin:$rootfs/usr/bin:/system/bin:/system/xbin"
+        base["LD_LIBRARY_PATH"] = fastLibs()
+        base["BOX64_LD_LIBRARY_PATH"] =
+            "$rootfs/lib/x86_64-linux-gnu:$rootfs/usr/lib/x86_64-linux-gnu:$rootfs/opt/wine/lib/wine/x86_64-unix"
+        base["PULSE_SERVER"] = "unix:$tmp/.sound/PS0"
+        base["MESA_SHADER_CACHE_PATH"] = resolver.shaderCacheHost.absolutePath
+        base["DXVK_STATE_PATH"] = File(prefix, ".dxvk-state").absolutePath
+        base["ANDROID_SYSVSHM_SERVER"] = "$tmp/shm"
+        listOf(
+            "PROOT_TMP_DIR", "PROOT_LOADER", "PROOT_LOADER_32",
+            "PROOT_LNK_ALLOW", "PROOT_NO_SECCOMP", "PROOT_SHM",
+        ).forEach { base.remove(it) }
+        return base
+    }
+
+    /** `libbox64.so` (Bionic) → <invocación>, sin PRoot ni loader del rootfs. */
+    private fun fastCommand(invocation: List<String>): MutableList<String> {
+        val box64 = resolver.nativeBinary("libbox64.so")
+            ?: throw RuntimeKitException("Falta libbox64.so nativo")
+        return mutableListOf(box64.absolutePath).apply { addAll(invocation) }
+    }
+
+    /**
+     * Comprueba una vez por proceso que Wine arranca sin PRoot (`--version`,
+     * no necesita X). Si falla, se usa PRoot como siempre.
+     */
+    private suspend fun fastPreflight(log: (String) -> Unit): Boolean {
+        fastPreflightResult?.let { return it }
+        if (!fastLaunchReady()) {
+            fastPreflightResult = false
+            return false
+        }
+        val rootfs = resolver.rootfsDir.absolutePath
+        val env = fastEnv(RuntimeResolver.SHARED_PREFIX_NAME, envFor(null).toMutableMap())
+
+        suspend fun step(name: String, cmd: List<String>): Int {
+            val out = StringBuilder()
+            val code = runCatching {
+                runner.run(cmd, env, timeoutMillis = 45_000) { line -> out.appendLine(line) }
+            }.onFailure { e ->
+                log("[FAST] $name excepción: ${e.javaClass.simpleName}: ${e.message}")
+            }.getOrDefault(-999)
+            log("[FAST] $name -> $code")
+            out.lines().filter { it.isNotBlank() }.takeLast(4).forEach { log("[FAST]   $it") }
+            return code
+        }
+
+        // 1) box64 nativo (Bionic)  2) wine --version a través de él.
+        if (step("box64 --version", fastCommand(listOf("--version"))) != 0) {
+            fastPreflightResult = false
+            return false
+        }
+        val code = step(
+            "wine --version",
+            fastCommand(listOf("$rootfs/opt/wine/bin/wine", "--version")),
+        )
+        fastPreflightResult = code == 0
+        return code == 0
     }
 
     /**
@@ -822,14 +945,31 @@ class WineManager(
         // fallan y la ventana queda negra. Un desktop fijo (1280x720) estabiliza
         // el swapchain. El exe se pasa como ruta Windows (Z:\game\...).
         val desktop = displayConfig?.let { "${it.width}x${it.height}" } ?: "1280x720"
-        val winPath = "Z:\\game\\${exeHost.name}"
-        val cmd = prootBase(name, listOf(gameBind), RuntimeResolver.WINLATOR_ROOT).apply {
-            if (!useHangover && emulator != null) add(innerPathOf(emulator))
-            add(innerPathOf(loader))
-            add("explorer")
-            add("/desktop=shell,$desktop")
-            add(winPath)
-            addAll(args)
+        // Modo rápido: box64+wine directos (sin ptrace). Si el preflight falla,
+        // se usa el camino PRoot de siempre.
+        val fast = !useHangover && fastPreflight(log)
+        val winPath = if (fast) {
+            "Z:" + exeHost.absolutePath.replace('/', '\\')
+        } else {
+            "Z:\\game\\${exeHost.name}"
+        }
+        val cmd = if (fast) {
+            val rootfs = resolver.rootfsDir.absolutePath
+            log("[FAST] lanzando sin PRoot")
+            fastCommand(
+                listOf(
+                    "$rootfs/opt/wine/bin/wine", "explorer", "/desktop=shell,$desktop", winPath,
+                ) + args,
+            )
+        } else {
+            prootBase(name, listOf(gameBind), RuntimeResolver.WINLATOR_ROOT).apply {
+                if (!useHangover && emulator != null) add(innerPathOf(emulator))
+                add(innerPathOf(loader))
+                add("explorer")
+                add("/desktop=shell,$desktop")
+                add(winPath)
+                addAll(args)
+            }
         }
         // Si DXVK/VKD3D están instalados, forzar su uso (native) aunque el
         // perfil no lo especifique; si no, Wine carga wined3d builtin.
@@ -851,6 +991,7 @@ class WineManager(
             // Display por defecto para salida gráfica a servidores X externos
             put("DISPLAY", ":0")
         }
+        if (fast) fastEnv(name, env)
         return runner.run(cmd, env, timeoutMillis = -1, onLine = log)
     }
 

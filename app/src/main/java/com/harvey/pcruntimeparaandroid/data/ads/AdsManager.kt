@@ -43,6 +43,9 @@ object AdsManager {
     @Volatile private var startedAt = 0L
     @Volatile private var gameActive = false
 
+    /** Mientras el app-open está en pantalla: la UI pinta una capa opaca de marca. */
+    val adShowing = kotlinx.coroutines.flow.MutableStateFlow(false)
+
     /** La app avisa cuando hay una partida en primer plano para no taparla. */
     fun setGameActive(active: Boolean) {
         gameActive = active
@@ -53,10 +56,10 @@ object AdsManager {
         startedAt = System.currentTimeMillis()
         if (consentRequested) return
         consentRequested = true
-        // Interruptor solo para builds de depuración: permite probar la app sin
-        // que el anuncio tape los diálogos.
+        // Interruptor de diagnóstico: permite probar la app sin que el anuncio
+        // tape los diálogos.
         //   adb shell settings put global androidpc_ads_disabled 1
-        if (BuildConfig.DEBUG && runCatching {
+        if (runCatching {
                 android.provider.Settings.Global.getInt(
                     activity.contentResolver,
                     "androidpc_ads_disabled",
@@ -64,7 +67,7 @@ object AdsManager {
                 ) == 1
             }.getOrDefault(false)
         ) {
-            Log.i(TAG, "Anuncios desactivados por el interruptor de depuración")
+            Log.i(TAG, "Anuncios desactivados por el interruptor de diagnóstico")
             return
         }
 
@@ -155,17 +158,28 @@ object AdsManager {
             return
         }
         shownThisLaunch = true
+        adShowing.value = true
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdDismissedFullScreenContent() {
                 appOpenAd = null
+                adShowing.value = false
             }
 
             override fun onAdFailedToShowFullScreenContent(error: AdError) {
                 Log.w(TAG, "App open no mostrado: ${error.message}")
                 appOpenAd = null
+                adShowing.value = false
+            }
+
+            override fun onAdShowedFullScreenContent() {
+                adShowing.value = true
             }
         }
-        ad.show(activity)
+        runCatching { ad.show(activity) }.onFailure { e ->
+            Log.w(TAG, "App open show() falló: ${e.message}")
+            appOpenAd = null
+            adShowing.value = false
+        }
     }
 
     /** Llamar desde `onResume`: cubre el caso de que el anuncio llegue tarde. */

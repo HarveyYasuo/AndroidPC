@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -151,10 +152,9 @@ fun EmptyState(    title: String,
     }
 }
 /**
- * Tarjeta que gu�a al usuario cuando falta el runtime. Explica d�nde est� el
- * bot�n de la barra superior (icono de arquitectura) y ofrece el mismo atajo.
- */
-@Composable
+ * Tarjeta que guia al usuario cuando falta el runtime. Explica donde esta el
+ * boton de la barra superior (icono de arquitectura) y ofrece el mismo atajo.
+ */@Composable
 fun RuntimeMissingBanner(onDownload: () -> Unit, modifier: Modifier = Modifier) {
     Row(
         modifier = modifier
@@ -187,5 +187,32 @@ fun RuntimeMissingBanner(onDownload: () -> Unit, modifier: Modifier = Modifier) 
         }
         Spacer(Modifier.width(8.dp))
         TextButton(onClick = onDownload) { Text("Descargar") }
+    }
+}
+/**
+ * Fondo opaco de marca que se pinta DEBAJO del anuncio app-open. El AdActivity
+ * de AdMob es translucido: sin esto se veia la biblioteca detras del anuncio
+ * (efecto de "app superpuesta al anuncio").
+ */
+@Composable
+fun BrandSplash(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier.fillMaxSize().background(TgColors.Background),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = "AndroidPC",
+                style = MaterialTheme.typography.headlineMedium,
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Cargando...",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TgColors.Secondary,
+            )
+        }
     }
 }

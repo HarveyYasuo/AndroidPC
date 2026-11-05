@@ -7,6 +7,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import com.harvey.pcruntimeparaandroid.ui.common.BrandSplash
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -35,7 +41,14 @@ class MainActivity : ComponentActivity() {
         applyFullscreen()
         val container = (application as PCLauncherApplication).container
         setContent {
-            AppRoot(container = container)
+            // El app-open de AdMob se muestra en una activity translúcida: si la
+            // biblioteca sigue debajo se ve "a través" del anuncio. Mientras el
+            // anuncio está en pantalla se pinta un fondo opaco de marca.
+            val adShowing by AdsManager.adShowing.collectAsState()
+            Box(Modifier.fillMaxSize()) {
+                AppRoot(container = container)
+                if (adShowing) BrandSplash()
+            }
         }
         AdsManager.start(this)
     }
