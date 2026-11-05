@@ -512,7 +512,7 @@ class WineManager(
     private fun fastLaunchReady(): Boolean {
         // El único ejecutable permitido por SELinux (targetSdk 36) es el de
         // nativeLibraryDir. Hace falta un box64 **Bionic** (NDK) ahí.
-        val native = resolver.nativeBinary("libbox64.so") ?: return false
+        val native = resolver.nativeBinary("libbox64bionic.so") ?: return false
         if (!native.isFile || !isBionicElf(native)) return false
         val rootfs = resolver.rootfsDir
         return resolver.rootfsUsable() &&
@@ -563,10 +563,10 @@ class WineManager(
         return base
     }
 
-    /** `libbox64.so` (Bionic) → <invocación>, sin PRoot ni loader del rootfs. */
+    /** `libbox64bionic.so` (Bionic) → <invocación>, sin PRoot ni loader. */
     private fun fastCommand(invocation: List<String>): MutableList<String> {
-        val box64 = resolver.nativeBinary("libbox64.so")
-            ?: throw RuntimeKitException("Falta libbox64.so nativo")
+        val box64 = resolver.nativeBinary("libbox64bionic.so")
+            ?: throw RuntimeKitException("Falta libbox64bionic.so (Bionic)")
         return mutableListOf(box64.absolutePath).apply { addAll(invocation) }
     }
 
