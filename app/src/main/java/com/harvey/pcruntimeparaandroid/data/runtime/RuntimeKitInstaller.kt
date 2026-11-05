@@ -742,6 +742,39 @@ class RuntimeKitInstaller(
      * siguiente intento continúa donde se quedó.
      */
     private fun download(release: RuntimeKitRelease, destination: File, onProgress: (Long, Long) -> Unit): Long {
+        val sources = buildList {
+            if (release.url.isNotBlank()) add(release.url)
+            release.mirrors.filterTo(this) { it.isNotBlank() }
+        }
+        if (sources.isEmpty()) {
+            throw RuntimeKitException("No hay URL de descarga para ${release.kind.label}")
+        }
+        var lastError: Exception? = null
+        for ((index, source) in sources.withIndex()) {
+            try {
+                return downloadFrom(source, release, destination, onProgress)
+            } catch (e: RuntimeKitCancelledException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                android.util.Log.w(
+                    "RuntimeKit",
+                    "espejo ${index + 1}/${sources.size} falló (${release.kind.id}): ${e.message}",
+                )
+            }
+        }
+        throw RuntimeKitException(
+            "No se pudo descargar ${release.kind.label} de ningún espejo (${sources.size}): ${lastError?.message}",
+            lastError,
+        )
+    }
+
+    private fun downloadFrom(
+        url: String,
+        release: RuntimeKitRelease,
+        destination: File,
+        onProgress: (Long, Long) -> Unit,
+    ): Long {
         var attempt = 0
         var lastError: Exception? = null
         while (attempt < DOWNLOAD_MAX_ATTEMPTS) {
@@ -749,7 +782,7 @@ class RuntimeKitInstaller(
             val already = if (destination.isFile) destination.length() else 0L
             var connection: HttpURLConnection? = null
             try {
-                connection = (URL(release.url).openConnection() as HttpURLConnection).apply {
+                connection = (URL(com.harvey.pcruntimeparaandroid.data.net.MediaFireResolver.resolve(url)).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 15_000
                     readTimeout = 120_000
                     instanceFollowRedirects = true

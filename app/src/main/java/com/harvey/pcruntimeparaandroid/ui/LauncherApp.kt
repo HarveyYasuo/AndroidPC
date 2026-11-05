@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -87,6 +88,7 @@ import com.harvey.pcruntimeparaandroid.BuildConfig
 import com.harvey.pcruntimeparaandroid.data.repo.LauncherSettings
 import com.harvey.pcruntimeparaandroid.data.repo.ThemeMode
 import kotlinx.coroutines.delay
+import com.harvey.pcruntimeparaandroid.ui.common.RuntimeMissingBanner
 import com.harvey.pcruntimeparaandroid.ui.compat.CompatibilityScreen
 import com.harvey.pcruntimeparaandroid.ui.controls.ControlEditorScreen
 import com.harvey.pcruntimeparaandroid.ui.engines.EnginesScreen
@@ -129,11 +131,16 @@ fun LauncherApp(container: AppContainer) {
     var query by remember { mutableStateOf("") }
     // True mientras hay una partida en primer plano: oculta las barras de la app.
     var gameActive by remember { mutableStateOf(false) }
+    // Evita que el anuncio de arranque tape una partida recién lanzada.
+    LaunchedEffect(gameActive) {
+        com.harvey.pcruntimeparaandroid.data.ads.AdsManager.setGameActive(gameActive)
+    }
     val context = LocalContext.current
 
     // ViewModel de biblioteca (compartido para poder lanzar el Wine de prueba).
     val libraryViewModel: com.harvey.pcruntimeparaandroid.ui.library.LibraryViewModel =
         viewModel(factory = com.harvey.pcruntimeparaandroid.ui.library.LibraryViewModel.Factory)
+    val libraryState by libraryViewModel.state.collectAsState()
 
     // Instalación automática del runtime (RootFS → PRoot → Wine/Box64 → apt →
     // motores). Se lanza desde el botón de arquitectura de la barra superior.
@@ -236,12 +243,28 @@ fun LauncherApp(container: AppContainer) {
                     }
                 }
                 tab == TgTab.JUEGOS -> JuegosTab(
-                    ready = ready,
+                    games = libraryState.games,
+                    isScanning = libraryState.isScanning,
+                    runtimeReady = ready,
+                    onConfigureRuntime = { enginesViewModel.configureRuntimeAutomatically() },
                     onManageFiles = { filesOpen = true },
+                    onLaunch = { game ->
+                        if (!ready) {
+                            // Sin runtime el juego no puede arrancar: se lanza la
+                            // descarga guiada en vez de fallar.
+                            enginesViewModel.configureRuntimeAutomatically()
+                        } else {
+                            // La sesión de juego se compone dentro de la Biblioteca.
+                            tab = TgTab.BIBLIOTECA
+                            libraryViewModel.launchGame(game)
+                        }
+                    },
                 )
                 tab == TgTab.BIBLIOTECA -> LibraryScreen(
                     viewModel = libraryViewModel,
                     onSessionActive = { gameActive = it },
+                    runtimeReady = ready,
+                    onConfigureRuntime = { enginesViewModel.configureRuntimeAutomatically() },
                 )
                 tab == TgTab.AJUSTES -> SettingsHost(
                     onExit = { tab = TgTab.JUEGOS },
@@ -454,10 +477,16 @@ private fun MenuRow(
     )
 }
 
-/** Pestaña Juegos: solo importar una carpeta de juego. */
+/** Pestaña Juegos: accesos de importación + tarjetas de los juegos detectados. */
 @Composable
-private fun JuegosTab(ready: Boolean, onManageFiles: () -> Unit) {
-    val context = LocalContext.current
+private fun JuegosTab(
+    games: List<com.harvey.pcruntimeparaandroid.data.db.GameEntity>,
+    isScanning: Boolean,
+    runtimeReady: Boolean,
+    onConfigureRuntime: () -> Unit,
+    onManageFiles: () -> Unit,
+    onLaunch: (com.harvey.pcruntimeparaandroid.data.db.GameEntity) -> Unit,
+) {
     val filesViewModel: FileManagerViewModel = viewModel(factory = FileManagerViewModel.Factory)
     val fmState by filesViewModel.state.collectAsState()
     var showWarning by remember { mutableStateOf(false) }
@@ -466,27 +495,61 @@ private fun JuegosTab(ready: Boolean, onManageFiles: () -> Unit) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        MenuRow(
-            Icons.Filled.FolderOpen,
-            "Importar carpeta de juego",
-            "Copia una carpeta con el .exe al almacén interno",
-        ) { showWarning = true }
-        MenuRow(
-            Icons.AutoMirrored.Filled.List,
-            "Gestionar carpetas internas",
-            "Importar, mover, exportar o eliminar",
-        ) { onManageFiles() }
-        MenuRow(
-            Icons.Filled.Shop,
-            "Buscar juegos para PC",
-            "Biblioteca de juegos para PC en Google Play",
-        ) { openGamesPc(context) }
-        // Estado vacío estilo Telegram (como la referencia).
-        TgEmptyState(
-            title = "No hay juegos",
-            subtitle = "Cuando importes juegos de PC, aparecerán aquí.",
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        )
+        // Aviso para descargar el runtime: mismo atajo que el icono superior.
+        if (!runtimeReady) {
+            RuntimeMissingBanner(onDownload = onConfigureRuntime)
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            androidx.compose.material3.Button(
+                onClick = { showWarning = true },
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Importar")
+            }
+            androidx.compose.material3.OutlinedButton(
+                onClick = onManageFiles,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Gestionar")
+            }
+        }
+        if (isScanning) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        if (games.isEmpty()) {
+            TgEmptyState(
+                title = if (isScanning) "Buscando juegos…" else "No hay juegos",
+                subtitle = "Importa una carpeta con el .exe de tu juego y aparecerá aquí.",
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+        } else {
+            androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(
+                    items = games,
+                    key = { it.id },
+                ) { game ->
+                    com.harvey.pcruntimeparaandroid.ui.library.GameCard(
+                        game = game,
+                        onClick = { onLaunch(game) },
+                    )
+                }
+            }
+        }
         if (!fmState.busy) {
             fmState.status?.let {
                 Text(

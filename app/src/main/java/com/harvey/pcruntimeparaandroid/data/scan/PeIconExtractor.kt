@@ -106,15 +106,20 @@ class PeIconExtractor {
 
         private fun readDir(rel: Long): List<ResEntry> {
             try {
-                raf.seek(rootOffset + rel)
-                val namedCount = raf.readUnsignedShort()
-                val idCount = raf.readUnsignedShort()
+                // IMAGE_RESOURCE_DIRECTORY: 12 bytes de cabecera
+                // (Characteristics, TimeDateStamp, Major/MinorVersion) y los
+                // contadores recién en +12. Antes se leían en +0 y casi todos
+                // los .exe devolvían 0 entradas → nunca se extraía el icono.
+                raf.seek(rootOffset + rel + 12)
+                val namedCount = readU16le()
+                val idCount = readU16le()
                 val count = namedCount + idCount
                 if (count <= 0 || count > 512) return emptyList()
                 val entries = ArrayList<ResEntry>(count)
                 for (i in 0 until count) {
-                    val id = raf.readInt()
-                    val linkRaw = raf.readInt().toLong()
+                    // readInt() de RandomAccessFile es big-endian; el PE es LE.
+                    val id = readI32le()
+                    val linkRaw = readI32le().toLong() and 0xFFFFFFFFL
                     entries.add(ResEntry(id, (linkRaw and 0x80000000L) != 0L, linkRaw and 0x7FFFFFFFL))
                 }
                 return entries
@@ -126,8 +131,8 @@ class PeIconExtractor {
         private fun readData(rel: Long): ByteArray? {
             try {
                 raf.seek(rootOffset + rel)
-                val rva = raf.readInt().toLong() and 0xFFFFFFFFL
-                val size = raf.readInt().toLong() and 0xFFFFFFFFL
+                val rva = readI32le().toLong() and 0xFFFFFFFFL
+                val size = readI32le().toLong() and 0xFFFFFFFFL
                 if (rva == 0L || size <= 0L || size > 8L * 1024L * 1024L) return null
                 val off = rvaToOffset(rva)
                 if (off < 0L) return null
@@ -139,6 +144,15 @@ class PeIconExtractor {
                 return null
             }
         }
+
+        private fun readU16le(): Int =
+            raf.readUnsignedByte() or (raf.readUnsignedByte() shl 8)
+
+        private fun readI32le(): Int =
+            raf.readUnsignedByte() or
+                (raf.readUnsignedByte() shl 8) or
+                (raf.readUnsignedByte() shl 16) or
+                (raf.readUnsignedByte() shl 24)
 
         /**
          * Lee la hoja de datos de un recurso de 3 niveles:
@@ -208,7 +222,7 @@ class PeIconExtractor {
         var heightField = readI32(d, 8)
         if (width <= 0 || width > 512) return null
         val bpp = readU16(d, 14)
-        if (bpp != 32 && bpp != 24 && bpp != 8) return null
+        if (bpp != 32 && bpp != 24 && bpp != 8 && bpp != 4 && bpp != 1) return null
 
         val topDown = heightField < 0
         val colorHeight = if (topDown) {
@@ -224,20 +238,27 @@ class PeIconExtractor {
         val maskStride = (width + 31) / 32 * 4
         val xorSize = rowStride * colorHeight
         val andOffset = 40 + xorSize
-        val palette: IntArray? = if (bpp == 8) IntArray(256) else null
 
-        if (palette != null) {
-            for (i in 0 until 256) {
+        // Paleta para iconos indexados (1, 4 u 8 bits). Hay juegos antiguos que
+        // solo traen iconos de 16 colores.
+        val paletteCount = if (bpp <= 8) 1 shl bpp else 0
+        val palette: IntArray? = if (paletteCount > 0) {
+            val pal = IntArray(paletteCount)
+            for (i in 0 until paletteCount) {
                 val p = 40 + i * 4
-                if (p + 4 > d.size) return null
+                if (p + 3 >= d.size) return null
                 val b = d[p].toInt() and 0xFF
                 val g = d[p + 1].toInt() and 0xFF
                 val r = d[p + 2].toInt() and 0xFF
-                palette[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                pal[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
             }
+            pal
+        } else {
+            null
         }
 
         val pixels = IntArray(width * colorHeight)
+        var hasAlpha = false
         for (y in 0 until colorHeight) {
             val srcY = if (topDown) y else colorHeight - 1 - y
             val xorRow = 40 + srcY * rowStride
@@ -245,7 +266,9 @@ class PeIconExtractor {
                 val color = when (bpp) {
                     32 -> {
                         val off = xorRow + x * 4
+                        if (off + 3 >= d.size) continue
                         val a = d[off + 3].toInt() and 0xFF
+                        if (a != 0) hasAlpha = true
                         (a shl 24) or
                             ((d[off + 2].toInt() and 0xFF) shl 16) or
                             ((d[off + 1].toInt() and 0xFF) shl 8) or
@@ -253,14 +276,30 @@ class PeIconExtractor {
                     }
                     24 -> {
                         val off = xorRow + x * 3
+                        if (off + 2 >= d.size) continue
                         (0xFF shl 24) or
                             ((d[off + 2].toInt() and 0xFF) shl 16) or
                             ((d[off + 1].toInt() and 0xFF) shl 8) or
                             (d[off].toInt() and 0xFF)
                     }
+                    8 -> {
+                        val off = xorRow + x
+                        if (off >= d.size) continue
+                        palette?.get(d[off].toInt() and 0xFF) ?: 0xFF000000.toInt()
+                    }
+                    4 -> {
+                        val off = xorRow + x / 2
+                        if (off >= d.size) continue
+                        val byte = d[off].toInt() and 0xFF
+                        val index = if (x % 2 == 0) byte shr 4 else byte and 0x0F
+                        palette?.get(index) ?: 0xFF000000.toInt()
+                    }
                     else -> {
-                        val byte = d[xorRow + x].toInt() and 0xFF
-                        palette?.get(byte) ?: 0xFF000000.toInt()
+                        val off = xorRow + x / 8
+                        if (off >= d.size) continue
+                        val byte = d[off].toInt() and 0xFF
+                        val index = (byte shr (7 - (x % 8))) and 1
+                        palette?.get(index) ?: 0xFF000000.toInt()
                     }
                 }
                 val andByteIndex = andOffset + srcY * maskStride + x / 8
@@ -269,6 +308,11 @@ class PeIconExtractor {
                 } else false
                 pixels[y * width + x] = if (masked) 0x00000000.toInt() else color
             }
+        }
+
+        // Iconos de 32 bits con alpha todo a 0: en la práctica son opacos.
+        if (bpp == 32 && !hasAlpha) {
+            for (i in pixels.indices) pixels[i] = pixels[i] or 0xFF000000.toInt()
         }
 
         return Bitmap.createBitmap(pixels, width, colorHeight, Bitmap.Config.ARGB_8888)

@@ -1,0 +1,4 @@
+# Copia este fichero como `ads.properties` y pon tus IDs reales de AdMob.
+# Sin este fichero se usan los IDs de PRUEBA de Google (anuncios de test).
+admobAppId=ca-app-pub-XXXXXXXXXXXXXXXX~YYYYYYYYYY
+admobAppOpenUnit=ca-app-pub-XXXXXXXXXXXXXXXX/ZZZZZZZZZZ

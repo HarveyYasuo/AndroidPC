@@ -11,6 +11,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -27,16 +28,20 @@ import com.harvey.pcruntimeparaandroid.ui.TgSubTopBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.harvey.pcruntimeparaandroid.BuildConfig
+import com.harvey.pcruntimeparaandroid.data.ads.AdsManager
 import com.harvey.pcruntimeparaandroid.data.repo.BandsAspect
 import com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle
 import com.harvey.pcruntimeparaandroid.data.repo.MAX_CAMERA_SENSITIVITY
 import com.harvey.pcruntimeparaandroid.data.repo.MIN_CAMERA_SENSITIVITY
 import com.harvey.pcruntimeparaandroid.data.repo.ThemeMode
+import com.harvey.pcruntimeparaandroid.ui.common.findHostActivity
 import com.harvey.pcruntimeparaandroid.ui.common.formatBytes
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -87,15 +92,11 @@ fun SettingsScreen(
                         )
                         Text("Estilo de controles en juego", style = MaterialTheme.typography.bodyMedium)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(
-                                ControlsStyle.CARBON to "Carbón mate",
-                                ControlsStyle.CLASSIC to "Clásico",
-                                ControlsStyle.BANDS to "Bandas",
-                            ).forEach { (style, label) ->
+                            ControlsStyle.entries.forEach { style ->
                                 FilterChip(
                                     selected = settings.controlsStyle == style,
                                     onClick = { viewModel.setControlsStyle(style) },
-                                    label = { Text(label) },
+                                    label = { Text(style.shortLabel) },
                                 )
                             }
                         }
@@ -229,6 +230,53 @@ fun SettingsScreen(
                             checked = settings.glesRenderer,
                             onCheckedChange = viewModel::setGlesRenderer,
                         )
+                    }
+                }
+            }
+
+            item {
+                val context = LocalContext.current
+                val activity = remember(context) { context.findHostActivity() }
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.PrivacyTip, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = "Privacidad y anuncios",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.padding(start = 8.dp),
+                            )
+                        }
+                        Text(
+                            text = "El anuncio de inicio solo se muestra si aceptas el consentimiento. " +
+                                "Aquí puedes cambiar tus preferencias cuando quieras.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(
+                            onClick = {
+                                val act = activity ?: return@Button
+                                if (AdsManager.canShowPrivacyOptions(act)) {
+                                    AdsManager.showPrivacyOptions(act) { error ->
+                                        if (error != null) {
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                "No se pudo abrir privacidad: $error",
+                                                android.widget.Toast.LENGTH_LONG,
+                                            ).show()
+                                        }
+                                    }
+                                } else {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "No hay opciones de privacidad disponibles ahora",
+                                        android.widget.Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
+                        ) {
+                            Text("Opciones de privacidad de anuncios")
+                        }
                     }
                 }
             }

@@ -216,8 +216,15 @@ class XSurfaceView(
     private fun startRendering() {
         if (running) return
         running = true
-        renderThread = Thread(::renderLoop, "xserver-display").apply {
-            priority = Thread.MAX_PRIORITY
+        renderThread = Thread({
+            // Prioridad DISPLAY (-4), NO MAX (-19): con MAX este hilo acaparaba
+            // un núcleo completo (read+draw ~15 ms por frame a 60 Hz) y le
+            // robaba CPU al juego emulado por box64, bajando sus FPS.
+            runCatching {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY)
+            }
+            renderLoop()
+        }, "xserver-display").apply {
             start()
         }
     }
@@ -226,7 +233,9 @@ class XSurfaceView(
         running = false
         renderThread?.let { runCatching { it.join(400) } }
         renderThread = null
-        runCatching { input.close() }
+        // No se cierra la conexión X: el inyector es de la SESIÓN, no de la
+        // superficie. Cerrarla aquí dejaba al servidor X sin clientes (reset) y
+        // rompía las conexiones de Wine -> el juego moría con `BadWindow`.
     }
 
     private fun renderLoop() {
@@ -256,6 +265,7 @@ class XSurfaceView(
         var fpsWindowStart = System.currentTimeMillis()
         var readNs = 0L
         var drawNs = 0L
+        var lastChangeAt = 0L
 
         try {
             while (running) {
@@ -267,9 +277,15 @@ class XSurfaceView(
                 // Una sola lectura por frame (firma + copia juntas).
                 val t0 = System.nanoTime()
                 if (!buffer.readFrame(bitmap)) {
-                    Thread.sleep(16)
+                    // Frame idéntico al anterior: no se redibuja (ahorra swap
+                    // R↔B, copia al bitmap y Canvas). Sondeo adaptativo: rápido
+                    // mientras hay animación, lento si el juego lleva quieto.
+                    val now = System.currentTimeMillis()
+                    if (lastChangeAt == 0L) lastChangeAt = now
+                    Thread.sleep(if (now - lastChangeAt > 700) 20 else 6)
                     continue
                 }
+                lastChangeAt = 0L
                 val t1 = System.nanoTime()
 
                 val canvas = lockCanvasCompat() ?: continue

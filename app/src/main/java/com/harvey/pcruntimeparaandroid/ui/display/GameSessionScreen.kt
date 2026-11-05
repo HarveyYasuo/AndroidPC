@@ -43,7 +43,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
@@ -72,7 +75,7 @@ fun GameSessionScreen(
     controlLayout: ControlLayout? = null,
     glesRenderer: Boolean = false,
     controlsStyle: com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle =
-        com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.CARBON,
+        com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.NEON,
     cameraSensitivity: Float = com.harvey.pcruntimeparaandroid.data.repo.DEFAULT_CAMERA_SENSITIVITY,
     /** Vibración al pulsar los controles en pantalla. */
     haptics: Boolean = true,
@@ -85,34 +88,65 @@ fun GameSessionScreen(
     onChangeHaptics: (Boolean) -> Unit = {},
     onMinimize: () -> Unit,
     onClose: () -> Unit,
+    /** Sesión minimizada: el juego y la conexión X siguen vivos, sin UI. */
+    hidden: Boolean = false,
 ) {
     var showLog by remember { mutableStateOf(false) }
     // Controles en pantalla (se pueden ocultar) y su panel de ajuste rápido.
     var controlsVisible by remember { mutableStateOf(true) }
     var showControlsConfig by remember { mutableStateOf(false) }
 
-    // La sesión de juego gira a horizontal automáticamente. Al salir se vuelve a
-    // la orientación del sensor (sin bloqueo para el resto de la app).
+    // La sesión de juego gira a horizontal automáticamente. Al minimizar o salir
+    // se vuelve a la orientación del sensor (la biblioteca queda en vertical).
     val activity = LocalContext.current.findActivity()
-    DisposableEffect(activity) {
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    DisposableEffect(activity, hidden) {
+        activity?.requestedOrientation =
+            if (hidden) ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         onDispose {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
 
     // "Atrás" no debe cerrar la app (mataría el juego): minimiza la sesión.
-    BackHandler { onMinimize() }
+    if (!hidden) BackHandler { onMinimize() }
 
-    // Inyector X compartido por la superficie de vídeo y los controles.
+    // Inyector X compartido por la superficie de vídeo y los controles. Es de la
+    // SESIÓN: se mantiene conectado aunque la sesión se minimice porque hace de
+    // cliente vivo del servidor X (sin clientes, Xvfb se resetea y tumba las
+    // conexiones de Wine -> el juego muere con `BadWindow`).
     val input = remember(config, framebuffer) {
         if (config != null && framebuffer != null) {
-            X11Input(x11SocketFor(config, framebuffer))
+            X11Input(x11SocketFor(config, framebuffer), config.width, config.height)
         } else {
             null
         }
     }
-    LaunchedEffect(input) { runCatching { input?.connect() } }
+    LaunchedEffect(input) {
+        val i = input ?: return@LaunchedEffect
+        while (isActive) {
+            withContext(Dispatchers.IO) {
+                if (!i.ready) runCatching { i.connect() }
+                // Mantiene el foco en la ventana de Wine (aparece tras arrancar).
+                runCatching { i.focusGameWindow() }
+            }
+            delay(2000)
+        }
+    }
+    DisposableEffect(input) { onDispose { input?.close() } }
+
+    // La biblioteca queda compuesta debajo de la sesión: al entrar en partida
+    // se sueltan las portadas en RAM (Coil) para dejar memoria al runtime
+    // (Wine+box64+DOOM pueden necesitar >500 MB en un móvil de 4 GB).
+    val appContext = LocalContext.current.applicationContext
+    LaunchedEffect(Unit) {
+        runCatching { coil.Coil.imageLoader(appContext).memoryCache?.clear() }
+        runCatching { System.gc() }
+    }
+
+    // Minimizada: sin vídeo ni controles, pero con la sesión y el inyector vivos.
+    if (hidden) return
+
     // Barra superior de la sesión: se auto-oculta a los 3 s y reaparece al
     // tocar la franja superior (para jugar a pantalla completa).
     var barVisible by remember { mutableStateOf(true) }
@@ -177,6 +211,13 @@ fun GameSessionScreen(
                     )
                 com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.CARBON ->
                     CarbonControlsOverlay(
+                        layout = controlLayout,
+                        input = input,
+                        cameraSensitivity = cameraSensitivity,
+                        haptics = haptics,
+                    )
+                com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.NEON ->
+                    NeonControlsOverlay(
                         layout = controlLayout,
                         input = input,
                         cameraSensitivity = cameraSensitivity,
@@ -257,7 +298,7 @@ fun GameSessionScreen(
                                 FilterChip(
                                     selected = controlsStyle == option,
                                     onClick = { onChangeControlsStyle(option) },
-                                    label = { Text(option.label.substringBefore(" (")) },
+                                    label = { Text(option.shortLabel) },
                                 )
                             }
                         }

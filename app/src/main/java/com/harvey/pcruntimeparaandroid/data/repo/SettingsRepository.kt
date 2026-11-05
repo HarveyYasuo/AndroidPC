@@ -8,9 +8,12 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 private val Context.dataStore by preferencesDataStore(name = "launcher_settings")
 
@@ -32,20 +35,27 @@ enum class ThemeMode(val label: String) {
 /** Estilo visual del overlay de controles virtuales (a gusto del usuario). */
 enum class ControlsStyle(
     val label: String,
+    /** Etiqueta corta para los chips de selección. */
+    val shortLabel: String = label,
 ) {
     /** Estilo original: círculos translúcidos mínimos. */
     CLASSIC("Clásico"),
     /** Estilo mate carbón del mando de referencia (ABXY, pozos y cruceta). */
     CARBON("Carbón mate"),
     /**
+     * Negro lacado con bisel metálico, cruceta de acero y anillo neón
+     * violeta→rosa al pulsar (estilo de mando de consola moderna).
+     */
+    NEON("Neón brillante", "Neón"),
+    /**
      * Diseño «juego al centro»: el framebuffer pasa a 4:3 o 16:9 (menos píxeles
      * que renderizar) y los controles viven en las bandas laterales, sin tapar el
      * juego: joystick + WASD a la izquierda, clics + touchpad a la derecha.
      */
-    BANDS("Bandas (juego al centro)");
+    BANDS("Bandas (juego al centro)", "Bandas");
 
     companion object {
-        fun from(value: String): ControlsStyle = entries.firstOrNull { it.name == value } ?: CARBON
+        fun from(value: String): ControlsStyle = entries.firstOrNull { it.name == value } ?: NEON
     }
 }
 
@@ -72,7 +82,7 @@ data class LauncherSettings(
     /** Renderer de presentación: false = software (actual), true = GLES experimental. */
     val glesRenderer: Boolean = false,
     /** Estilo visual de los controles virtuales en sesión. */
-    val controlsStyle: ControlsStyle = ControlsStyle.CARBON,
+    val controlsStyle: ControlsStyle = ControlsStyle.NEON,
     /** Proporción del área de juego con el estilo «Bandas». */
     val bandsAspect: BandsAspect = BandsAspect.RATIO_4_3,
     /** Multiplicador de sensibilidad de cámara (táctil y joystick derecho). */
@@ -103,6 +113,26 @@ class SettingsRepository(private val context: Context) {
     private val vibrationKey: Preferences.Key<Boolean> = booleanPreferencesKey("vibration_enabled")
     private val engineAdviceFingerprintKey: Preferences.Key<String> = stringPreferencesKey("engine_advice_fingerprint")
     private val engineAdviceJsonKey: Preferences.Key<String> = stringPreferencesKey("engine_advice_json")
+    private val neonStyleMigrationKey: Preferences.Key<Boolean> = booleanPreferencesKey("neon_style_migrated")
+
+    init {
+        // Migración única al estilo «Neón»: solo afecta a quien seguía con el
+        // antiguo valor por defecto (CARBON) o no tenía estilo guardado. Si el
+        // usuario había elegido Clásico o Bandas se respeta su elección.
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                dataStore.edit { prefs ->
+                    if (prefs[neonStyleMigrationKey] != true) {
+                        val current = prefs[controlsStyleKey]
+                        if (current == null || current == ControlsStyle.CARBON.name) {
+                            prefs[controlsStyleKey] = ControlsStyle.NEON.name
+                        }
+                        prefs[neonStyleMigrationKey] = true
+                    }
+                }
+            }
+        }
+    }
 
     val settings: Flow<LauncherSettings> = dataStore.data.map { prefs ->
         LauncherSettings(
@@ -114,7 +144,7 @@ class SettingsRepository(private val context: Context) {
             preloadOnStart = prefs[preloadKey] ?: true,
             telemetryEnabled = prefs[telemetryKey] ?: false,
             glesRenderer = prefs[glesRendererKey] ?: false,
-            controlsStyle = ControlsStyle.from(prefs[controlsStyleKey] ?: ControlsStyle.CARBON.name),
+            controlsStyle = ControlsStyle.from(prefs[controlsStyleKey] ?: ControlsStyle.NEON.name),
             bandsAspect = BandsAspect.from(prefs[bandsAspectKey] ?: BandsAspect.RATIO_4_3.name),
             cameraSensitivity = prefs[cameraSensitivityKey] ?: DEFAULT_CAMERA_SENSITIVITY,
             vibrationEnabled = prefs[vibrationKey] ?: true,

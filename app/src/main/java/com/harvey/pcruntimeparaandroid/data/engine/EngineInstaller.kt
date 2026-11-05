@@ -73,7 +73,7 @@ class EngineInstaller(private val context: Context) {
                 archive = File(context.cacheDir, "dl-${release.kind}-${release.version}.part")
 
                 onProgress(EngineInstallProgress(release.kind, release.version, "Descargando ${release.url}", null))
-                val downloadFraction = download(release.url, archive) { written, total ->
+                val downloadFraction = download(release, archive) { written, total ->
                     throwIfCancelled(key)
                     val fraction = if (total > 0) (written.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
                     onProgress(
@@ -148,7 +148,32 @@ class EngineInstaller(private val context: Context) {
      * Descarga con **reanudación** (HTTP `Range`) y reintentos: conserva el `.part`
      * ante cortes de red o si el usuario cierra la app.
      */
-    private fun download(url: String, destination: File, onProgress: (Long, Long) -> Unit): Long {
+    private fun download(release: EngineRelease, destination: File, onProgress: (Long, Long) -> Unit): Long {
+        val sources = buildList {
+            if (release.url.isNotBlank()) add(release.url)
+            release.mirrors.filterTo(this) { it.isNotBlank() }
+        }
+        if (sources.isEmpty()) throw EngineException("No hay URL de descarga para ${release.kind} ${release.version}")
+        var lastError: Exception? = null
+        for ((index, source) in sources.withIndex()) {
+            try {
+                return downloadFrom(source, destination, onProgress)
+            } catch (e: EngineCancelledException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                android.util.Log.w(
+                    "EngineInstaller",
+                    "espejo ${index + 1}/${sources.size} falló (${release.kind} ${release.version}): ${e.message}",
+                )
+            }
+        }
+        throw EngineException(
+            "No se pudo descargar ${release.kind} ${release.version} de ningún espejo (${sources.size}): ${lastError?.message}",
+        )
+    }
+
+    private fun downloadFrom(url: String, destination: File, onProgress: (Long, Long) -> Unit): Long {
         var attempt = 0
         var lastError: Exception? = null
         while (attempt < DOWNLOAD_MAX_ATTEMPTS) {
@@ -156,7 +181,7 @@ class EngineInstaller(private val context: Context) {
             val already = if (destination.isFile) destination.length() else 0L
             var connection: HttpURLConnection? = null
             try {
-                connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                connection = (URL(com.harvey.pcruntimeparaandroid.data.net.MediaFireResolver.resolve(url)).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 15_000
                     readTimeout = 120_000
                     instanceFollowRedirects = true

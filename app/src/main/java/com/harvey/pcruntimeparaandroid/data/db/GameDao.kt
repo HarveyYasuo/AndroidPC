@@ -26,6 +26,12 @@ interface GameDao {
     @Query("SELECT * FROM games WHERE id = :id")
     suspend fun getById(id: String): GameEntity?
 
+    @Query("SELECT * FROM games WHERE id IN (:ids)")
+    suspend fun getByIds(ids: List<String>): List<GameEntity>
+
+    @Query("SELECT * FROM games")
+    suspend fun getAll(): List<GameEntity>
+
     @Query("SELECT COUNT(*) FROM games")
     fun observeCount(): Flow<Int>
 
@@ -46,6 +52,22 @@ interface GameDao {
 
     @Query("UPDATE games SET iconPath = :iconPath WHERE id = :gameId")
     suspend fun setIcon(gameId: String, iconPath: String?)
+
+    @Query(
+        "UPDATE games SET uri = :uri, fileName = :fileName, sizeBytes = :sizeBytes, " +
+            "is64Bit = :is64Bit, iconPath = :iconPath, customExecutable = 1 WHERE id = :id"
+    )
+    suspend fun setExecutable(
+        id: String,
+        uri: String,
+        fileName: String,
+        sizeBytes: Long,
+        is64Bit: Boolean,
+        iconPath: String?,
+    )
+
+    @Query("UPDATE games SET onlineStatus = :status, networkNotes = :notes WHERE id = :id")
+    suspend fun setNetworkInfo(id: String, status: OnlineStatus, notes: String?)
 
     @Query("UPDATE games SET activeProfileId = :profileId WHERE id = :gameId")
     suspend fun setActiveProfile(gameId: String, profileId: Long?)

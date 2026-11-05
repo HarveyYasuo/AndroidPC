@@ -302,3 +302,76 @@ val DefaultBandsLayout = ControlLayout(
         ),
     ),
 )
+
+/**
+ * Preset **«mando neón»**: reproduce la disposición del mando de consola de
+ * referencia (cruceta metálica y stick a la izquierda, ABXY arriba a la derecha,
+ * gatillos en las esquinas y LTS/RTS abajo) y añade un stick derecho para la
+ * cámara, imprescindible en juegos de PC. Las teclas son un punto de partida
+ * habitual y se pueden reasignar en el editor.
+ */
+val DefaultNeonLayout = ControlLayout(
+    version = 4,
+    controls = listOf(
+        // Cruceta de dirección (teclas de flecha).
+        ControlBinding(
+            kind = ControlKind.DPAD, label = "✚",
+            x = 0.17f, y = 0.30f, size = 0.33f,
+        ),
+        // Stick izquierdo: movimiento (WASD).
+        ControlBinding(
+            kind = ControlKind.JOYSTICK, label = "L",
+            x = 0.25f, y = 0.72f, size = 0.30f,
+            joystickMode = JoystickMode.MOVE,
+        ),
+        // Stick derecho: cámara (ratón relativo).
+        ControlBinding(
+            kind = ControlKind.JOYSTICK, label = "R",
+            x = 0.75f, y = 0.72f, size = 0.30f,
+            joystickMode = JoystickMode.RELATIVE,
+        ),
+        // ABXY: Space (saltar), Esc (atrás), R (recargar) y E (usar).
+        ControlBinding(
+            kind = ControlKind.BUTTON, label = "Y",
+            x = 0.826f, y = 0.18f, size = 0.145f, keys = listOf(0x45),
+        ),
+        ControlBinding(
+            kind = ControlKind.BUTTON, label = "X",
+            x = 0.776f, y = 0.29f, size = 0.145f, keys = listOf(0x52),
+        ),
+        ControlBinding(
+            kind = ControlKind.BUTTON, label = "B",
+            x = 0.876f, y = 0.29f, size = 0.145f, keys = listOf(0x1B),
+        ),
+        ControlBinding(
+            kind = ControlKind.BUTTON, label = "A",
+            x = 0.826f, y = 0.40f, size = 0.145f, keys = listOf(0x20),
+        ),
+        // Gatillos: clic izquierdo/derecho; bumpers: Ctrl/Shift.
+        ControlBinding(
+            kind = ControlKind.BUTTON, label = "LT",
+            x = 0.06f, y = 0.19f, size = 0.15f, keys = listOf(CONTROL_MOUSE_LEFT),
+        ),
+        ControlBinding(
+            kind = ControlKind.BUTTON, label = "LB",
+            x = 0.05f, y = 0.38f, size = 0.15f, keys = listOf(0x11),
+        ),
+        ControlBinding(
+            kind = ControlKind.BUTTON, label = "RT",
+            x = 0.94f, y = 0.19f, size = 0.15f, keys = listOf(CONTROL_MOUSE_RIGHT),
+        ),
+        ControlBinding(
+            kind = ControlKind.BUTTON, label = "RB",
+            x = 0.95f, y = 0.38f, size = 0.15f, keys = listOf(0x10),
+        ),
+        // Botones auxiliares inferiores: Tab (inventario/mapa) y M (mapa).
+        ControlBinding(
+            kind = ControlKind.BUTTON, label = "LTS",
+            x = 0.44f, y = 0.90f, size = 0.12f, keys = listOf(0x09),
+        ),
+        ControlBinding(
+            kind = ControlKind.BUTTON, label = "RTS",
+            x = 0.56f, y = 0.90f, size = 0.12f, keys = listOf(0x4D),
+        ),
+    ),
+)

@@ -187,6 +187,9 @@ class FileManagerViewModel(
             val roots = settingsRepository.settings.first().gameRoots
             val result = gameScanner.scanAll(roots)
             gameRepository.upsertGames(result.games)
+            // La importación puede dejar atrás entradas de ejecutables
+            // secundarios o de carpetas que ya no existen.
+            gameRepository.pruneStaleInternalGames(result.games)
         }
     }
 

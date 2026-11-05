@@ -53,23 +53,15 @@ class FrameBuffer(private val config: DisplayConfig) {
     var lastSignature: Long = 0L
         private set
 
+    /** ¿Ya se entregó algún frame? (la primera firma siempre cuenta). */
+    private var hasFrame = false
+
     /**
-     * Lee el frame **una sola vez** del fichero, calcula su firma dispersa y lo
-     * copia al [bitmap] reutilizado. Antes se leía dos veces (firma + copia):
-     * eso duplicaba el I/O por frame (~4 MB/frame a 960×540).
+     * Firma dispersa barata sobre el buffer recién leído: muestrea 1 píxel de
+     * cada 257. Sirve para no repetir el swap R↔B + copia al bitmap + dibujado
+     * cuando el juego no ha producido un frame nuevo (p. ej. a 5-15 FPS).
      */
-    fun readFrame(bitmap: Bitmap): Boolean {
-        if (!refresh()) return false
-        // Xvfb entrega BGRX; Android ARGB_8888 espera RGBA: se intercambian R y B
-        // (antes se veía todo azul). Una pasada lineal, sin asignaciones.
-        var p = 0
-        val n = scratch.size
-        while (p + 3 < n) {
-            val b = scratch[p]
-            scratch[p] = scratch[p + 2]
-            scratch[p + 2] = b
-            p += 4
-        }
+    private fun sparseHash(): Long {
         val count = scratch.size / 4
         var hash = -3750763034362895579L // FNV offset basis
         var i = 0
@@ -82,7 +74,31 @@ class FrameBuffer(private val config: DisplayConfig) {
             hash = (hash xor v.toLong()) * 1099511628211L
             i += 257
         }
+        return hash
+    }
+
+    /**
+     * Lee el frame **una sola vez** del fichero y lo copia al [bitmap] reutilizado
+     * solo si ha cambiado. Devuelve `false` cuando el frame es idéntico al
+     * anterior: el llamante puede saltarse el dibujado y ahorrar CPU (que aquí
+     * compite con el propio juego emulado).
+     */
+    fun readFrame(bitmap: Bitmap): Boolean {
+        if (!refresh()) return false
+        val hash = sparseHash()
+        if (hasFrame && hash == lastSignature) return false
         lastSignature = hash
+        hasFrame = true
+        // Xvfb entrega BGRX; Android ARGB_8888 espera RGBA: se intercambian R y B
+        // (antes se veía todo azul). Una pasada lineal, sin asignaciones.
+        var p = 0
+        val n = scratch.size
+        while (p + 3 < n) {
+            val b = scratch[p]
+            scratch[p] = scratch[p + 2]
+            scratch[p + 2] = b
+            p += 4
+        }
         return runCatching {
             bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(scratch))
             true

@@ -4,6 +4,7 @@ import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.util.Log
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
@@ -16,13 +17,30 @@ import java.nio.ByteOrder
  * (`runtime/tmp/.X11-unix/X<n>`) y usa la extensión **XTEST**
  * (`XTestFakeInput`) para mover el ratón y pulsar botones. No necesita
  * librerías nativas ni procesos externos.
+ *
+ * La conexión se mantiene **abierta durante toda la sesión**: además de enviar
+ * eventos hace de "cliente vivo", de modo que el servidor X nunca se queda sin
+ * clientes (un reset del servidor cerraría las conexiones de Wine y el juego
+ * moriría con `BadWindow`). Si la conexión se rompe, [connect] la restaura.
  */
-class X11Input(private val socketFile: File) {
+class X11Input(
+    private val socketFile: File,
+    /** Tamaño de reserva si el servidor no responde a GetGeometry. */
+    private val fallbackW: Int = 0,
+    private val fallbackH: Int = 0,
+) {
 
     @Volatile private var socket: LocalSocket? = null
     @Volatile private var out: OutputStream? = null
+    @Volatile private var ins: InputStream? = null
     @Volatile private var rootWindow = 0
+
+    /** Ventana superior del escritorio de Wine (hija del root). */
+    @Volatile private var gameWindow = 0
     @Volatile private var xtestOpcode = 0
+
+    /** Sesión cerrada: no se vuelve a conectar. */
+    @Volatile private var closed = false
 
     @Volatile
     var ready: Boolean = false
@@ -32,7 +50,7 @@ class X11Input(private val socketFile: File) {
     @Volatile
     private var keysymToKeycode: Map<Long, Int> = emptyMap()
 
-    /** Tamaño de pantalla del servidor X (del setup reply). */
+    /** Tamaño real de pantalla del servidor X (GetGeometry del root). */
     @Volatile
     private var screenW = 0
     @Volatile
@@ -51,56 +69,59 @@ class X11Input(private val socketFile: File) {
     private val lock = Any()
     private val connectLock = Any()
 
+    val screenWidth: Int get() = screenW
+    val screenHeight: Int get() = screenH
+
     /** Conecta, hace el handshake y localiza la extensión XTEST. */
-    fun connect(): Boolean {
-        synchronized(connectLock) {
-            if (ready) return true
-            if (!socketFile.exists()) return false
+    fun connect(): Boolean = synchronized(connectLock) {
+        if (ready) return@synchronized true
+        if (closed) return@synchronized false
+        if (!socketFile.exists()) {
+            Log.w(TAG, "socket X todavía no existe: ${socketFile.absolutePath}")
+            return@synchronized false
+        }
+        var ok = false
+        try {
             Log.i(TAG, "conectando a ${socketFile.absolutePath}")
-            runCatching {
-                val s = LocalSocket()
-                s.connect(
-                    LocalSocketAddress(socketFile.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM)
-                )
-                s.soTimeout = 4000
-                Log.i(TAG, "conectado")
-                val ins = s.inputStream
-                val os = s.outputStream
+            val s = LocalSocket()
+            s.connect(
+                LocalSocketAddress(socketFile.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM)
+            )
+            s.soTimeout = 4000
+            val cin = s.inputStream
+            val cos = s.outputStream
+            socket = s
+            ins = cin
+            out = cos
 
-                // Setup request (12 B, little-endian): orden 'l', X11 11.0, sin auth.
-                val setup = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
-                    put('l'.code.toByte()); put(0)
-                    putShort(11); putShort(0)
-                    putShort(0); putShort(0)
-                    putShort(0)
-                }.array()
-                os.write(setup); os.flush()
-                Log.i(TAG, "setup enviado")
+            // Setup request (12 B, little-endian): orden 'l', X11 11.0, sin auth.
+            val setup = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
+                put('l'.code.toByte()); put(0)
+                putShort(11); putShort(0)
+                putShort(0); putShort(0)
+                putShort(0)
+            }.array()
+            cos.write(setup); cos.flush()
 
-                val head = readExact(ins, 8)
-                if (head[0].toInt() != 1) {
-                    Log.w(TAG, "setup X falló (status=${head[0]})")
-                    runCatching { s.close() }
-                    return false
-                }
+            val head = readExact(cin, 8)
+            if (head[0].toInt() != 1) {
+                Log.w(TAG, "setup X rechazado (status=${head[0]})")
+            } else {
                 // Cabecera del setup reply: status(1) unused(1) major(2) minor(2) length(u16).
                 val lenUnits = (head[6].toInt() and 0xff) or ((head[7].toInt() and 0xff) shl 8)
-                Log.i(TAG, "reply OK · ${lenUnits * 4} B adicionales")
-                val rest = readExact(ins, lenUnits * 4)
-                val buf = ByteBuffer.wrap(rest).order(ByteOrder.LITTLE_ENDIAN)
-                val vendorLen = buf.getShort(16).toInt() and 0xffff
+                val rest = readExact(cin, lenUnits * 4)
+                val vendorLen = u16(rest, 16)
                 val numScreens = rest[20].toInt() and 0xff
                 val numFormats = rest[21].toInt() and 0xff
-                var off = 32
-                off += (vendorLen + 3) and 3.inv()
+                var off = 32 + ((vendorLen + 3) and 3.inv())
                 off += numFormats * 8
                 if (numScreens >= 1 && off + 24 <= rest.size) {
-                    rootWindow = buf.getInt(off)
-                    screenW = (rest[off + 20].toInt() and 0xff) or
-                        ((rest[off + 21].toInt() and 0xff) shl 8)
-                    screenH = (rest[off + 22].toInt() and 0xff) or
-                        ((rest[off + 23].toInt() and 0xff) shl 8)
+                    rootWindow = ByteBuffer.wrap(rest, off, 4)
+                        .order(ByteOrder.LITTLE_ENDIAN).int
+                    screenW = u16(rest, off + 20)
+                    screenH = u16(rest, off + 22)
                 }
+                Log.i(TAG, "setup: vendorLen=$vendorLen screens=$numScreens formats=$numFormats root=0x${rootWindow.toString(16)} ${screenW}x$screenH")
 
                 // QueryExtension("XTEST") -> major opcode.
                 val name = "XTEST".toByteArray(Charsets.US_ASCII)
@@ -114,8 +135,8 @@ class X11Input(private val socketFile: File) {
                     put(name)
                     repeat(pad) { put(0) }
                 }.array()
-                os.write(q); os.flush()
-                val qr = readExact(ins, 32)
+                cos.write(q); cos.flush()
+                val qr = readExact(cin, 32)
                 val present = qr[8].toInt() and 0xff
                 xtestOpcode = qr[9].toInt() and 0xff
 
@@ -126,11 +147,11 @@ class X11Input(private val socketFile: File) {
                     put(101); put(0); putShort(2)
                     put(firstKc.toByte()); put(kcCount.toByte()); putShort(0)
                 }.array()
-                os.write(gm); os.flush()
-                val gr = readExact(ins, 32)
+                cos.write(gm); cos.flush()
+                val gr = readExact(cin, 32)
                 val perKeycode = gr[1].toInt() and 0xff
                 val glen = ByteBuffer.wrap(gr, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
-                val keysymBytes = readExact(ins, glen * 4)
+                val keysymBytes = readExact(cin, glen * 4)
                 if (perKeycode > 0) {
                     val kb = ByteBuffer.wrap(keysymBytes).order(ByteOrder.LITTLE_ENDIAN)
                     val map = HashMap<Long, Int>(512)
@@ -145,17 +166,30 @@ class X11Input(private val socketFile: File) {
                     keysymToKeycode = map
                 }
 
-                socket = s
-                out = os
+                // Tamaño real del root (fuente fiable; el setup a veces no basta).
+                runCatching { queryRootGeometry(cos, cin) }
+                if (screenW <= 0 || screenH <= 0) {
+                    if (fallbackW > 0 && fallbackH > 0) {
+                        screenW = fallbackW
+                        screenH = fallbackH
+                    }
+                }
+                // Ventana del escritorio de Wine (si ya existe).
+                runCatching { topmostChild(cos, cin) }.getOrNull()?.let { if (it != 0) gameWindow = it }
+
                 ready = present != 0 && xtestOpcode != 0 && rootWindow != 0
+                ok = ready
                 Log.i(
                     TAG,
                     "X listo: root=0x${rootWindow.toString(16)} XTEST=$xtestOpcode " +
-                        "keys=${keysymToKeycode.size}",
+                        "keys=${keysymToKeycode.size} screen=${screenW}x$screenH win=0x${gameWindow.toString(16)}",
                 )
-            }.onFailure { Log.w(TAG, "conexión X falló: $it") }
-            return ready
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "conexión X falló: $e")
         }
+        if (!ok) markBroken()
+        ok
     }
 
     /**
@@ -164,19 +198,19 @@ class X11Input(private val socketFile: File) {
      */
     fun moveAbs(x: Int, y: Int) {
         if (!ready) return
-        cursorX = x
-        cursorY = y
-        Log.i(TAG, "warp $x,$y")
+        val cx = if (screenW > 0) x.coerceIn(0, screenW - 1) else x
+        val cy = if (screenH > 0) y.coerceIn(0, screenH - 1) else y
+        cursorX = cx
+        cursorY = cy
+        Log.i(TAG, "warp $cx,$cy")
         val o = out ?: return
-        val req = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put(41); put(0); putShort(6)      // XWarpPointer
-            putInt(0)                        // src_w = None
-            putInt(rootWindow)               // dst_w = root
-            putShort(0); putShort(0)         // src_x, src_y
-            putShort(0); putShort(0)         // src_width, src_height
-            putShort(x.toShort()); putShort(y.toShort())  // dst_x, dst_y
-        }.array()
-        synchronized(lock) { runCatching { o.write(req); o.flush() } }
+        synchronized(lock) {
+            try {
+                warp(o, cx, cy)
+            } catch (e: IOException) {
+                onBroken(e)
+            }
+        }
     }
 
     fun button(button: Int, press: Boolean) {
@@ -218,31 +252,49 @@ class X11Input(private val socketFile: File) {
     }
 
     /**
-     * Da el foco de entrada a la primera ventana hija del root (la del juego).
-     * Xvfb no tiene gestor de ventanas, así que por defecto el foco es
-     * `PointerRoot` y las teclas pueden perderse. Con esto se entregan a Wine.
+     * Da el foco de entrada a la ventana del escritorio de Wine (la última hija
+     * del root). Xvfb no tiene gestor de ventanas: sin esto el foco queda en
+     * `PointerRoot` y las teclas pueden perderse. También centra el puntero una
+     * sola vez para que los clics absolutos caigan dentro del juego.
      */
     fun focusGameWindow(): Boolean {
-        if (!ready) return false
+        if (!ready && !connect()) return false
         val o = out ?: return false
+        val i = ins ?: return false
         return synchronized(lock) {
-            runCatching {
-                // Foco = PointerRoot (1): las teclas van a la ventana bajo el
-                // puntero. El puntero se centra UNA sola vez (si no, cada pulsación
-                // re-centraría el ratón y parecería que no se mueve).
-                o.write(
-                    ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
-                        put(42); put(1); putShort(3); putInt(1); putInt(0)  // PointerRoot
-                    }.array()
-                )
-                o.flush()
+            try {
+                var win = gameWindow
+                if (win == 0) win = topmostChild(o, i)
+                if (win != 0) {
+                    gameWindow = win
+                    o.write(
+                        ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
+                            put(42)                 // XSetInputFocus
+                            put(2)                  // RevertToParent
+                            putShort(3)             // 12 B / 4
+                            putInt(win)             // window
+                            putInt(0)               // time = CurrentTime
+                        }.array()
+                    )
+                    o.flush()
+                }
                 if (!didInitialWarp && screenW > 0 && screenH > 0) {
                     didInitialWarp = true
-                    moveAbs(screenW / 2, screenH / 2)
-                    Log.i(TAG, "foco=PointerRoot; puntero centrado ${screenW}x${screenH}")
+                    cursorX = screenW / 2
+                    cursorY = screenH / 2
+                    warp(o, cursorX, cursorY)
+                    Log.i(
+                        TAG,
+                        "foco en win=0x${win.toString(16)}; puntero centrado ${screenW}x$screenH",
+                    )
+                } else if (win != 0) {
+                    Log.i(TAG, "foco en win=0x${win.toString(16)}")
                 }
                 true
-            }.getOrElse { Log.w(TAG, "focus falló: $it"); false }
+            } catch (e: IOException) {
+                onBroken(e)
+                false
+            }
         }
     }
 
@@ -269,7 +321,7 @@ class X11Input(private val socketFile: File) {
     fun pointerPosition(): Pair<Int, Int>? {
         if (!ready) return null
         val o = out ?: return null
-        val ins = socket?.inputStream ?: return null
+        val i = ins ?: return null
         val req = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
             put(38)                      // XQueryPointer
             put(0)
@@ -277,13 +329,14 @@ class X11Input(private val socketFile: File) {
             putInt(rootWindow)
         }.array()
         return synchronized(lock) {
-            runCatching {
+            try {
                 o.write(req); o.flush()
-                val rep = readExact(ins, 32)
-                val x = (rep[16].toInt() and 0xff) or ((rep[17].toInt() and 0xff) shl 8)
-                val y = (rep[18].toInt() and 0xff) or ((rep[19].toInt() and 0xff) shl 8)
-                x to y
-            }.getOrNull()
+                val rep = readExact(i, 32)
+                u16(rep, 16) to u16(rep, 18)
+            } catch (e: IOException) {
+                onBroken(e)
+                null
+            }
         }
     }
 
@@ -295,7 +348,6 @@ class X11Input(private val socketFile: File) {
      */
     private fun fakeInput(type: Int, detail: Int, root: Int, x: Int, y: Int) {
         if (!ready) return
-        val o = out ?: return
         val req = ByteBuffer.allocate(36).order(ByteOrder.LITTLE_ENDIAN).apply {
             put(xtestOpcode.toByte())
             put(2)                       // XTestFakeInput
@@ -310,16 +362,98 @@ class X11Input(private val socketFile: File) {
             putShort(y.toShort())
             repeat(8) { put(0) }         // unused (8)
         }.array()
-        synchronized(lock) { runCatching { o.write(req); o.flush() } }
+        send(req)
     }
 
-    fun close() {
+    /** GetGeometry(10) del root: tamaño autoritativo de la pantalla. */
+    private fun queryRootGeometry(o: OutputStream, i: InputStream) {
+        o.write(
+            ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+                put(14)                  // XGetGeometry
+                put(0)
+                putShort(2)
+                putInt(rootWindow)
+            }.array()
+        )
+        o.flush()
+        val rep = readExact(i, 32)
+        if ((rep[0].toInt() and 0xff) != 1) return
+        val w = u16(rep, 16)
+        val h = u16(rep, 18)
+        if (w > 0 && h > 0) {
+            screenW = w
+            screenH = h
+        }
+    }
+
+    /** QueryTree(root) -> última hija (la ventana más reciente = escritorio Wine). */
+    private fun topmostChild(o: OutputStream, i: InputStream): Int {
+        o.write(
+            ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+                put(15)                  // XQueryTree
+                put(0)
+                putShort(2)
+                putInt(rootWindow)
+            }.array()
+        )
+        o.flush()
+        val rep = readExact(i, 32)
+        if ((rep[0].toInt() and 0xff) != 1) return 0
+        val count = u16(rep, 16)
+        if (count <= 0) return 0
+        val children = readExact(i, count * 4)
+        return ByteBuffer.wrap(children).order(ByteOrder.LITTLE_ENDIAN)
+            .getInt((count - 1) * 4)
+    }
+
+    private fun warp(o: OutputStream, x: Int, y: Int) {
+        val req = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put(41); put(0); putShort(6)      // XWarpPointer
+            putInt(0)                        // src_w = None
+            putInt(rootWindow)               // dst_w = root
+            putShort(0); putShort(0)         // src_x, src_y
+            putShort(0); putShort(0)         // src_width, src_height
+            putShort(x.toShort()); putShort(y.toShort())  // dst_x, dst_y
+        }.array()
+        o.write(req)
+        o.flush()
+    }
+
+    /** Escritura con detección de desconexión (nunca reconecta en el hilo de UI). */
+    private fun send(req: ByteArray): Boolean {
+        if (!ready) return false
+        val o = out ?: return false
+        return try {
+            synchronized(lock) { o.write(req); o.flush() }
+            true
+        } catch (e: IOException) {
+            onBroken(e)
+            false
+        }
+    }
+
+    private fun onBroken(e: Throwable) {
+        Log.w(TAG, "X caído (${e.message}); se reconectará")
+        markBroken()
+    }
+
+    /** Cierra el socket y deja la instancia lista para [connect] de nuevo. */
+    private fun markBroken() {
         synchronized(lock) {
             ready = false
             runCatching { socket?.close() }
             socket = null
+            ins = null
             out = null
+            gameWindow = 0
         }
+    }
+
+    /** Cierra definitivamente (fin de sesión). */
+    fun close() {
+        closed = true
+        Log.i(TAG, "close()")
+        markBroken()
     }
 
     private fun readExact(input: InputStream, n: Int): ByteArray {
@@ -332,6 +466,9 @@ class X11Input(private val socketFile: File) {
         }
         return data
     }
+
+    private fun u16(b: ByteArray, off: Int): Int =
+        (b[off].toInt() and 0xff) or ((b[off + 1].toInt() and 0xff) shl 8)
 
     companion object {
         private const val TAG = "XInput"

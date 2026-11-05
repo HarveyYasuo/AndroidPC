@@ -83,7 +83,11 @@ class XServerManager(
      * estén listos. Devuelve true si el servidor quedó operativo.
      */
     suspend fun start(config: DisplayConfig = DisplayConfig()): Boolean {
-        if (isRunning()) return true
+        if (isRunning()) {
+            Log.i(TAG, "start(${config.screenSpec}): ya hay un Xvfb vivo, se reutiliza")
+            return true
+        }
+        Log.i(TAG, "start(${config.screenSpec}) desde ${caller()}")
         // Crea el punto de montaje de /usr/bin/Xvfb para el bind de libxvfb.so.
         runCatching { resolver.ensureXvfbMountPoint() }
         if (!resolver.xvfbUsable()) {
@@ -120,6 +124,7 @@ class XServerManager(
         }
         process = launched
         scope.launch { pumpLogs(launched) }
+        watchExit(launched)
 
         val ready = awaitReady(config)
         return if (ready) {
@@ -163,6 +168,7 @@ class XServerManager(
     fun stop() {
         val current = process
         process = null
+        Log.i(TAG, "stop() desde ${caller()}")
         if (current != null) {
             val cfg = currentConfig
             scope.launch {
@@ -183,6 +189,35 @@ class XServerManager(
             }
         }
     }
+
+    /**
+     * Vigila la vida del servidor. Si muere por su cuenta se registra el código
+     * y se marca el estado como fallido (antes se quedaba "Running" para
+     * siempre y el juego fallaba con errores X sin explicación).
+     */
+    private fun watchExit(proc: Process) {
+        scope.launch {
+            val code = runCatching { proc.waitFor() }.getOrElse { -1 }
+            val unexpected = process === proc
+            val msg = "Xvfb terminó (código $code, inesperado=$unexpected)"
+            Log.w(TAG, msg)
+            runCatching { RuntimeLog.append(resolver.logFileFor("xserver"), "[app] $msg") }
+            if (unexpected) {
+                process = null
+                _state.value = XServerState.Failed(
+                    "El servidor X terminó inesperadamente (código $code)."
+                )
+            }
+        }
+    }
+
+    /** Pila corta del llamante, para saber quién arranca/para el servidor. */
+    private fun caller(): String = runCatching {
+        Throwable().stackTrace.drop(1).take(6)
+            .joinToString(" <- ") {
+                "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}"
+            }
+    }.getOrDefault("?")
 
     companion object {
         private const val TAG = "XServer"

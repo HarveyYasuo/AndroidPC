@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -49,6 +50,7 @@ import com.harvey.pcruntimeparaandroid.data.db.EngineVersionEntity
 import com.harvey.pcruntimeparaandroid.data.db.GameEntity
 import com.harvey.pcruntimeparaandroid.data.db.GameProfileEntity
 import com.harvey.pcruntimeparaandroid.data.engine.EngineKind
+import com.harvey.pcruntimeparaandroid.ui.common.formatBytes
 
 private val RESOLUTION_PRESETS = listOf(
     // 0x0 = usar la resolución real de la pantalla del dispositivo.
@@ -109,6 +111,15 @@ fun ProfileDialog(
 
     var editing by remember(game.id) { mutableStateOf<GameProfileEntity?>(null) }
     var creating by remember(game.id) { mutableStateOf(false) }
+    var exeOptions by remember(game.id) {
+        mutableStateOf<List<com.harvey.pcruntimeparaandroid.data.db.GameExecutable>>(emptyList())
+    }
+    var networkNotes by remember(game.id, game.networkNotes) {
+        mutableStateOf(game.networkNotes.orEmpty())
+    }
+    androidx.compose.runtime.LaunchedEffect(game.id, game.uri) {
+        exeOptions = viewModel.executableOptions(game)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -147,6 +158,14 @@ fun ProfileDialog(
                 )
             } else {
                 ProfileListContent(
+                    game = game,
+                    exeOptions = exeOptions,
+                    networkNotes = networkNotes,
+                    onNetworkNotesChange = { networkNotes = it },
+                    onSelectExe = { viewModel.setGameExecutable(game, it) },
+                    onSaveNetwork = { status ->
+                        viewModel.setGameNetworkInfo(game.id, status, networkNotes)
+                    },
                     profiles = profiles,
                     activeProfileId = game.activeProfileId,
                     onCreate = { creating = true },
@@ -165,8 +184,15 @@ fun ProfileDialog(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun ProfileListContent(
+    game: GameEntity,
+    exeOptions: List<com.harvey.pcruntimeparaandroid.data.db.GameExecutable>,
+    networkNotes: String,
+    onNetworkNotesChange: (String) -> Unit,
+    onSelectExe: (com.harvey.pcruntimeparaandroid.data.db.GameExecutable) -> Unit,
+    onSaveNetwork: (com.harvey.pcruntimeparaandroid.data.db.OnlineStatus) -> Unit,
     profiles: List<GameProfileEntity>,
     activeProfileId: Long?,
     onCreate: () -> Unit,
@@ -181,6 +207,100 @@ private fun ProfileListContent(
             .padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        // --- Ejecutable principal ---------------------------------------
+        Text(
+            text = "Ejecutable principal",
+            style = MaterialTheme.typography.titleSmall,
+        )
+        var exeExpanded by remember { mutableStateOf(false) }
+        ExposedDropdownMenuBox(
+            expanded = exeExpanded,
+            onExpandedChange = { exeExpanded = it },
+        ) {
+            OutlinedTextField(
+                value = game.fileName,
+                onValueChange = {},
+                readOnly = true,
+                singleLine = true,
+                label = { Text("Archivo .exe") },
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = exeExpanded) },
+                modifier = Modifier
+                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                    .fillMaxWidth(),
+            )
+            ExposedDropdownMenu(
+                expanded = exeExpanded,
+                onDismissRequest = { exeExpanded = false },
+            ) {
+                exeOptions.forEach { option ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "${option.displayName}  ·  ${formatBytes(option.sizeBytes)}",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        onClick = {
+                            exeExpanded = false
+                            onSelectExe(option)
+                        },
+                    )
+                }
+            }
+        }
+        Text(
+            text = "Si el juego necesita un launcher concreto (Steam, Epic…), elígelo aquí.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        HorizontalDivider(Modifier.padding(vertical = 6.dp))
+
+        // --- Online / red ------------------------------------------------
+        Text(
+            text = "Multijugador / red",
+            style = MaterialTheme.typography.titleSmall,
+        )
+        androidx.compose.foundation.layout.FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            com.harvey.pcruntimeparaandroid.data.db.OnlineStatus.entries.forEach { status ->
+                FilterChip(
+                    selected = game.onlineStatus == status,
+                    onClick = { onSaveNetwork(status) },
+                    label = { Text(status.label) },
+                )
+            }
+        }
+        if (!game.networkNotes.isNullOrBlank()) {
+            Text(
+                text = game.networkNotes,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        OutlinedTextField(
+            value = networkNotes,
+            onValueChange = onNetworkNotesChange,
+            label = { Text("Nota de red (servidores, anticheat…)") },
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 1,
+            maxLines = 3,
+        )
+        TextButton(onClick = { onSaveNetwork(game.onlineStatus) }) {
+            Text("Guardar nota")
+        }
+
+        HorizontalDivider(Modifier.padding(vertical = 6.dp))
+
+        // --- Perfiles ----------------------------------------------------
+        Text(
+            text = "Perfiles de ejecución",
+            style = MaterialTheme.typography.titleSmall,
+        )
         Text(
             text = "${profiles.size} perfil(es) · usa el perfil activo al lanzar el juego",
             style = MaterialTheme.typography.labelMedium,

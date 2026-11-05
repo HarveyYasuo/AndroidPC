@@ -1,6 +1,14 @@
 package com.harvey.pcruntimeparaandroid.ui.common
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material3.TextButton
+import com.harvey.pcruntimeparaandroid.ui.theme.TgColors
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,10 +33,23 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import java.io.File
 import java.util.Locale
+
+/** Busca la Activity que contiene este Context (para UMP, permisos, etc.). */
+fun Context.findHostActivity(): Activity? {
+    var current: Context? = this
+    while (current != null) {
+        if (current is Activity) return current
+        current = (current as? ContextWrapper)?.baseContext
+    }
+    return null
+}
 
 /** Formatea bytes a una unidad legible (B, KB, MB, GB). */
 fun formatBytes(bytes: Long): String {
@@ -52,6 +73,7 @@ fun GameIcon(
     iconPath: String?,
     name: String,
     modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
 ) {
     val path = iconPath
     if (path != null && File(path).exists()) {
@@ -68,7 +90,7 @@ fun GameIcon(
             model = request,
             contentDescription = name,
             modifier = modifier,
-            contentScale = ContentScale.Crop,
+            contentScale = contentScale,
         )
     } else {
         Box(
@@ -89,8 +111,7 @@ fun GameIcon(
 
 /** Estado vacío con icono, título, descripción y una acción opcional. */
 @Composable
-fun EmptyState(
-    title: String,
+fun EmptyState(    title: String,
     subtitle: String,
     actionText: String? = null,
     onAction: (() -> Unit)? = null,
@@ -127,5 +148,44 @@ fun EmptyState(
                 modifier = Modifier.padding(top = 16.dp),
             ) { Text(actionText) }
         }
+    }
+}
+/**
+ * Tarjeta que gu�a al usuario cuando falta el runtime. Explica d�nde est� el
+ * bot�n de la barra superior (icono de arquitectura) y ofrece el mismo atajo.
+ */
+@Composable
+fun RuntimeMissingBanner(onDownload: () -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(TgColors.Accent.copy(alpha = 0.12f))
+            .border(1.dp, TgColors.Accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Memory,
+            contentDescription = null,
+            tint = TgColors.Accent,
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = "Falta el runtime para jugar",
+                style = MaterialTheme.typography.titleSmall,
+                color = Color.White,
+            )
+            Text(
+                text = "Pulsa el icono de arriba a la derecha (o toca Descargar): " +
+                    "se bajan Wine, rootfs y drivers.",
+                style = MaterialTheme.typography.bodySmall,
+                color = TgColors.Secondary,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        TextButton(onClick = onDownload) { Text("Descargar") }
     }
 }

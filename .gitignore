@@ -16,6 +16,8 @@ local.properties
 keystore.properties
 # Clave del recomendador DeepSeek (no versionar)
 deepseek.properties
+# IDs reales de AdMob (no versionar)
+ads.properties
 # Salidas de build / artefactos grandes
 .kotlin
 .idea/
@@ -24,3 +26,6 @@ scripts/runtime-build/dist/
 *.aab
 *.jks
 *.keystore
+
+# Artefactos de entrega (AAB/zip de símbolos)
+dist/

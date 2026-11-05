@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.harvey.pcruntimeparaandroid.data.db.GameEntity
+import com.harvey.pcruntimeparaandroid.ui.common.RuntimeMissingBanner
 import com.harvey.pcruntimeparaandroid.ui.TgEmptyState
 import com.harvey.pcruntimeparaandroid.ui.display.GameSessionScreen
 import com.harvey.pcruntimeparaandroid.ui.files.FileManagerViewModel
@@ -64,6 +65,10 @@ import com.harvey.pcruntimeparaandroid.ui.theme.TgColors
 @Composable
 fun LibraryScreen(
     onSessionActive: (Boolean) -> Unit = {},
+    /** ¿Está instalado el runtime (rootfs + Wine + drivers)? */
+    runtimeReady: Boolean = true,
+    /** Descarga automática del runtime (mismo botón que el icono superior). */
+    onConfigureRuntime: () -> Unit = {},
     viewModel: LibraryViewModel = viewModel(factory = LibraryViewModel.Factory),
 ) {
     val state by viewModel.state.collectAsState()
@@ -93,6 +98,11 @@ fun LibraryScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
+            // Aviso grande: sin runtime no hay nada que jugar. El botón hace lo
+            // mismo que el icono de arquitectura de la barra superior.
+            if (!runtimeReady) {
+                RuntimeMissingBanner(onDownload = onConfigureRuntime)
+            }
             if (state.games.isEmpty() && !state.isScanning) {
                 TgEmptyState(
                     title = "No hay juegos todavía",
@@ -112,7 +122,12 @@ fun LibraryScreen(
                             onOpen = { selectedGame = game },
                             onToggleFavorite = { viewModel.toggleFavorite(game.id) },
                             onDelete = { pendingDelete = game },
-                            onLaunch = { viewModel.launchGame(game) },
+                            onLaunch = {
+                                // Sin runtime, el juego fallaría: se guía al
+                                // usuario a la descarga en vez de dar un error.
+                                if (runtimeReady) viewModel.launchGame(game)
+                                else onConfigureRuntime()
+                            },
                             onViewLog = { viewModel.openLog(game) },
                             onControls = { viewModel.openControls(game) },
                         )
@@ -155,13 +170,13 @@ fun LibraryScreen(
     }
 
     val runningSession = when {
-        !state.runBusy || state.sessionHidden -> null
+        !state.runBusy -> null
         state.runTarget != null -> state.runTarget!!.name
         else -> state.runLabel
     }
     // Avisa a la app para que oculte las barras superior/inferior durante el juego.
-    androidx.compose.runtime.LaunchedEffect(runningSession != null) {
-        onSessionActive(runningSession != null)
+    androidx.compose.runtime.LaunchedEffect(runningSession != null && !state.sessionHidden) {
+        onSessionActive(runningSession != null && !state.sessionHidden)
     }
     if (runningSession != null) {
         GameSessionScreen(
@@ -181,6 +196,8 @@ fun LibraryScreen(
             cameraSensitivity = state.cameraSensitivity,
             onMinimize = viewModel::minimizeSession,
             onClose = viewModel::closeRun,
+            // Minimizada sigue compuesta (sin UI) para no cerrar la conexión X.
+            hidden = state.sessionHidden,
         )
     } else if (!state.runBusy) {
         state.runTarget?.let { game ->

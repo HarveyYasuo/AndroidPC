@@ -6,6 +6,7 @@ import com.harvey.pcruntimeparaandroid.data.db.GameDao
 import com.harvey.pcruntimeparaandroid.data.db.GameEntity
 import com.harvey.pcruntimeparaandroid.data.db.GameProfileDao
 import com.harvey.pcruntimeparaandroid.data.db.GameProfileEntity
+import com.harvey.pcruntimeparaandroid.data.db.OnlineStatus
 import kotlinx.coroutines.flow.Flow
 
 class GameRepository(
@@ -33,7 +34,73 @@ class GameRepository(
 
     suspend fun getGame(id: String): GameEntity? = gameDao.getById(id)
 
-    suspend fun upsertGames(games: List<GameEntity>) = gameDao.upsertAll(games)
+    suspend fun allGamesOnce(): List<GameEntity> = gameDao.getAll()
+
+    /**
+     * Limpia entradas internas que ya no existen o que eran ejecutables
+     * secundarios de una carpeta cuyo juego principal sí se detectó (la
+     * biblioteca anterior creaba una entrada por cada .exe). Nunca toca
+     * juegos SAF ni carpetas cuyo escaneo no produjo ningún resultado.
+     */
+    suspend fun pruneStaleInternalGames(detected: List<GameEntity>) {
+        val detectedIds = detected.map { it.id }.toSet()
+        val detectedFolders = detected
+            .asSequence()
+            .filter { !it.isContentUri }
+            .mapNotNull { game ->
+                val path = runCatching { android.net.Uri.parse(game.uri).path }.getOrNull()
+                path?.let { java.io.File(it).parentFile?.absolutePath }
+            }
+            .toSet()
+        if (detectedFolders.isEmpty()) return
+        allGamesOnce().forEach { game ->
+            if (game.isContentUri || game.id in detectedIds) return@forEach
+            val path = runCatching { android.net.Uri.parse(game.uri).path }.getOrNull() ?: return@forEach
+            val file = java.io.File(path)
+            val isDuplicateOfDetected = file.parentFile?.absolutePath in detectedFolders
+            if (!file.exists() || isDuplicateOfDetected) {
+                runCatching { deleteGame(game) }
+            }
+        }
+    }
+
+    suspend fun upsertGames(games: List<GameEntity>) {
+        if (games.isEmpty()) return
+        // Room REPLACE borra las columnas que no vengan en el objeto nuevo:
+        // conservamos favoritos, alias, perfiles activos, icono y fecha de alta
+        // para que un reescaneo no resetee la biblioteca del usuario.
+        val existing = gameDao.getByIds(games.map { it.id }).associateBy { it.id }
+        val merged = games.map { fresh ->
+            val old = existing[fresh.id] ?: return@map fresh
+            // Si el usuario eligió el ejecutable a mano, el reescaneo no lo pisa.
+            val base = if (old.customExecutable) {
+                fresh.copy(
+                    uri = old.uri,
+                    fileName = old.fileName,
+                    sizeBytes = old.sizeBytes,
+                    is64Bit = old.is64Bit,
+                )
+            } else {
+                fresh
+            }
+            base.copy(
+                alias = old.alias,
+                iconPath = if (old.customExecutable) old.iconPath else base.iconPath ?: old.iconPath,
+                isFavorite = old.isFavorite,
+                activeProfileId = old.activeProfileId,
+                activeControlProfileId = old.activeControlProfileId,
+                customExecutable = old.customExecutable,
+                onlineStatus = if (old.onlineStatus != OnlineStatus.UNKNOWN) {
+                    old.onlineStatus
+                } else {
+                    fresh.onlineStatus
+                },
+                networkNotes = old.networkNotes ?: fresh.networkNotes,
+                addedAt = old.addedAt,
+            )
+        }
+        gameDao.upsertAll(merged)
+    }
 
     suspend fun upsertProfile(profile: GameProfileEntity): Long = profileDao.upsert(profile)
 
@@ -54,6 +121,19 @@ class GameRepository(
 
     suspend fun setIcon(gameId: String, iconPath: String?) =
         gameDao.setIcon(gameId, iconPath)
+
+    suspend fun setExecutable(game: GameEntity) =
+        gameDao.setExecutable(
+            id = game.id,
+            uri = game.uri,
+            fileName = game.fileName,
+            sizeBytes = game.sizeBytes,
+            is64Bit = game.is64Bit,
+            iconPath = game.iconPath,
+        )
+
+    suspend fun setNetworkInfo(gameId: String, status: OnlineStatus, notes: String?) =
+        gameDao.setNetworkInfo(gameId, status, notes)
 
     suspend fun profilesForGame(gameId: String): List<GameProfileEntity> =
         profileDao.getForGame(gameId)

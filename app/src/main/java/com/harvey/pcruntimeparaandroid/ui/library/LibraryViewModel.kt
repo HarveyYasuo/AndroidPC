@@ -15,6 +15,7 @@ import com.harvey.pcruntimeparaandroid.data.controls.ControlLayout
 import com.harvey.pcruntimeparaandroid.data.controls.ControlZone
 import com.harvey.pcruntimeparaandroid.data.controls.DefaultBandsLayout
 import com.harvey.pcruntimeparaandroid.data.controls.DefaultControlLayout
+import com.harvey.pcruntimeparaandroid.data.controls.DefaultNeonLayout
 import com.harvey.pcruntimeparaandroid.data.repo.BandsAspect
 import com.harvey.pcruntimeparaandroid.data.display.DisplayConfig
 import com.harvey.pcruntimeparaandroid.data.display.XServerManager
@@ -72,7 +73,7 @@ data class LibraryUiState(
     val glesRenderer: Boolean = false,
     /** Estilo visual de los controles virtuales en sesión. */
     val controlsStyle: com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle =
-        com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.CARBON,
+        com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.NEON,
     /** Proporción del área de juego con el estilo «Bandas» (4:3 o 16:9). */
     val bandsAspect: BandsAspect = BandsAspect.RATIO_4_3,
     /** Multiplicador de sensibilidad de cámara (táctil + joystick derecho). */
@@ -130,24 +131,27 @@ class LibraryViewModel(
                     profiles.firstOrNull { it.id == profileId }
                         ?.let { game.id to it.name }
                 }.toMap()
-                LibraryUiState(
+                // Se parte del estado actual y solo se sustituyen los campos
+                // derivados: antes se creaba un LibraryUiState nuevo y se
+                // perdían estilo de controles, sensibilidad, GLES, etc. en cada
+                // emisión de la base de datos.
+                _state.value.copy(
                     games = games,
                     profiles = profiles,
                     activeProfiles = activeProfiles,
-                    query = _state.value.query,
-                    filter = _state.value.filter,
                     favoritesFirst = settings.favoritesFirst,
-                    isScanning = _state.value.isScanning,
-                    runTarget = _state.value.runTarget,
-                    runBusy = _state.value.runBusy,
-                    runLog = _state.value.runLog,
-                    runMessage = _state.value.runMessage,
-                    displayConfig = _state.value.displayConfig,
-                    framebufferPath = _state.value.framebufferPath,
-                    sessionHidden = _state.value.sessionHidden,
-                    controlsGame = _state.value.controlsGame,
+                    glesRenderer = settings.glesRenderer,
+                    controlsStyle = settings.controlsStyle,
+                    bandsAspect = settings.bandsAspect,
+                    cameraSensitivity = settings.cameraSensitivity,
+                    vibration = settings.vibrationEnabled,
                 )
             }.collect { _state.value = it }
+        }
+        // Escaneo automático al abrir la app (el ajuste existía pero no se usaba).
+        viewModelScope.launch {
+            val settings = runCatching { settingsRepository.settings.first() }.getOrNull() ?: return@launch
+            if (settings.autoScanOnStart) scan()
         }
     }
 
@@ -159,6 +163,37 @@ class LibraryViewModel(
         viewModelScope.launch {
             val target = _state.value.games.firstOrNull { it.id == gameId } ?: return@launch
             gameRepository.setFavorite(gameId, !target.isFavorite)
+        }
+    }
+
+    // ------------------------------------------------------------------
+    //  Ejecutable principal y compatibilidad online
+    // ------------------------------------------------------------------
+
+    /** Ejecutables disponibles en la carpeta del juego. */
+    suspend fun executableOptions(game: GameEntity): List<com.harvey.pcruntimeparaandroid.data.db.GameExecutable> =
+        gameScanner.executablesFor(game)
+
+    /** Cambia el .exe principal y extrae su icono/arquitectura. */
+    fun setGameExecutable(
+        game: GameEntity,
+        option: com.harvey.pcruntimeparaandroid.data.db.GameExecutable,
+    ) {
+        viewModelScope.launch {
+            gameScanner.applyExecutable(game, option)?.let { updated ->
+                gameRepository.setExecutable(updated)
+            }
+        }
+    }
+
+    /** Guarda el estado online y la nota de red del juego. */
+    fun setGameNetworkInfo(
+        gameId: String,
+        status: com.harvey.pcruntimeparaandroid.data.db.OnlineStatus,
+        notes: String?,
+    ) {
+        viewModelScope.launch {
+            gameRepository.setNetworkInfo(gameId, status, notes?.takeIf { it.isNotBlank() })
         }
     }
 
@@ -175,6 +210,7 @@ class LibraryViewModel(
             val roots = settingsRepository.settings.first().gameRoots
             val result = gameScanner.scanAll(roots)
             gameRepository.upsertGames(result.games)
+            gameRepository.pruneStaleInternalGames(result.games)
             _state.update { it.copy(isScanning = false) }
         }
     }
@@ -298,7 +334,7 @@ class LibraryViewModel(
             val launchSettings = runCatching { settingsRepository.settings.first() }.getOrNull()
             val gles = launchSettings?.glesRenderer ?: false
             val style = launchSettings?.controlsStyle
-                ?: com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.CARBON
+                ?: com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.NEON
             val camSens = launchSettings?.cameraSensitivity
                 ?: com.harvey.pcruntimeparaandroid.data.repo.DEFAULT_CAMERA_SENSITIVITY
             val haptics = launchSettings?.vibrationEnabled ?: true
@@ -311,7 +347,11 @@ class LibraryViewModel(
                     runLog = emptyList(),
                     runMessage = null,
                     displayConfig = null,
-                    controlLayout = if (style == com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.BANDS) DefaultBandsLayout else DefaultControlLayout,
+                    controlLayout = when {
+                        style == com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.BANDS -> DefaultBandsLayout
+                        style == com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.NEON -> DefaultNeonLayout
+                        else -> DefaultControlLayout
+                    },
                     glesRenderer = gles,
                     controlsStyle = style,
                     bandsAspect = bandsAspect,
@@ -370,7 +410,7 @@ class LibraryViewModel(
             val launchSettings = runCatching { settingsRepository.settings.first() }.getOrNull()
             val gles = launchSettings?.glesRenderer ?: false
             val style = launchSettings?.controlsStyle
-                ?: com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.CARBON
+                ?: com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.NEON
             val storedLayout = runCatching {
                 val profiles = gameRepository.controlProfilesForGame(game.id)
                 val active = profiles.firstOrNull { it.id == game.activeControlProfileId }
@@ -382,10 +422,12 @@ class LibraryViewModel(
             // se usa el preset de bandas para que los controles caigan en ellas.
             val hasZones = storedLayout?.controls?.any { it.zone != ControlZone.SCREEN } == true
             val isBands = style == com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.BANDS
+            val isNeon = style == com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.NEON
             val controlLayout = when {
                 isBands && !hasZones -> DefaultBandsLayout
                 storedLayout != null -> storedLayout
                 isBands -> DefaultBandsLayout
+                isNeon -> DefaultNeonLayout
                 else -> DefaultControlLayout
             }
             val bandsAspect = launchSettings?.bandsAspect ?: BandsAspect.RATIO_4_3
@@ -573,7 +615,12 @@ class LibraryViewModel(
         gameRepository.observeControlProfiles(gameId)
 
     /** Crea un perfil de controles y lo activa. */
-    fun createControlProfile(gameId: String, name: String, layoutJson: String) {
+    fun createControlProfile(
+        gameId: String,
+        name: String,
+        layoutJson: String,
+        onCreated: ((Long) -> Unit)? = null,
+    ) {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             val id = gameRepository.upsertControlProfile(
@@ -586,6 +633,7 @@ class LibraryViewModel(
                 )
             )
             gameRepository.setActiveControlProfile(gameId, id)
+            onCreated?.invoke(id)
         }
     }
 

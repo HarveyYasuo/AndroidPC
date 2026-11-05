@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -73,6 +74,7 @@ import com.harvey.pcruntimeparaandroid.data.controls.ControlLayout
 import com.harvey.pcruntimeparaandroid.data.controls.ControlPlacement
 import com.harvey.pcruntimeparaandroid.data.controls.ControlZone
 import com.harvey.pcruntimeparaandroid.data.controls.DefaultControlLayout
+import com.harvey.pcruntimeparaandroid.data.controls.DefaultNeonLayout
 import com.harvey.pcruntimeparaandroid.data.controls.GamepadAction
 import com.harvey.pcruntimeparaandroid.data.controls.GamepadButton
 import com.harvey.pcruntimeparaandroid.data.controls.GamepadMapping
@@ -179,7 +181,18 @@ fun ControlEditorScreen(
                 activeId = activeId,
                 onSelect = { id -> viewModel.setActiveControlProfile(game.id, id); activeId = id },
                 onAdd = {
-                    viewModel.createControlProfile(game.id, "Perfil ${profiles.size + 1}", ControlCodec.encode(ControlLayout()))
+                    viewModel.createControlProfile(
+                        game.id,
+                        "Perfil ${profiles.size + 1}",
+                        ControlCodec.encode(ControlLayout()),
+                    ) { id -> activeId = id }
+                },
+                onAddNeon = {
+                    viewModel.createControlProfile(
+                        game.id,
+                        "Mando neón",
+                        ControlCodec.encode(DefaultNeonLayout),
+                    ) { id -> activeId = id }
                 },
                 onDelete = { p -> viewModel.deleteControlProfile(p) },
             )
@@ -288,6 +301,7 @@ private fun ProfileBar(
     activeId: Long?,
     onSelect: (Long) -> Unit,
     onAdd: () -> Unit,
+    onAddNeon: () -> Unit,
     onDelete: (ControlProfileEntity) -> Unit,
 ) {
     Row(
@@ -305,6 +319,9 @@ private fun ProfileBar(
             )
         }
         IconButton(onClick = onAdd) { Icon(Icons.Filled.Add, contentDescription = "Nuevo perfil") }
+        IconButton(onClick = onAddNeon) {
+            Icon(Icons.Filled.SportsEsports, contentDescription = "Nuevo perfil con mando neón")
+        }
         profiles.firstOrNull { it.id == activeId }?.let { p ->
             IconButton(onClick = { onDelete(p) }) {
                 Icon(Icons.Filled.Delete, contentDescription = "Eliminar perfil")

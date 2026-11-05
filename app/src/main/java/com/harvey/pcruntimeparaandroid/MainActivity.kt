@@ -14,6 +14,7 @@ import com.google.android.play.core.appupdate.AppUpdateManager
 import com.google.android.play.core.appupdate.AppUpdateManagerFactory
 import com.google.android.play.core.install.model.AppUpdateType
 import com.google.android.play.core.install.model.UpdateAvailability
+import com.harvey.pcruntimeparaandroid.data.ads.AdsManager
 import com.harvey.pcruntimeparaandroid.ui.AppRoot
 
 class MainActivity : ComponentActivity() {
@@ -36,6 +37,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             AppRoot(container = container)
         }
+        AdsManager.start(this)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -45,6 +47,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // El anuncio puede terminar de cargar después del arranque: se muestra
+        // en la primera reanudación si sigue dentro de la ventana de inicio.
+        AdsManager.onActivityResumed(this)
         // Comprueba actualizaciones al volver a la app (incluye reanudar una
         // actualización obligatoria interrumpida). Si el usuario cancela una
         // actualización obligatoria, al volver se relanza: es persistente.

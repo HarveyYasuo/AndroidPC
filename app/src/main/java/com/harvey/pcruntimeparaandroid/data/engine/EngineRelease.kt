@@ -10,6 +10,8 @@ data class EngineRelease(
     val url: String,
     val sha256: String = "",
     val sizeBytes: Long = 0L,
+    /** Espejos adicionales; se prueban si [url] falla. Mismo artefacto. */
+    val mirrors: List<String> = emptyList(),
     val format: ArchiveFormat = ArchiveFormat.TAR_GZ,
     /** ABI al que está dirigido el artefacto (null = neutral). */
     val abi: String? = null,

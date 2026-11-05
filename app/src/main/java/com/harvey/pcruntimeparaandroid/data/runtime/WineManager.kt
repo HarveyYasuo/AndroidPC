@@ -54,6 +54,15 @@ class WineManager(
         // targetSdk >= 29 no se puede execve() ningún binario de app_data_file.
         val myUid = android.os.Process.myUid()
         val myPid = android.os.Process.myPid()
+        // Traza del llamante: antes se mataba Xvfb desde sitios inesperados y no
+        // había forma de saber quién había tumbado la sesión.
+        val origin = runCatching {
+            Throwable().stackTrace.drop(1).take(5)
+                .joinToString(" <- ") {
+                    "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}"
+                }
+        }.getOrDefault("?")
+        android.util.Log.i("Runtime", "killRuntimeLeftovers desde $origin")
         // Además del wrapper de PRoot y Box64, hay que matar los procesos Wine
         // con nombre de ejecutable (`services.exe`, `explorer.exe`,
         // `plugplay.exe`, el propio juego…): heredan el pipe de salida del
@@ -84,7 +93,10 @@ class WineManager(
                 val cmd = File(p, "cmdline").readBytes().toString(Charsets.UTF_8).lowercase()
                 markers.any { it in cmd }
             }.getOrDefault(false)
-            if (byName || byCmdline) runCatching { android.os.Process.sendSignal(pid, 9) }
+            if (byName || byCmdline) {
+                android.util.Log.i("Runtime", "kill $pid ($comm)")
+                runCatching { android.os.Process.sendSignal(pid, 9) }
+            }
         }
     }
 
@@ -112,7 +124,13 @@ class WineManager(
     fun xserverCommand(config: DisplayConfig): List<String> {
         val fbDir = File(resolver.runtimeDir, "tmp/xdisplay")
         fbDir.mkdirs()
-        return prootBase("xserver", emptyList(), "/tmp").apply {
+        // `setsid`: Xvfb se arranca en su PROPIA sesión/grupo de procesos.
+        // Wine/box64 bajo PRoot envían SIGUSR1 al grupo (`kill(0, …)`) y kdrive
+        // lo interpreta como "reinicia la pantalla": recompila el keymap y
+        // cierra TODAS las conexiones X (el juego muere con BadWindow). Al
+        // aislarlo en otra sesión, esa señal ya no le llega.
+        val inner = buildList {
+            add("/usr/bin/setsid")
             add("/usr/bin/Xvfb")
             add(config.displayEnv)
             add("-ac")
@@ -122,6 +140,7 @@ class WineManager(
             add("-fbdir"); add("/tmp/xdisplay")
             add("-dpi"); add(config.dpi.toString())
         }
+        return prootBase("xserver", emptyList(), "/tmp").apply { addAll(inner) }
     }
 
     /**
@@ -395,7 +414,7 @@ class WineManager(
         val backendMarker = File(prefixHost, ".wine-backend")
         if (File(prefixHost, "drive_c").isDirectory) {
             val existing = runCatching { backendMarker.readText().trim() }.getOrDefault("")
-            // Prefijo creado por ESTE backend: ya está listo → sin wineboot.
+            // Igual que 0.2.8: si el prefijo lo creó este backend, se reutiliza.
             if (existing == backend) return 0
             // Prefijo de OTRO backend: se invalida para no mezclar entornos.
             if (existing.isNotEmpty()) {
@@ -411,6 +430,8 @@ class WineManager(
         ensureBox64CacheDirs(prefixHost)
         ensureFexConfig(prefixHost)
         ensureWinlatorCompatPaths()
+        // Igual que 0.2.8: el syswow64 se puebla ANTES de wineboot. Wine lo
+        // necesita para el kernel32 de 32 bits durante la inicialización WoW64.
         ensureSyswow64(prefixHost, log)
         if (!useHangover) r.box64?.let { log(describeBinary("box64", it)) }
         val loader = if (useHangover) r.hangoverWine!! else r.wine64!!
@@ -1025,7 +1046,10 @@ class WineManager(
         put("WINEPREFIX", RuntimeResolver.WINLATOR_PREFIX)
         put("WINEARCH", "win64")
         // Solo errores: los canales fixme/warn inundaban el log sin aportar.
-        put("WINEDEBUG", "err+all")
+        // -all: sin salida de depuración de Wine (cada línea cruza un pipe,
+        // se escribe a disco y actualiza estado). Se puede reactivar por juego
+        // añadiendo la variable WINEDEBUG=err+all en su perfil.
+        put("WINEDEBUG", "-all")
         // esync/fsync dependen de eventfds/futex que PRoot no siempre expone;
         // desactivados por estabilidad (Wine cae a la sincronizacion normal).
         put("WINEESYNC", "0")

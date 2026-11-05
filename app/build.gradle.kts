@@ -21,6 +21,35 @@ val hasReleaseKeystore = !releaseStorePath.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
     file(releaseStorePath).exists()
 
+// Anuncios (AdMob): IDs en `ads.properties` (ignorado por git) o variables de
+// entorno. Si no hay datos, se usan los IDs de PRUEBA de Google, que muestran
+// anuncios de test y no generan tráfico inválido.
+// Se lee con `providers.fileContents` para que Gradle invalide la caché de
+// configuración cuando cambien los IDs.
+val adsText = providers.fileContents(
+    rootProject.layout.projectDirectory.file("ads.properties"),
+).asText
+fun adSetting(key: String, env: String, fallback: String): String {
+    val text = runCatching { adsText.get() }.getOrDefault("")
+    if (text.isNotBlank()) {
+        val props = Properties()
+        runCatching { props.load(text.reader()) }
+        props.getProperty(key)?.takeIf { it.isNotBlank() }?.let { return it }
+    }
+    providers.environmentVariable(env).orNull?.takeIf { it.isNotBlank() }?.let { return it }
+    return fallback
+}
+val admobAppId = adSetting(
+    "admobAppId",
+    "ADMOB_APP_ID",
+    "ca-app-pub-3940256099942544~3347511713",
+)
+val admobAppOpenUnit = adSetting(
+    "admobAppOpenUnit",
+    "ADMOB_APP_OPEN_UNIT",
+    "ca-app-pub-3940256099942544/9257395921",
+)
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -59,9 +88,8 @@ android {
         // (PRoot/Box64/Xvfb) empaquetados en jniLibs y bindeados a /usr/bin, y
         // (2) Wine 10.10 recompilado (fallback anónimo en virtual.c). Ver docs.
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.2.6"
-
+        versionCode = 12
+        versionName = "0.3.1"
         // Recomendador de motores con DeepSeek: una sola llamada por dispositivo.
         // La clave vive en `deepseek.properties` (no versionado) o en el entorno.
         buildConfigField("String", "DEEPSEEK_API_KEY", "\"${deepseekSecret("DEEPSEEK_API_KEY")}\"")
@@ -75,6 +103,9 @@ android {
             "DEEPSEEK_MODEL",
             "\"${deepseekSecret("DEEPSEEK_MODEL").ifBlank { "deepseek-chat" }}\"",
         )
+        // App ID de AdMob para el manifiesto y unidad del anuncio "app open".
+        manifestPlaceholders["admobAppId"] = admobAppId
+        buildConfigField("String", "ADMOB_APP_OPEN_UNIT", "\"$admobAppOpenUnit\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -111,7 +142,12 @@ android {
             } else {
                 signingConfigs.getByName("debug")
             }
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
     compileOptions {
@@ -172,6 +208,9 @@ dependencies {
 
     // Actualizaciones dentro de la app (obligatorias/opcionales) vía Play.
     implementation(libs.play.app.update)
+    // Anuncios: AdMob (app open) + User Messaging Platform (consentimiento).
+    implementation(libs.play.services.ads)
+    implementation(libs.user.messaging.platform)
     // play:app-update-ktx arrastra androidx.fragment 1.1.0 (Play lo marca como
     // desactualizado). Forzamos una versión moderna.
     constraints {

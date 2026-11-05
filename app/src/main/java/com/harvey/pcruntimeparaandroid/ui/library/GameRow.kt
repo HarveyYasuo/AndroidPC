@@ -102,6 +102,20 @@ fun TgGameRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (game.onlineStatus != com.harvey.pcruntimeparaandroid.data.db.OnlineStatus.UNKNOWN) {
+                Text(
+                    text = "Online: ${game.onlineStatus.label}",
+                    color = when (game.onlineStatus) {
+                        com.harvey.pcruntimeparaandroid.data.db.OnlineStatus.WORKS -> TgColors.Accent
+                        com.harvey.pcruntimeparaandroid.data.db.OnlineStatus.LIMITED -> Color(0xFFFBBF24)
+                        com.harvey.pcruntimeparaandroid.data.db.OnlineStatus.BLOCKED -> Color(0xFFF87171)
+                        else -> TgColors.Secondary
+                    },
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         IconButton(onClick = onToggleFavorite) {
             Icon(

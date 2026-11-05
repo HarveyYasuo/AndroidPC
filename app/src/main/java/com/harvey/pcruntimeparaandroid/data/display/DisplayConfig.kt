@@ -36,7 +36,7 @@ data class DisplayConfig(
 
     companion object {
         /** Lado largo máximo del render por software (equilibrio rendimiento). */
-        private const val MAX_LONG_SIDE = 1280
+        private const val MAX_LONG_SIDE = 960
 
         /**
          * Configuración "Auto": usa la resolución actual de la pantalla del

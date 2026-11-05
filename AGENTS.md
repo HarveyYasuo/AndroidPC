@@ -29,6 +29,10 @@
   (`/mnt/c/Users/Harvey/keyOG`) era de WSL y ya no aplica.
 - **Recomendador DeepSeek**: `deepseek.properties` (no versionado) con `DEEPSEEK_API_KEY`; sin él
   la clave queda vacía en `BuildConfig` y el recomendador no funciona.
+- **Anuncios (AdMob)**: `ads.properties` (no versionado) con `admobAppId` y
+  `admobAppOpenUnit`; sin él la build usa los IDs de prueba de Google. El
+  consentimiento (UMP) y el anuncio app-open están en `data/ads/AdsManager.kt`;
+  el anuncio no se muestra dentro de una partida.
 - **Emulador**: no instalado a propósito. El APK es `arm64-v8a` **únicamente**, así que en un host
   Windows x86_64 un emulador no sirve: se prueba en un dispositivo real por `adb`.
 
