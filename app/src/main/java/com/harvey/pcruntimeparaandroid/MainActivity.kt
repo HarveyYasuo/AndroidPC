@@ -1,12 +1,11 @@
 package com.harvey.pcruntimeparaandroid
 
 import android.content.Intent
-import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.collectAsState
@@ -32,12 +31,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Edge-to-edge moderno (Android 15+): barras transparentes y contenido
-        // dibujado bajo ellas.
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
-        )
+        // La app es inmersiva también antes de Android 15. El helper de Activity
+        // 1.10.1 configura colores de barras y SHORT_EDGES internamente; aquí
+        // solo necesitamos distribuir el contenido y ocultar las barras.
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+        }
         applyFullscreen()
         val container = (application as PCLauncherApplication).container
         setContent {
@@ -116,12 +118,10 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Edge-to-edge fullscreen tipo consola. Ya no se fija
-     * `LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES` (obsoleto en Android 15): el
-     * contenido respeta el cutout con `WindowInsets.displayCutout` en Compose.
+     * Fullscreen tipo consola con barras transitorias por gesto. Compose protege
+     * los controles con WindowInsets.safeDrawing (barras, cutout y teclado).
      */
     private fun applyFullscreen() {
-        WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {
             hide(WindowInsetsCompat.Type.systemBars())
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE

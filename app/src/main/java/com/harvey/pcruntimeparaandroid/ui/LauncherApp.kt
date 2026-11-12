@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -182,9 +182,10 @@ fun LauncherApp(container: AppContainer) {
         Modifier
             .fillMaxSize()
             .background(TgColors.Background)
-            // Evita que la cámara/notch tape la barra superior en móviles con
-            // cutout casi en pantalla.
-            .windowInsetsPadding(WindowInsets.displayCutout),
+            // Protege controles del cutout, barras visibles (incluida la de
+            // título en multiventana) y teclado. Consume los insets para que
+            // los Scaffold y la navegación inferior no dupliquen el espacio.
+            .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
         if (!gameActive) {
             TgTopBar(

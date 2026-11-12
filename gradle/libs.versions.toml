@@ -13,6 +13,7 @@ ksp = "2.2.10-2.0.2"
 room = "2.7.1"
 bouncycastle = "1.81"
 playAppUpdate = "2.1.0"
+playHsdp = "2.2.0"
 playServicesAds = "25.5.0"
 ump = "4.0.0"
 navigationCompose = "2.9.0"
@@ -27,6 +28,7 @@ xz = "1.10"
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 bouncycastle-bcpkix = { group = "org.bouncycastle", name = "bcpkix-jdk15to18", version.ref = "bouncycastle" }
 play-app-update = { group = "com.google.android.play", name = "app-update-ktx", version.ref = "playAppUpdate" }
+play-hsdp = { group = "com.google.android.play", name = "hsdp", version.ref = "playHsdp" }
 play-services-ads = { group = "com.google.android.gms", name = "play-services-ads", version.ref = "playServicesAds" }
 user-messaging-platform = { group = "com.google.android.ump", name = "user-messaging-platform", version.ref = "ump" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }

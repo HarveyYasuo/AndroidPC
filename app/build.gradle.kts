@@ -88,8 +88,8 @@ android {
         // (PRoot/Box64/Xvfb) empaquetados en jniLibs y bindeados a /usr/bin, y
         // (2) Wine 10.10 recompilado (fallback anónimo en virtual.c). Ver docs.
         targetSdk = 36
-        versionCode = 13
-        versionName = "0.3.2"
+        versionCode = 15
+        versionName = "0.3.4"
         // Recomendador de motores con DeepSeek: una sola llamada por dispositivo.
         // La clave vive en `deepseek.properties` (no versionado) o en el entorno.
         buildConfigField("String", "DEEPSEEK_API_KEY", "\"${deepseekSecret("DEEPSEEK_API_KEY")}\"")
@@ -172,6 +172,12 @@ kotlin {
 }
 
 dependencies {
+    constraints {
+        // play-services-ads-api 25.5.0 trae HSDP 2.0.1. Se fija HSDP 2.2.0,
+        // última versión publicada, que corrige un fallo de HsdpShimActivity;
+        // aún conserva SHORT_EDGES en su ruta para Android 9–14.
+        implementation(libs.play.hsdp)
+    }
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.material3)

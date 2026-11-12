@@ -11,12 +11,12 @@ Todo lo de abajo está pensado para subirlo tal cual.
 |---|---|
 | Nombre visible | **AndroidPC** |
 | `applicationId` | `com.harvey.androidpc` |
-| `versionName` | `0.2.1` |
-| `versionCode` | `3` (subir +1 en cada entrega) |
+| `versionName` | `0.3.4` |
+| `versionCode` | `15` (subir +1 en cada entrega) |
 | `minSdk` / `targetSdk` | 26 / 36 |
 | ABI | **arm64-v8a** (fijado con `ndk.abiFilters`; el runtime es arm64) |
-| Alineación nativa | **16 KB** verificada con `scripts\check-elf-pages.ps1` |
-| Aviso 16 KB de Play | Persistente: es por **toolchain** (clang 8/9) en 5 `.so` de audio, no por alineación → ver §16 KB |
+| Alineación nativa | **16 KB** (PT_LOAD y RELRO), verificada también en los ELF del AAB; ver `docs/AUDIO_16KB.md` |
+| Aviso 16 KB de Play | `GNU_RELRO` del stack de audio: ver corrección y reconstrucción en §16 KB |
 | Permisos | `INTERNET`, `ACCESS_NETWORK_STATE`, `VIBRATE` |
 | Firma | Keystore `keyOG` (upload key) — `keystore.properties` |
 | AAB | `app/build/outputs/bundle/release/app-release.aab` |
@@ -77,49 +77,23 @@ Limpieza interna (lint sin errores), solo arm64 y minSdk 26.
 ```
 
 ### Reparaciones aplicadas (avisos de Play)
-- **16 KB (alineación)**: los `.so` prebuilt tenían `p_align=0x1000`; se re-alinearon a
-  `0x4000` (relleno + corrección de offsets de program/section headers). Se eliminó
-  **conscrypt** (sin uso) y se fijó **arm64-v8a**.
-  **Verificado (2026-09-25)** con `scripts\check-elf-pages.ps1` sobre el **AAB 0.2.4**: los
-  20 `.so` de `base/lib/arm64-v8a/` cumplen `p_align >= 0x4000` y
-  `p_offset ≡ p_vaddr (mod 0x4000)` → **0 incorrectos**.
-- **16 KB (aviso que persiste en Play)**: Play sigue listando librerías, pero el motivo **no
-  es la alineación** (está correcta) sino el **toolchain** con el que se compilaron, que es
-  justo lo que dice su mensaje ("versión anterior del NDK"):
-
-  | `.so` | clang grabado en el ELF | Estado |
-  |---|---|---|
-  | `libltdl`, `libpulse`, `libpulseaudio`, `libpulsecommon-13.0`, `libpulsecore-13.0`, `libsndfile` | **9.0.9** (NDK ~r21) | **pendiente**: reconstruir con NDK r28+ |
-  | `libzstd-jni` | 8.0.2 (NDK ~r20) | **resuelto**: subido a `1.5.7-20` (clang 21) |
-  | `libopus`, `libvorbis*`, `libc++_shared`, `libproot`, `libbox64`, `libxvfb` | 18.0.x / 21.0 | OK (Play no los señala) |
-
-  Comprobar el toolchain de un `.so` (además del script de alineación):
-  ```powershell
-  $b=[IO.File]::ReadAllBytes("ruta\lib.so"); [Text.Encoding]::ASCII.GetString($b) -match "clang version [0-9.]+" | Out-Null; $Matches[0]
-  ```
-  El aviso **no bloquea la publicación** (es de "Calidad técnica"). Para eliminarlo del todo
-  hay que reconstruir el pack de audio (PulseAudio de Winlator) con **NDK r28+**
-  (`-Wl,-z,max-page-size=16384`) o tomar uno de una fuente que ya use NDK moderno, y
-  **verificarlo antes** (script + toolchain) como manda la regla de runtime.
-
-  **Estado 2026-09-25 (cierre del aviso por partes):**
-  - ✅ **`libzstd-jni` resuelto**: subido a `1.5.7-20` (clang 21) → Play ya **no** lo lista.
-  - ⏳ Quedan **5**, todas el **stack PulseAudio 13** que enviamos como `jniLibs`
-    (clang 9.0.9 = NDK r21): `libltdl`, `libpulse`, `libpulseaudio`, `libpulsecommon-13.0`,
-    `libpulsecore-13.0`, `libsndfile`. Su **alineación es correcta** (verificado el AAB):
-    Play las señala por el **toolchain**, no por `p_align`.
-  - 🔎 Comprobado en el **rootfs oficial de Winlator** (`rootfs.tzst`, 65.254.618 B = el que
-    ya descarga la app): trae **PulseAudio 17.0** (`libpulsecommon-17.0.so`) y
-    `libsndfile.so.1.0.37`, ambos **sin firma de clang** → **no los señalaría**. Pero es otra
-    **versión mayor** y el juego de librerías no es equivalente (no trae `libpulseaudio.so`
-    ni `libpulsecore`), así que **no se adopta** sin un proyecto de audio aparte con pruebas.
-  - 🧭 Decisión: el aviso queda **asumido y documentado** (es informativo y las libs son
-    válidas para 16 KB). Si algún día se quiere eliminar, hay dos rutas: (a) recompilar el
-    stack 13 con NDK r28+, o (b) migrar el audio al stack 17 del rootfs (más trabajo y riesgo
-    de regresión en audio, que hoy funciona).
-- **Edge-to-edge**: quitado `LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES` (obsoleto) en
-  `MainActivity` y el atributo del manifiesto; el contenido respeta el cutout con
-  `WindowInsets.displayCutout` en Compose.
+- **16 KB (corrección del diagnóstico, 2026-11-08)**: la realineación previa de
+  `PT_LOAD` no demostraba compatibilidad completa. Las cinco bibliotecas de
+  audio indicadas por Play tienen `GNU_RELRO` sin terminar en un límite de 16 KB
+  y comparten esa página con datos escribibles. Esto sí puede provocar `SIGSEGV`;
+  no era solamente un aviso por la firma de clang. Los tres módulos de
+  `assets/pulseaudio/modules` también necesitan reconstrucción: seguían en 4 KB.
+  La ausencia de una firma de compilador tampoco prueba compatibilidad.
+  `scripts/check-elf-pages.ps1` ahora comprueba `PT_LOAD`, `GNU_RELRO` y esos
+  módulos. Se reconstruyó el stack PulseAudio 13 con NDK r28c, conservando su ABI
+  y el módulo AAudio original; consultar `scripts/audio-build/` y el informe
+  `docs/AUDIO_16KB.md` para el estado y los resultados, incluidas las pruebas
+  que requieren un dispositivo de 16 KB.
+- **Edge-to-edge**: `MainActivity` no usa `SHORT_EDGES`, colores de barras ni APIs
+  obsoletas; el contenido se dibuja bajo las barras y Compose protege el contenido
+  con `WindowInsets.safeDrawing`. El `SHORT_EDGES` que sigue detectando Play está
+  dentro de `HsdpShimActivity`, transitiva de Google Mobile Ads; ver
+  `docs/EDGE_TO_EDGE.md`.
 - **Orientación/tamaño**: eliminadas las restricciones (`android:screenOrientation` y el
   forzado en tiempo de ejecución). La app es `resizeableActivity` y sigue el sensor.
 - **`androidx.fragment`**: Play marcaba la 1.1.0 (la traía `play:app-update-ktx`); forzada a

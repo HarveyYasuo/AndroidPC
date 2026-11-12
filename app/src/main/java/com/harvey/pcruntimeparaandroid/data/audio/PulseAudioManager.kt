@@ -1,6 +1,7 @@
 package com.harvey.pcruntimeparaandroid.data.audio
 
 import android.content.Context
+import android.util.AtomicFile
 import android.util.Log
 import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeResolver
 import java.io.File
@@ -27,19 +28,27 @@ class PulseAudioManager(
     /** Ojo: ruta HOST del socket (dentro de runtime/tmp, que es el /tmp del guest). */
     private val socketHost: File get() = File(resolver.runtimeDir, "tmp/.sound/PS0")
 
-    /** Extrae los módulos de PA de `assets/pulseaudio/modules` a disco. */
+    /** Mantiene los módulos extraídos sincronizados con las bibliotecas del APK. */
     private fun ensureModules(modulesDir: File): Boolean {
-        if (modulesDir.isDirectory && modulesDir.listFiles()?.isNotEmpty() == true) return true
         return runCatching {
-            modulesDir.mkdirs()
-            val names = context.assets.list("pulseaudio/modules").orEmpty()
-            names.filter { it.endsWith(".so") }.forEach { name ->
-                context.assets.open("pulseaudio/modules/$name").use { input ->
-                    File(modulesDir, name).outputStream().use { out -> input.copyTo(out) }
+            if (!modulesDir.isDirectory && !modulesDir.mkdirs()) return@runCatching false
+            val names = context.assets.list("pulseaudio/modules").orEmpty().filter { it.endsWith(".so") }
+            if (names.isEmpty()) return@runCatching false
+            // No basta con que la carpeta exista: al actualizar la app podría
+            // conservar módulos antiguos de 4 KB junto a las nuevas jniLibs.
+            // Son tres ficheros pequeños; se refrescan al arrancar el servidor.
+            names.forEach { name ->
+                val target = AtomicFile(File(modulesDir, name))
+                val output = target.startWrite()
+                try {
+                    context.assets.open("pulseaudio/modules/$name").use { it.copyTo(output) }
+                    target.finishWrite(output)
+                } catch (error: Exception) {
+                    target.failWrite(output)
+                    throw error
                 }
-                runCatching { File(modulesDir, name).setExecutable(true, false) }
             }
-            modulesDir.listFiles()?.isNotEmpty() == true
+            names.all { File(modulesDir, it).length() > 0L }
         }.getOrDefault(false)
     }
 
