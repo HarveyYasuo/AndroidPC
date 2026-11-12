@@ -24,9 +24,11 @@ import com.harvey.pcruntimeparaandroid.data.engine.EngineRepository
 import com.harvey.pcruntimeparaandroid.data.repo.GameRepository
 import com.harvey.pcruntimeparaandroid.data.repo.SettingsRepository
 import com.harvey.pcruntimeparaandroid.data.runtime.WineManager
+import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeLog
 import com.harvey.pcruntimeparaandroid.data.scan.GameScanner
 import com.harvey.pcruntimeparaandroid.data.telemetry.TelemetryController
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.isActive
@@ -540,12 +542,13 @@ class LibraryViewModel(
      * Log completo de la sesión actual (todas las líneas, incluidas las
      * últimas). Se usa para el portapapeles; sin filtrar para no perder nada.
      */
-    fun runErrorLog(): List<String> {
-        val game = _state.value.runTarget ?: return _state.value.runLog
-        val profile = activeProfileFor(game)
-        val prefix = prefixNameFor(game, profile)
-        val persisted = wineManager.logFrom(prefix, maxLines = Int.MAX_VALUE)
-        return persisted.ifEmpty { _state.value.runLog }
+    suspend fun runErrorLog(): List<String> {
+        val snapshot = _state.value
+        val fallback = snapshot.runLog.takeLast(RuntimeLog.MAX_TAIL_LINES)
+        val game = snapshot.runTarget ?: return fallback
+        val prefix = prefixNameFor(game, activeProfileFor(game))
+        val persisted = wineManager.logFrom(prefix, maxLines = RuntimeLog.MAX_TAIL_LINES)
+        return persisted.ifEmpty { fallback }
     }
 
     /** Resumen "wine 11.0 | box64 0.4.0 | dxvk 3.0.2" para la telemetría (anónimo). */
@@ -562,8 +565,18 @@ class LibraryViewModel(
         viewModelScope.launch {
             _state.update { it.copy(runTarget = game, runLog = emptyList(), runMessage = null) }
             val prefix = prefixNameFor(game, activeProfileFor(game))
-            val lines = withContext(Dispatchers.IO) { wineManager.logFrom(prefix, 300) }
-            _state.update { it.copy(runTarget = it.runTarget, runLog = lines) }
+            try {
+                val lines = wineManager.logFrom(prefix, 300)
+                if (_state.value.runTarget?.id == game.id) {
+                    _state.update { it.copy(runLog = lines) }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (_state.value.runTarget?.id == game.id) {
+                    _state.update { it.copy(runMessage = "No se pudieron leer los registros: ${error.message}") }
+                }
+            }
         }
     }
 

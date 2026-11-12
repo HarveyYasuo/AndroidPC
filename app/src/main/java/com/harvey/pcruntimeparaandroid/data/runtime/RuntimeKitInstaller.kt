@@ -6,6 +6,10 @@ import com.harvey.pcruntimeparaandroid.data.engine.DOWNLOAD_RETRY_DELAY_MS
 import com.harvey.pcruntimeparaandroid.data.engine.EngineInstallProgress
 import com.harvey.pcruntimeparaandroid.data.engine.HTTP_PARTIAL_CONTENT
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.apache.commons.compress.archivers.ar.ArArchiveInputStream
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
@@ -45,6 +49,8 @@ class RuntimeKitInstaller(
 ) {
 
     private val cancelled = ConcurrentHashMap<String, AtomicBoolean>()
+    /** Evita que reparación y preparación de permisos recorran simultáneamente el mismo runtime. */
+    private val executableBitsMutex = Mutex()
 
     val kitMarkerFile: File get() = resolver.runtimeKitMarkerFile()
     val rootfsMarkerFile: File get() = resolver.rootfsMarkerFile()
@@ -124,22 +130,41 @@ class RuntimeKitInstaller(
      * sistemas de ficheros/extracciones pierden el bit y el execve/dlopen
      * falla con "Permission denied". Solo escanea si detecta bits perdidos.
      */
-    fun repairExecutableBits() {
-        val rootfs = resolver.rootfsDir
-        val main = File(rootfs, "usr/bin/box64")
-        val needsRepair = if (main.isFile) {
-            !main.canExecute() || File(rootfs, "usr/lib/wine/x86_64-unix/ntdll.so").takeIf { it.isFile }?.canExecute() != true
-        } else {
-            File(rootfs, "bin/sh").let { it.isFile && !it.canExecute() }
+    suspend fun repairExecutableBits() = withContext(Dispatchers.IO) {
+        executableBitsMutex.withLock {
+            val rootfs = resolver.rootfsDir
+            val main = File(rootfs, "usr/bin/box64")
+            val needsRepair = if (main.isFile) {
+                val ntdll = File(rootfs, "usr/lib/wine/x86_64-unix/ntdll.so")
+                !main.canExecute() || (ntdll.isFile && !ntdll.canExecute())
+            } else {
+                File(rootfs, "bin/sh").let { it.isFile && !it.canExecute() }
+            }
+            if (needsRepair) markExecutableBlocking(rootfs)
+            ensureActiveForRepair()
+
+            val prootDist = resolver.prootDistDir
+            if (prootTreeNeedsRepair(prootDist)) {
+                markProotTreeExecutable(prootDist)
+            }
+
+            // Wine de WineHQ extraído del .deb: el bit +x se pierde al escribir con
+            // streams, así que se restaura aquí solo si falta en los ejecutables.
+            val wineDevel = File(rootfs, "opt/wine-devel")
+            if (listOf("bin/wine", "bin/wine64", "bin/wine-preloader")
+                    .map { File(wineDevel, it) }.any { it.isFile && !it.canExecute() }) {
+                markExecutableBlocking(wineDevel)
+            }
+            // Hangover (Wine arm64): lo mismo para wine/wine-preloader.
+            val hangover = File(rootfs, "usr/lib/wine/aarch64-unix")
+            if (listOf("wine", "wine-preloader").map { File(hangover, it) }
+                    .any { it.isFile && !it.canExecute() }) {
+                markExecutableBlocking(hangover)
+            }
         }
-        if (needsRepair) runCatching { markExecutable(rootfs) }
-        runCatching { markProotTreeExecutable(resolver.prootDistDir) }
-        // Wine de WineHQ extraído del .deb: el bit +x se pierde al escribir con
-        // streams, así que se restaura aquí (barato e idempotente).
-        runCatching { markExecutable(File(rootfs, "opt/wine-devel")) }
-        // Hangover (Wine arm64): lo mismo para wine/wine-preloader.
-        runCatching { markExecutable(File(rootfs, "usr/lib/wine/aarch64-unix")) }
     }
+
+    private suspend fun ensureActiveForRepair() = currentCoroutineContext().ensureActive()
 
     /** Texto de la fase según el tipo de componente. */
     private fun targetStage(kind: RuntimeSetupComponent): String = when (kind) {
@@ -271,7 +296,7 @@ class RuntimeKitInstaller(
     //  Despliegue por tipo
     // ------------------------------------------------------------------
 
-    private fun installKit(archive: File, tmpDir: File): File {
+    private suspend fun installKit(archive: File, tmpDir: File): File {
         extract(archive, tmpDir)
         val src = tmpDir
         src.listFiles()?.forEach { child ->
@@ -297,7 +322,7 @@ class RuntimeKitInstaller(
      * El Wine del kit venía sin la parte PE (stubs de 3,5 KB); estas librerías
      * de WineHQ sí las traen completas.
      */
-    private fun installWineDeb(archive: File, tmpDir: File, subpaths: List<String>): File {
+    private suspend fun installWineDeb(archive: File, tmpDir: File, subpaths: List<String>): File {
         val rootfs = resolver.rootfsDir
         extractDebTree(archive, tmpDir, sourcePrefix = "opt/wine-devel", destRoot = rootfs, subpaths = subpaths)
         // El tar no conserva el bit +x al escribirse con streams.
@@ -310,7 +335,7 @@ class RuntimeKitInstaller(
      * (`hangover-wine` arm64 y `hangover-wowbox64`). Se extraen a `/usr` del
      * rootfs: Wine arm64 nativo + `wowbox64.dll` (backend x86/x86_64).
      */
-    private fun installHangover(archive: File, tmpDir: File): File {
+    private suspend fun installHangover(archive: File, tmpDir: File): File {
         tmpDir.mkdirs()
         val extracted = File(tmpDir, "hangover").apply { mkdirs() }
         BufferedInputStream(FileInputStream(archive)).use { ins ->
@@ -479,7 +504,7 @@ class RuntimeKitInstaller(
      * que `wineboot` lo regenere con el Wine nuevo (evita restos de DLL
      * antiguas en `system32`).
      */
-    private fun installWineAndroid(archive: File, tmpDir: File): File {
+    private suspend fun installWineAndroid(archive: File, tmpDir: File): File {
         val dest = File(resolver.rootfsDir, "opt/wine")
         dest.mkdirs()
         extract(archive, dest)
@@ -614,7 +639,7 @@ class RuntimeKitInstaller(
     /** Superpone el sistema base sin borrar la superp capa existente:
      *  los binarios del kit (usr/…) se conservan aunque se instale el
      *  rootfs después. */
-    private fun installRootfs(archive: File, tmpDir: File): File {
+    private suspend fun installRootfs(archive: File, tmpDir: File): File {
         val rootfs = resolver.rootfsDir
         // Base limpia: evita conservar un /bin o /lib reales (duplicados) de una
         // extracción previa incorrecta.
@@ -700,6 +725,17 @@ class RuntimeKitInstaller(
         findInTree(treeDir, listOf("proot", "proot-userland"))?.setExecutable(true, true)
         File(treeDir, "root/libexec/proot").listFiles()?.filter { it.isFile }?.forEach { it.setExecutable(true, true) }
         File(treeDir, "root/lib").listFiles()?.filter { it.isFile }?.forEach { it.setExecutable(true, true) }
+    }
+
+    private fun prootTreeNeedsRepair(treeDir: File): Boolean {
+        val binary = listOf(
+            File(treeDir, "root/bin/proot"),
+            File(treeDir, "root/bin/proot-userland"),
+        ).firstOrNull { it.isFile }
+        if (binary?.canExecute() == false) return true
+
+        return listOf(File(treeDir, "root/libexec/proot"), File(treeDir, "root/lib"))
+            .any { directory -> directory.listFiles()?.any { it.isFile && !it.canExecute() } == true }
     }
 
     /** Busca el primer archivo con uno de los nombres [names] bajo [dir]. */
@@ -968,17 +1004,24 @@ class RuntimeKitInstaller(
      * El barrido es idempotente: [repairExecutableBits] solo lo lanza si
      * detecta que el bit se perdió en el binario principal.
      */
-    fun markExecutable(rootfs: File) {
+    suspend fun markExecutable(rootfs: File) = withContext(Dispatchers.IO) {
+        executableBitsMutex.withLock { markExecutableBlocking(rootfs) }
+    }
+
+    private suspend fun markExecutableBlocking(rootfs: File) {
         val pending = ArrayDeque<File>()
         pending.add(rootfs)
         while (pending.isNotEmpty()) {
+            currentCoroutineContext().ensureActive()
             val dir = pending.removeLast()
             val children = dir.listFiles() ?: continue
             for (child in children) {
                 when {
                     child.isDirectory -> pending.add(child)
                     child.isFile -> {
-                        runCatching { child.setExecutable(true, true) }
+                        if (!child.setExecutable(true, true) && !child.canExecute()) {
+                            throw RuntimeKitException("No se pudo habilitar ejecución en ${child.name}")
+                        }
                     }
                 }
             }

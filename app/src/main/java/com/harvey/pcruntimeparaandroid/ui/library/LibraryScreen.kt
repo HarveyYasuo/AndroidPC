@@ -45,6 +45,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +61,10 @@ import com.harvey.pcruntimeparaandroid.ui.TgEmptyState
 import com.harvey.pcruntimeparaandroid.ui.display.GameSessionScreen
 import com.harvey.pcruntimeparaandroid.ui.files.FileManagerViewModel
 import com.harvey.pcruntimeparaandroid.ui.theme.TgColors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -73,6 +78,7 @@ fun LibraryScreen(
 ) {
     val state by viewModel.state.collectAsState()
     val context = androidx.compose.ui.platform.LocalContext.current
+    val copyLogScope = rememberCoroutineScope()
     var selectedGame by remember { mutableStateOf<GameEntity?>(null) }
     var pendingDelete by remember { mutableStateOf<GameEntity?>(null) }
 
@@ -208,19 +214,35 @@ fun LibraryScreen(
             message = state.runMessage,
             onClose = viewModel::closeRun,
             onCopyLog = {
-                val context = context
-                val lines = viewModel.runErrorLog()
-                if (lines.isEmpty()) {
-                    android.widget.Toast.makeText(context, "No hay registros relevantes aún", android.widget.Toast.LENGTH_SHORT).show()
-                    return@RunDialog
-                }
-                runCatching {
-                    val clip = android.content.ClipData.newPlainText("run_log", lines.joinToString("\n"))
-                    (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
-                        .setPrimaryClip(clip)
-                    android.widget.Toast.makeText(context, "Log copiado (${lines.size} líneas)", android.widget.Toast.LENGTH_SHORT).show()
-                }.onFailure {
-                    android.widget.Toast.makeText(context, "Error al copiar: ${it.message}", android.widget.Toast.LENGTH_SHORT).show()
+                copyLogScope.launch {
+                    try {
+                        val lines = viewModel.runErrorLog()
+                        if (lines.isEmpty()) {
+                            android.widget.Toast.makeText(
+                                context,
+                                "No hay registros relevantes aún",
+                                android.widget.Toast.LENGTH_SHORT,
+                            ).show()
+                            return@launch
+                        }
+                        val text = withContext(Dispatchers.Default) { lines.joinToString("\n") }
+                        val clip = android.content.ClipData.newPlainText("run_log", text)
+                        (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                            .setPrimaryClip(clip)
+                        android.widget.Toast.makeText(
+                            context,
+                            "Log copiado (${lines.size} líneas)",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        android.widget.Toast.makeText(
+                            context,
+                            "Error al copiar: ${error.message}",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    }
                 }
             }
         )

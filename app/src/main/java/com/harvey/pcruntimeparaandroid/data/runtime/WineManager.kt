@@ -7,6 +7,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Orquesta las operaciones de Wine/Box64 sobre PRoot:
@@ -32,6 +39,7 @@ class WineManager(
 ) {
     /** Servidor PulseAudio (AAudio) para el audio de Wine en Android. */
     private val pulseAudio = PulseAudioManager(resolver.context, resolver)
+    private val syswow64Mutex = Mutex()
 
     /** Arranca el servidor de audio (idempotente). */
     fun startAudio(): Boolean = runCatching { pulseAudio.start() }.getOrDefault(false)
@@ -402,8 +410,17 @@ class WineManager(
         prefixName: String,
         is64Bit: Boolean = true,
         onLog: (String) -> Unit = {},
+    ): Int = withContext(Dispatchers.IO) {
+        createPrefixOnIo(prefixName, is64Bit, onLog)
+    }
+
+    private suspend fun createPrefixOnIo(
+        prefixName: String,
+        is64Bit: Boolean,
+        onLog: (String) -> Unit,
     ): Int {
         runCatching { installer.repairExecutableBits() }
+            .onFailure { if (it is CancellationException) throw it }
         val r = resolvedOrThrow()
         // 32 bits → Wine arm64 de Hangover (nativo); 64 bits → Wine x86_64 + box64.
         val useHangover = !is64Bit && r.hangoverWine != null
@@ -468,6 +485,7 @@ class WineManager(
         onLog: (String) -> Unit = {},
     ): Int {
         runCatching { installer.repairExecutableBits() }
+            .onFailure { if (it is CancellationException) throw it }
         val r = resolvedOrThrow()
         val prefix = "winlator"
         val log = teeLog("wine-desktop", onLog)
@@ -702,6 +720,7 @@ class WineManager(
 
         // Repara bits +x perdidos (el rootfs pudo extraerse sin permisos).
         runCatching { installer.repairExecutableBits() }
+            .onFailure { if (it is CancellationException) throw it }
 
         // Diagnóstico host-side: ¿está completo el RootFS base?
         listOf(
@@ -920,8 +939,22 @@ class WineManager(
         dllOverrides: List<String> = emptyList(),
         displayConfig: DisplayConfig? = null,
         onLog: (String) -> Unit = {},
+    ): Int = withContext(Dispatchers.IO) {
+        runGameOnIo(prefixName, exeHost, args, profile, is64Bit, dllOverrides, displayConfig, onLog)
+    }
+
+    private suspend fun runGameOnIo(
+        prefixName: String,
+        exeHost: File,
+        args: List<String>,
+        profile: GameProfileEntity?,
+        is64Bit: Boolean,
+        dllOverrides: List<String>,
+        displayConfig: DisplayConfig?,
+        onLog: (String) -> Unit,
     ): Int {
         runCatching { installer.repairExecutableBits() }
+            .onFailure { if (it is CancellationException) throw it }
         val r = resolvedOrThrow()
         val useHangover = !is64Bit && r.hangoverWine != null
         val name = if (useHangover) "$prefixName-a64" else prefixName
@@ -937,7 +970,7 @@ class WineManager(
         runCatching { disableWrongArchRedistDlls(exeHost, log) }
             .onFailure { log("[SANITIZE] no se pudo analizar la carpeta del juego: ${it.message}") }
         runCatching { ensureDosDevices(resolver.prefixDir(name)) }
-        runCatching { ensureSyswow64(resolver.prefixDir(name), log) }
+        ensureSyswow64(resolver.prefixDir(name), log)
 
         // 64 bits → Wine x86_64 bajo FEX (o box64); 32 bits → Wine arm64 Hangover.
         val emulator = if (is64Bit) (r.box64 ?: r.fex) else (r.box86 ?: r.fex ?: r.box64)
@@ -1003,6 +1036,7 @@ class WineManager(
      */
     suspend fun testWine(onLog: (String) -> Unit = {}): Int {
         runCatching { installer.repairExecutableBits() }
+            .onFailure { if (it is CancellationException) throw it }
         val r = resolvedOrThrow()
         val log = teeLog(TEST_PREFIX, onLog)
 
@@ -1089,6 +1123,18 @@ class WineManager(
         profile: GameProfileEntity? = null,
         displayConfig: DisplayConfig? = null,
         onLog: (String) -> Unit = {},
+    ): Int = withContext(Dispatchers.IO) {
+        launchGameOnIo(prefixName, exeHost, is64Bit, args, profile, displayConfig, onLog)
+    }
+
+    private suspend fun launchGameOnIo(
+        prefixName: String,
+        exeHost: File,
+        is64Bit: Boolean,
+        args: List<String>,
+        profile: GameProfileEntity?,
+        displayConfig: DisplayConfig?,
+        onLog: (String) -> Unit,
     ): Int {
         val engine = resolve()
         // 32 bits con Hangover usa un prefijo propio (Wine arm64 distinto).
@@ -1354,21 +1400,34 @@ class WineManager(
      * si está vacío. Sin esto, Wine no puede cargar el `kernel32.dll` de 32 bits
      * (WoW64) y los juegos i386 fallan con `c0000135`.
      */
-    private fun ensureSyswow64(prefixHost: File, log: (String) -> Unit) {
-        val sysWow = File(prefixHost, "drive_c/windows/syswow64")
-        if (sysWow.isDirectory && sysWow.listFiles()?.isNotEmpty() == true) return
-        val i386 = File(resolver.rootfsDir, "opt/wine/lib/wine/i386-windows")
-        if (!i386.isDirectory) return
-        runCatching {
+    private suspend fun ensureSyswow64(prefixHost: File, log: (String) -> Unit) = withContext(Dispatchers.IO) {
+        syswow64Mutex.withLock {
+            coroutineContext.ensureActive()
+            val sysWow = File(prefixHost, "drive_c/windows/syswow64")
+            val i386 = File(resolver.rootfsDir, "opt/wine/lib/wine/i386-windows")
+            if (!i386.isDirectory) return@withLock
+            val sources = i386.listFiles()?.filter { it.isFile }.orEmpty()
+            if (sources.isEmpty()) return@withLock
             sysWow.mkdirs()
-            var n = 0
-            i386.listFiles()?.forEach { f ->
-                if (f.isFile) {
-                    runCatching { f.copyTo(File(sysWow, f.name), overwrite = true) }.onSuccess { n++ }
+            var copied = 0
+            var failed = 0
+            for (source in sources) {
+                coroutineContext.ensureActive()
+                val target = File(sysWow, source.name)
+                if (target.isFile && target.length() == source.length()) continue
+                try {
+                    source.copyTo(target, overwrite = true)
+                    copied++
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failed++
+                    log("[WOW64] no se pudo copiar ${source.name}: ${e.message}")
                 }
             }
-            log("[WOW64] syswow64 poblado con $n DLL de i386-windows")
-        }.onFailure { log("[WOW64] no se pudo poblar syswow64: ${it.message}") }
+            if (failed == 0) log("[WOW64] syswow64 listo: ${sources.size} DLL (${copied} copiadas)")
+            else log("[WOW64] syswow64 incompleto: ${sources.size - failed}/${sources.size} DLL disponibles")
+        }
     }
 
     /**
@@ -1474,7 +1533,7 @@ class WineManager(
     }
 
     /** Últimas líneas del log persistente de un prefix. */
-    fun logFrom(prefixName: String, maxLines: Int = 300): List<String> =
+    suspend fun logFrom(prefixName: String, maxLines: Int = 300): List<String> =
         RuntimeLog.tail(resolver.logFileFor(prefixName), maxLines)
 
     /**

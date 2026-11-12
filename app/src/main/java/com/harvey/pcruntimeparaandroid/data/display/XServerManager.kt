@@ -6,6 +6,7 @@ import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeLog
 import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeResolver
 import com.harvey.pcruntimeparaandroid.data.runtime.WineManager
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -135,9 +136,13 @@ class XServerManager(
         } else {
             val died = !launched.isAlive
             stop()
-            val tail = runCatching {
+            val tail = try {
                 RuntimeLog.tail(resolver.logFileFor("xserver"), 12).joinToString(" | ")
-            }.getOrDefault("")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                ""
+            }
             val suffix = if (tail.isBlank()) "" else " Xvfb: $tail"
             Log.w(TAG, "Xvfb no listo (died=$died). cola: $tail")
             _state.value = XServerState.Failed(
