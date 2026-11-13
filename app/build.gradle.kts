@@ -88,8 +88,8 @@ android {
         // (PRoot/Box64/Xvfb) empaquetados en jniLibs y bindeados a /usr/bin, y
         // (2) Wine 10.10 recompilado (fallback anónimo en virtual.c). Ver docs.
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.3.4"
+        versionCode = 16
+        versionName = "0.3.5"
         // Recomendador de motores con DeepSeek: una sola llamada por dispositivo.
         // La clave vive en `deepseek.properties` (no versionado) o en el entorno.
         buildConfigField("String", "DEEPSEEK_API_KEY", "\"${deepseekSecret("DEEPSEEK_API_KEY")}\"")
