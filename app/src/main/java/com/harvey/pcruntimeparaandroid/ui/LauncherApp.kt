@@ -141,6 +141,7 @@ fun LauncherApp(container: AppContainer) {
     val libraryViewModel: com.harvey.pcruntimeparaandroid.ui.library.LibraryViewModel =
         viewModel(factory = com.harvey.pcruntimeparaandroid.ui.library.LibraryViewModel.Factory)
     val libraryState by libraryViewModel.state.collectAsState()
+    val editorActive = libraryState.controlsGame != null
 
     // Instalación automática del runtime (RootFS → PRoot → Wine/Box64 → apt →
     // motores). Se lanza desde el botón de arquitectura de la barra superior.
@@ -153,7 +154,7 @@ fun LauncherApp(container: AppContainer) {
     //   3) vuelve a la pestaña Juegos. En sesión de juego manda su propio
     //   BackHandler (minimizar), por eso aquí se desactiva con `gameActive`.
     androidx.activity.compose.BackHandler(
-        enabled = !gameActive &&
+        enabled = !gameActive && !editorActive &&
             (filesOpen || controlsOpen || searchActive || tab != TgTab.JUEGOS),
     ) {
         when {
@@ -187,7 +188,7 @@ fun LauncherApp(container: AppContainer) {
             // los Scaffold y la navegación inferior no dupliquen el espacio.
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
-        if (!gameActive) {
+        if (!gameActive && !editorActive) {
             TgTopBar(
                 title = "AndroidPC",
                 searchActive = searchActive,
@@ -278,7 +279,7 @@ fun LauncherApp(container: AppContainer) {
             }
 
         }
-        if (!gameActive && !filesOpen && !controlsOpen) {
+        if (!gameActive && !editorActive && !filesOpen && !controlsOpen) {
             TgBottomNav(
                 current = tab,
                 onSelect = { tab = it },
