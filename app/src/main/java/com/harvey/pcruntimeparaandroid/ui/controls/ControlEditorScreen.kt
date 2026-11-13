@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -43,6 +44,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -62,6 +64,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
@@ -109,6 +112,7 @@ fun ControlEditorScreen(
     var playing by remember(game.id) { mutableStateOf(false) }
     var selectedId by remember(game.id) { mutableStateOf<String?>(null) }
     var showGamepad by remember(game.id) { mutableStateOf(false) }
+    var showProperties by remember(game.id) { mutableStateOf(false) }
     var lastEvent by remember(game.id) { mutableStateOf<String?>(null) }
     val bridge = remember(context) { LogInputBridge(context) }
 
@@ -144,7 +148,10 @@ fun ControlEditorScreen(
                 playing = playing,
                 onTogglePlay = {
                     playing = !playing
-                    if (playing) selectedId = null
+                    if (playing) {
+                        selectedId = null
+                        showProperties = false
+                    }
                 },
                 onCreate = { kind ->
                     val last = layout.controls.lastOrNull()
@@ -218,16 +225,40 @@ fun ControlEditorScreen(
                     if (selectedId != null) {
                         layout = layout.copy(controls = layout.controls.filter { it.id != selectedId })
                         selectedId = null
+                        showProperties = false
                     }
                 },
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
 
             if (!playing) {
-                PropPanel(layout, selectedId) { binding ->
-                    layout = layout.copy(controls = layout.controls.map {
-                        if (it.id == binding.id) binding else it
-                    })
+                val selected = layout.controls.firstOrNull { it.id == selectedId }
+                if (selected != null) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "${selected.kind.label} · ${selected.displayLabel()}",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                        )
+                        TextButton(onClick = { showProperties = true }) {
+                            Text("Propiedades")
+                        }
+                        IconButton(onClick = { selectedId = null; showProperties = false }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Deseleccionar control")
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Toca un control para seleccionarlo y arrástralo para moverlo.",
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
 
@@ -239,6 +270,17 @@ fun ControlEditorScreen(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                 )
             }
+        }
+    }
+
+    if (showProperties && !playing && selectedId != null) {
+        ModalBottomSheet(onDismissRequest = { showProperties = false }) {
+            PropPanel(layout, selectedId) { binding ->
+                layout = layout.copy(controls = layout.controls.map {
+                    if (it.id == binding.id) binding else it
+                })
+            }
+            Spacer(Modifier.height(16.dp))
         }
     }
 
@@ -273,7 +315,7 @@ private fun CreatorBar(
                 )
             } else {
                 Row(
-                    Modifier.fillMaxWidth(),
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     ControlKind.entries.forEach { kind ->
@@ -347,6 +389,7 @@ private fun CanvasArea(
     onDeleteSelected: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val density = LocalDensity.current
     BoxWithConstraints(
         modifier
             .fillMaxWidth()
@@ -370,7 +413,7 @@ private fun CanvasArea(
                     Modifier
                         .offset { IntOffset((edge * pxW).roundToInt(), 0) }
                         .width(1.dp)
-                        .height(pxH.dp)
+                        .height(with(density) { pxH.toDp() })
                         .background(Color(0x33FFFFFF)),
                 )
             }
@@ -384,7 +427,7 @@ private fun CanvasArea(
             Box(
                 Modifier
                     .offset { IntOffset((rect.left * pxW).roundToInt(), (rect.top * pxH).roundToInt()) }
-                    .size(wPx.dp, hPx.dp)
+                    .size(with(density) { wPx.toDp() }, with(density) { hPx.toDp() })
                     .then(
                         if (!playing) {
                             Modifier.pointerInput(control.id) {
@@ -701,9 +744,9 @@ private fun PropPanel(
     Card(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
         Column(
             Modifier
-                .padding(10.dp)
-                .verticalScroll(rememberScrollState())
-                .height(220.dp),
+                .padding(12.dp)
+                .heightIn(max = 480.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
