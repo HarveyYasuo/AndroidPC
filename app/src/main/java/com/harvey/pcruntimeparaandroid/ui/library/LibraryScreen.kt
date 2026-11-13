@@ -77,6 +77,15 @@ fun LibraryScreen(
     viewModel: LibraryViewModel = viewModel(factory = LibraryViewModel.Factory),
 ) {
     val state by viewModel.state.collectAsState()
+    // Editor independiente: nada de Scaffold, listas o barras debajo del lienzo.
+    state.controlsGame?.let { game ->
+        com.harvey.pcruntimeparaandroid.ui.controls.ControlEditorScreen(
+            game = game,
+            viewModel = viewModel,
+            onClose = viewModel::closeControls,
+        )
+        return
+    }
     val context = androidx.compose.ui.platform.LocalContext.current
     val copyLogScope = rememberCoroutineScope()
     var selectedGame by remember { mutableStateOf<GameEntity?>(null) }
@@ -249,13 +258,6 @@ fun LibraryScreen(
         }
     }
 
-    state.controlsGame?.let { game ->
-        com.harvey.pcruntimeparaandroid.ui.controls.ControlEditorScreen(
-            game = game,
-            viewModel = viewModel,
-            onClose = viewModel::closeControls,
-        )
-    }
 }
 
 @Composable
