@@ -35,7 +35,6 @@ import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.Surface
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
@@ -64,6 +63,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -277,7 +278,7 @@ fun ControlEditorScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            IconButton(onClick = ::saveAndExit) {
+            IconButton(onClick = { saveAndExit() }) {
                 Icon(Icons.Filled.Close, contentDescription = "Guardar y salir", tint = Color.White)
             }
             Text(
@@ -511,7 +512,6 @@ private fun CanvasArea(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    val density = LocalDensity.current
     BoxWithConstraints(
         modifier.background(Color(0xFF14141A)),
     ) {
@@ -539,6 +539,8 @@ private fun CanvasArea(
         }
 
         layout.controls.forEach { control ->
+            key(control.id) {
+            val latestControl by rememberUpdatedState(control)
             val rect = ControlPlacement.place(control, screenAspect, effectiveViewport)
             val wPx = (rect.width * pxW).coerceAtLeast(24f)
             val hPx = (rect.height * pxH).coerceAtLeast(24f)
@@ -554,8 +556,8 @@ private fun CanvasArea(
                                 var dragY = control.y
                                 detectDragGestures(
                                     onDragStart = {
-                                        dragX = control.x
-                                        dragY = control.y
+                                        dragX = latestControl.x
+                                        dragY = latestControl.y
                                         onSelect(control.id)
                                     },
                                     onDrag = { change, drag ->
@@ -592,13 +594,17 @@ private fun CanvasArea(
                             .size(22.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primary)
-                            .pointerInput(control.id) {
-                                detectDragGestures { _, drag ->
-                                    onResize(
-                                        control.id,
-                                        (control.size + drag.x / pxW).coerceIn(0.05f, 0.45f),
-                                    )
-                                }
+                            .pointerInput(control.id, pxW) {
+                                var nextSize = control.size
+                                detectDragGestures(
+                                    onDragStart = { nextSize = latestControl.size },
+                                    onDrag = { change, drag ->
+                                        change.consume()
+                                        nextSize = (nextSize + drag.x / pxW.coerceAtLeast(1))
+                                            .coerceIn(0.05f, 0.45f)
+                                        onResize(control.id, nextSize)
+                                    },
+                                )
                             },
                     )
                     IconButton(
@@ -611,6 +617,7 @@ private fun CanvasArea(
                     }
                 }
             }
+        }
         }
     }
 }
