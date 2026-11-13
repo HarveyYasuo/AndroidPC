@@ -30,29 +30,23 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Gamepad
-import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -540,7 +534,7 @@ private fun CanvasArea(
 
         layout.controls.forEach { control ->
             key(control.id) {
-            val latestControl by rememberUpdatedState(control)
+                val latestControl by rememberUpdatedState(control)
             val rect = ControlPlacement.place(control, screenAspect, effectiveViewport)
             val wPx = (rect.width * pxW).coerceAtLeast(24f)
             val hPx = (rect.height * pxH).coerceAtLeast(24f)
@@ -600,7 +594,13 @@ private fun CanvasArea(
                                     onDragStart = { nextSize = latestControl.size },
                                     onDrag = { change, drag ->
                                         change.consume()
-                                        nextSize = (nextSize + drag.x / pxW.coerceAtLeast(1))
+                                        val sizeUnit = when (control.zone) {
+                                            ControlZone.SCREEN -> pxH.coerceAtLeast(1).toFloat()
+                                            ControlZone.LEFT_BAND, ControlZone.RIGHT_BAND ->
+                                                (bandFraction * pxW).coerceAtLeast(1f)
+                                            ControlZone.BOTTOM_BAR -> pxW.coerceAtLeast(1).toFloat()
+                                        }
+                                        nextSize = (nextSize + drag.x / sizeUnit)
                                             .coerceIn(0.05f, 0.45f)
                                         onResize(control.id, nextSize)
                                     },
@@ -1063,7 +1063,7 @@ private fun GamepadDialog(
             Column(
                 Modifier
                     .verticalScroll(rememberScrollState())
-                    .height(360.dp),
+                    .heightIn(max = 260.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
