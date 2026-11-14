@@ -1,8 +1,8 @@
 //! Native Steam Lite bridge. Optional QR authentication is entirely
 //! opt-in and ephemeral; no passwords or tokens are persisted.
 pub mod auth;
-pub mod downloads;
 pub mod depot;
+pub mod downloads;
 pub mod memory;
 pub mod transfer_budget;
 
