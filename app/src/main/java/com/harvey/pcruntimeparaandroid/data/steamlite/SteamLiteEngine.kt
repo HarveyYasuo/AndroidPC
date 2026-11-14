@@ -204,6 +204,7 @@ object SteamLiteEngine {
         }.getOrElse {
             SteamLiteDownloadPlan(errorCode = "JNI_PREFLIGHT")
         }
+    }
 
     /** Read-only network lookup. No files are downloaded or modified. */
     fun startDepotDiscovery(appId: Long): Boolean {
@@ -274,6 +275,5 @@ object SteamLiteEngine {
         if (loadResult.isSuccess) {
             runCatching { SteamLiteBridge().nativeDepotDiscoveryCancel() }
         }
-    }
     }
 }
