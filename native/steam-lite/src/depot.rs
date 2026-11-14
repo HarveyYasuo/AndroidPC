@@ -7,6 +7,7 @@
 
 use crate::auth;
 use serde::Serialize;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -14,6 +15,33 @@ use steamroom::apps::AppDetails;
 use steamroom::depot::AppId;
 use steamroom_client::login::LoginBuilder;
 use tokio::sync::oneshot;
+
+// These fixed markers contain no Steam credentials, QR codes, URLs or
+// untrusted server messages. They make native crashes diagnosable via
+// adb logcat -s SteamLitePICS:I AndroidRuntime:E libc:F.
+#[cfg(target_os = "android")]
+#[link(name = "log")]
+extern "C" {
+    fn __android_log_write(priority: i32, tag: *const std::ffi::c_char, text: *const std::ffi::c_char) -> i32;
+}
+
+#[cfg(target_os = "android")]
+fn diag(message: &'static [u8]) {
+    // Every caller passes a fixed, NUL-terminated byte literal.
+    if message.last() != Some(&0) {
+        return;
+    }
+    unsafe {
+        __android_log_write(
+            4, // ANDROID_LOG_INFO
+            b"SteamLitePICS\0".as_ptr().cast(),
+            message.as_ptr().cast(),
+        );
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn diag(_message: &'static [u8]) {}
 
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(45);
 const PICS_TIMEOUT: Duration = Duration::from_secs(45);
@@ -122,6 +150,7 @@ pub fn snapshot_json() -> String {
 /// The UI calls this ONLY after successful 2A preflight and user action.
 /// Failure does not expose whether the account possesses any specific token.
 pub fn begin(app_id: u32) -> bool {
+    diag(b"PICS_START_REQUESTED\0");
     let credential = match auth::active_depot_credential(app_id) {
         Some(value) => value,
         None => {
@@ -134,6 +163,7 @@ pub fn begin(app_id: u32) -> bool {
                 error_code: Some("AUTHENTICATED_LIBRARY_REQUIRED"),
                 ..DepotSnapshot::default()
             };
+            diag(b"PICS_NO_SESSION\0");
             return false;
         }
     };
@@ -167,13 +197,24 @@ pub fn begin(app_id: u32) -> bool {
     let worker = thread::Builder::new()
         .name("steam-lite-pics".to_owned())
         .spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build();
-            match runtime {
-                Ok(rt) => rt.block_on(discover(state, generation, app_id, credential, stop_rx)),
-                Err(_) => fail(&state, generation, "RUNTIME_INIT"),
+            diag(b"PICS_WORKER_STARTED\0");
+            let panic_state = Arc::clone(&state);
+            let completed = catch_unwind(AssertUnwindSafe(|| {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build();
+                match runtime {
+                    Ok(rt) => rt.block_on(discover(state, generation, app_id, credential, stop_rx)),
+                    Err(_) => fail(&state, generation, "RUNTIME_INIT"),
+                }
+            }));
+            if completed.is_err() {
+                // Do not let a Rust panic abort AndroidPC: report a stable
+                // code without forwarding any untrusted panic payload.
+                diag(b"PICS_WORKER_PANIC\0");
+                fail(&panic_state, generation, "PICS_WORKER_PANIC");
             }
+            diag(b"PICS_WORKER_DONE\0");
         });
 
     match worker {
@@ -244,6 +285,7 @@ async fn discover(
     credential: auth::DepotCredential,
     mut stop: oneshot::Receiver<()>,
 ) {
+    diag(b"PICS_TOKEN_LOGIN_BEGIN\0");
     let login = LoginBuilder::new()
         .device_name("AndroidPC Steam Lite")
         .with_refresh_token(credential.account_name, credential.refresh_token)
@@ -255,14 +297,25 @@ async fn discover(
         result = tokio::time::timeout(LOGIN_TIMEOUT, login) => {
             match result {
                 Ok(Ok(client)) => client,
-                Ok(Err(_)) => { fail(&state, generation, "TOKEN_LOGIN_FAILED"); return; },
-                Err(_) => { fail(&state, generation, "TOKEN_LOGIN_TIMEOUT"); return; },
+                Ok(Err(_)) => {
+                    diag(b"PICS_TOKEN_LOGIN_FAILED\0");
+                    fail(&state, generation, "TOKEN_LOGIN_FAILED");
+                    return;
+                },
+                Err(_) => {
+                    diag(b"PICS_TOKEN_LOGIN_TIMEOUT\0");
+                    fail(&state, generation, "TOKEN_LOGIN_TIMEOUT");
+                    return;
+                },
             }
         }
     };
+    diag(b"PICS_TOKEN_LOGIN_OK\0");
     if !auth::library_contains(app_id) {
+        diag(b"PICS_SESSION_ENDED\0");
         return;
     }
+    diag(b"PICS_METADATA_BEGIN\0");
     publish(&state, generation, |s| s.phase = "querying_pics");
 
     let details = tokio::select! {
@@ -271,14 +324,23 @@ async fn discover(
         result = tokio::time::timeout(PICS_TIMEOUT, logged_in.app_details(AppId(app_id))) => {
             match result {
                 Ok(Ok(value)) => value,
-                Ok(Err(_)) => { fail(&state, generation, "PICS_REQUEST_FAILED"); return; },
-                Err(_) => { fail(&state, generation, "PICS_REQUEST_TIMEOUT"); return; },
+                Ok(Err(_)) => {
+                    diag(b"PICS_REQUEST_FAILED\0");
+                    fail(&state, generation, "PICS_REQUEST_FAILED");
+                    return;
+                },
+                Err(_) => {
+                    diag(b"PICS_REQUEST_TIMEOUT\0");
+                    fail(&state, generation, "PICS_REQUEST_TIMEOUT");
+                    return;
+                },
             }
         }
     };
     if !auth::library_contains(app_id) {
         return;
     }
+    diag(b"PICS_METADATA_OK\0");
     let (depots, truncated) = to_depot_info(&details);
     publish(&state, generation, |s| {
         s.phase = "ready";
@@ -286,6 +348,7 @@ async fn discover(
         s.truncated = truncated;
         s.error_code = None;
     });
+    diag(b"PICS_RESULT_PUBLISHED\0");
     // The temporary Steamroom CM connection is dropped immediately.
     // No credentials, depot key, or manifest body is returned over JNI.
 }
