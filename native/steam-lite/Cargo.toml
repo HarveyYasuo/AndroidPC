@@ -1,6 +1,6 @@
 [package]
 name = "steam-lite-core"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 description = "Experimental ARM64 Steam Lite with optional Android Keystore saved sessions"
 publish = false
@@ -29,5 +29,8 @@ tempfile = "3"
 opt-level = "s"
 lto = "thin"
 codegen-units = 1
-panic = "abort"
+# A Rust panic on the PICS background worker must not abort the whole
+# Android process. Explicit catch_unwind maps it to a stable UI error.
+# SIGSEGV, SIGABRT from native code and Android OOM remain uncatchable.
+panic = "unwind"
 strip = "symbols"
