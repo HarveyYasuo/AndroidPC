@@ -83,12 +83,20 @@ jobs:
         with:
           distribution: temurin
           java-version: "25"
-      - name: Install Android SDK API 37
+      - name: Install Android SDK for QA compile
         shell: bash
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | head -n 1)"
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-37" "build-tools;36.0.0"
+          # API 37 is currently a preview SDK and may be absent from the
+          # default stable channel on the hosted runner.
+          if "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=3 --install "platforms;android-37" "build-tools;37.0.0"; then
+            echo "QA compiled using SDK 37."
+          else
+            echo "::warning::SDK 37 unavailable in CI; compile-check Kotlin against SDK 36 only."
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-36" "build-tools;36.0.0"
+            sed -i 's/version = release(37)/version = release(36)/' app/build.gradle.kts
+          fi
       - name: Fetch ARM64 library from current CI run
         uses: actions/download-artifact@v4
         with:
