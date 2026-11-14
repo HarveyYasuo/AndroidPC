@@ -22,6 +22,14 @@ internal class SteamLiteBridge {
     external fun nativeDepotDiscoveryStart(appId: Long): Boolean
     external fun nativeDepotDiscoverySnapshot(): String
     external fun nativeDepotDiscoveryCancel()
+    external fun nativeCdnPilotStart(
+        appId: Long,
+        depotId: Long,
+        privateFilesDir: String,
+        availableBytes: Long,
+    ): Boolean
+    external fun nativeCdnPilotSnapshot(): String
+    external fun nativeCdnPilotCancel()
 }
 
 data class SteamLiteProbe(
@@ -71,6 +79,17 @@ data class SteamLiteDepotSnapshot(
     val branch: String = "public",
     val depots: List<SteamLiteDepot> = emptyList(),
     val truncated: Boolean = false,
+    val errorCode: String? = null,
+)
+
+/** Native-only pilot downloads one integrity-verified file, not an entire game. */
+data class SteamLiteCdnPilotState(
+    val phase: String = "idle",
+    val appId: Long = 0,
+    val depotId: Long = 0,
+    val fileName: String? = null,
+    val totalBytes: Long = 0,
+    val verifiedBytes: Long = 0,
     val errorCode: String? = null,
 )
 
@@ -152,7 +171,7 @@ object SteamLiteEngine {
                     }
                     append("Límite de buffer experimental: ")
                     append(chunkKiB)
-                    append(" KiB. Autenticación QR y reanudación segura experimentales; descargas pendientes.")
+                    append(" KiB. Descarga CDN de un archivo de prueba disponible; instalación completa pendiente.")
                 },
             )
         }.getOrElse { error ->
@@ -338,6 +357,55 @@ object SteamLiteEngine {
     fun cancelDepotDiscovery() {
         if (loadResult.isSuccess) {
             runCatching { SteamLiteBridge().nativeDepotDiscoveryCancel() }
+        }
+    }
+
+    /** App-private, explicit one-file CDN pilot; never accesses Wine prefixes. */
+    fun startCdnPilot(context: Context, appId: Long, depotId: Long): Boolean {
+        if (loadResult.isFailure) return false
+        val bridge = SteamLiteBridge()
+        val tlsReady = runCatching {
+            bridge.nativePICSVerifierInit(context.applicationContext)
+        }.getOrDefault(false)
+        if (!tlsReady) return false
+        val root = context.applicationContext.filesDir
+        return runCatching {
+            bridge.nativeCdnPilotStart(
+                appId = appId,
+                depotId = depotId,
+                privateFilesDir = root.absolutePath,
+                availableBytes = root.usableSpace,
+            )
+        }.getOrDefault(false)
+    }
+
+    fun cdnPilotSnapshot(): SteamLiteCdnPilotState {
+        if (loadResult.isFailure) {
+            return SteamLiteCdnPilotState(phase = "error", errorCode = "NATIVE_MISSING")
+        }
+        return runCatching {
+            val root = JSONObject(SteamLiteBridge().nativeCdnPilotSnapshot())
+            SteamLiteCdnPilotState(
+                phase = root.optString("phase", "error"),
+                appId = root.optLong("appId", 0),
+                depotId = root.optLong("depotId", 0),
+                fileName = root.optString("fileName").takeIf {
+                    !root.isNull("fileName") && it.isNotBlank()
+                },
+                totalBytes = root.optLong("totalBytes", 0),
+                verifiedBytes = root.optLong("verifiedBytes", 0),
+                errorCode = root.optString("errorCode").takeIf {
+                    !root.isNull("errorCode") && it.isNotBlank()
+                },
+            )
+        }.getOrElse {
+            SteamLiteCdnPilotState(phase = "error", errorCode = "JNI_CDN_SNAPSHOT")
+        }
+    }
+
+    fun cancelCdnPilot() {
+        if (loadResult.isSuccess) {
+            runCatching { SteamLiteBridge().nativeCdnPilotCancel() }
         }
     }
 }
