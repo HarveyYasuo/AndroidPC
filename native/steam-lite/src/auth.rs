@@ -84,7 +84,9 @@ fn controller() -> &'static Mutex<Controller> {
 
 // Recover a poisoned lock after an unexpected panic; never panic over JNI.
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn change(
@@ -120,7 +122,11 @@ pub fn snapshot_json() -> String {
 /// The caller must not display success until the snapshot phase actually changes.
 pub fn begin_qr() -> bool {
     let mut service = lock(controller());
-    if service.worker.as_ref().is_some_and(|worker| !worker.is_finished()) {
+    if service
+        .worker
+        .as_ref()
+        .is_some_and(|worker| !worker.is_finished())
+    {
         return false;
     }
     if let Some(worker) = service.worker.take() {
@@ -324,7 +330,10 @@ mod tests {
             account_name: Some("tester".into()),
             steam_id: Some("76561197960265728".into()),
             owned_count: Some(1),
-            games: vec![GamePreview { app_id: 42, name: "Example".into() }],
+            games: vec![GamePreview {
+                app_id: 42,
+                name: "Example".into(),
+            }],
             error_code: None,
         };
         let json = serde_json::to_string(&example).unwrap();
