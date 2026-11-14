@@ -34,7 +34,7 @@ try {
     }
 
     Write-Host "[Steam Lite] Compilando ARM64 para Android API 26..."
-    & cargo ndk -t arm64-v8a -p 26 -o $jniOutput build --release
+    & cargo ndk -t arm64-v8a -P 26 -o $jniOutput build --release
     if ($LASTEXITCODE -ne 0) {
         throw "Fallo la compilación ARM64. Comprueba ANDROID_NDK_HOME y el Android NDK."
     }
