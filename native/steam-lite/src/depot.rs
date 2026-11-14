@@ -148,7 +148,11 @@ pub fn public_manifest_id(app_id: u32, depot_id: u32) -> Option<u64> {
     if state.snapshot.phase != "ready" || state.snapshot.app_id != app_id {
         return None;
     }
-    state.snapshot.depots.iter().find(|d| d.depot_id == depot_id)
+    state
+        .snapshot
+        .depots
+        .iter()
+        .find(|d| d.depot_id == depot_id)
         .and_then(|d| d.manifest_id.parse::<u64>().ok())
 }
 
