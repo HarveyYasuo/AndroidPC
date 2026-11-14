@@ -93,11 +93,7 @@ fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn publish(
-    state: &Arc<Mutex<State>>,
-    generation: u64,
-    update: impl FnOnce(&mut DepotSnapshot),
-) {
+fn publish(state: &Arc<Mutex<State>>, generation: u64, update: impl FnOnce(&mut DepotSnapshot)) {
     let mut current = lock(state);
     if current.generation == generation {
         update(&mut current.snapshot);
@@ -175,13 +171,7 @@ pub fn begin(app_id: u32) -> bool {
                 .enable_all()
                 .build();
             match runtime {
-                Ok(rt) => rt.block_on(discover(
-                    state,
-                    generation,
-                    app_id,
-                    credential,
-                    stop_rx,
-                )),
+                Ok(rt) => rt.block_on(discover(state, generation, app_id, credential, stop_rx)),
                 Err(_) => fail(&state, generation, "RUNTIME_INIT"),
             }
         });
@@ -217,9 +207,11 @@ fn to_depot_info(details: &AppDetails) -> (Vec<DepotInfo>, bool) {
     let mut truncated = false;
     for depot in &details.depots {
         let windows_or_unrestricted = depot.config.os_list.is_empty()
-            || depot.config.os_list.iter().any(|platform| {
-                platform.eq_ignore_ascii_case("windows")
-            });
+            || depot
+                .config
+                .os_list
+                .iter()
+                .any(|platform| platform.eq_ignore_ascii_case("windows"));
         if !windows_or_unrestricted {
             continue;
         }
