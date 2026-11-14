@@ -79,7 +79,7 @@ object SteamLiteEngine {
                     }
                     append("Límite de buffer experimental: ")
                     append(chunkKiB)
-                    append(" KiB. Autenticación y descarga aún no implementadas.")
+                    append(" KiB. Autenticación QR experimental disponible; descargas pendientes.")
                 },
             )
         }.getOrElse { error ->
@@ -90,6 +90,7 @@ object SteamLiteEngine {
                     "). Comprueba la arquitectura y la versión del APK.",
             )
         }
+    }
 
     // The QR URL is a short-lived login challenge. Never print/store snapshots.
     fun startQrSession(): Boolean {
@@ -137,6 +138,5 @@ object SteamLiteEngine {
         if (loadResult.isSuccess) {
             runCatching { SteamLiteBridge().nativeAuthCancel() }
         }
-    }
     }
 }
