@@ -140,6 +140,18 @@ fn fail(state: &Arc<Mutex<State>>, generation: u64, code: &'static str) {
     });
 }
 
+/// Manifest candidate previously obtained by an explicit, successful PICS lookup.
+/// It is checked again against Steam on each CDN pilot request.
+pub fn public_manifest_id(app_id: u32, depot_id: u32) -> Option<u64> {
+    let service = lock(controller());
+    let state = lock(&service.state);
+    if state.snapshot.phase != "ready" || state.snapshot.app_id != app_id {
+        return None;
+    }
+    state.snapshot.depots.iter().find(|d| d.depot_id == depot_id)
+        .and_then(|d| d.manifest_id.parse::<u64>().ok())
+}
+
 pub fn snapshot_json() -> String {
     let current = {
         let service = lock(controller());
@@ -245,6 +257,10 @@ pub fn cancel() {
         let _ = tx.send(());
     }
     // Avoid joining on Android's UI thread.
+    drop(service);
+    // A new account, cancelled PICS flow or sign-out must not leave a CDN
+    // transfer attached to stale authorization.
+    crate::cdn_pilot::cancel();
 }
 
 fn to_depot_info(details: &AppDetails) -> (Vec<DepotInfo>, bool) {
