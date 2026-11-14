@@ -18,7 +18,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +49,8 @@ internal fun SteamLiteAuthenticationCard() {
     val context = androidx.compose.ui.platform.LocalContext.current
     var auth by remember { mutableStateOf(SteamLiteAuthState()) }
     var actionError by remember { mutableStateOf<String?>(null) }
+    var initializingVault by remember { mutableStateOf(true) }
+    var storedSessionAvailable by remember { mutableStateOf(false) }
     var selectedGame by remember { mutableStateOf<SteamLiteGamePreview?>(null) }
     var menuExpanded by remember { mutableStateOf(false) }
     var downloadPlan by remember { mutableStateOf<SteamLiteDownloadPlan?>(null) }
@@ -63,9 +64,30 @@ internal fun SteamLiteAuthenticationCard() {
         }
     }
 
-    // Native worker is cancelled when leaving this screen.
-    DisposableEffect(Unit) {
-        onDispose { SteamLiteEngine.cancelQrSession() }
+    // Switching to Steam Mobile or WhatsApp must not cancel the pending QR
+    // challenge. The worker continues for at most its native timeout and
+    // seals the token directly from its background thread after approval.
+    LaunchedEffect(Unit) {
+        val initial = withContext(Dispatchers.IO) {
+            val configured = SteamLiteEngine.configureVault(context)
+            val saved = SteamLiteEngine.hasSavedSession(context)
+            val alreadyRunning = SteamLiteEngine.authSnapshot().phase != "idle"
+            val resumed = if (configured && saved && !alreadyRunning) {
+                SteamLiteEngine.resumeSavedSession(context)
+            } else false
+            Triple(configured, saved, resumed)
+        }
+        storedSessionAvailable = initial.second
+        initializingVault = false
+        if (!initial.first) {
+            actionError = "No se pudo preparar Android Keystore. " +
+                "El QR puede funcionar, pero la sesión no quedará guardada."
+        } else if (initial.second && !initial.third &&
+            SteamLiteEngine.authSnapshot().phase == "idle"
+        ) {
+            actionError = "No se pudo recuperar la sesión cifrada. " +
+                "Puedes iniciar Steam Guard nuevamente o borrar la sesión anterior."
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -80,7 +102,7 @@ internal fun SteamLiteAuthenticationCard() {
     }
 
     val active = auth.phase in setOf(
-        "connecting", "waiting_for_scan", "waiting_for_guard",
+        "connecting", "restoring_session", "waiting_for_scan", "waiting_for_guard",
         "library_loading", "ready", "library_unavailable", "disconnected",
     )
     val qrImage = remember(auth.qrUrl) {
@@ -94,8 +116,9 @@ internal fun SteamLiteAuthenticationCard() {
         ) {
             Text("Steam Lite Authentication — Fase 1", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Inicio de sesión experimental mediante Steam CM. No pide contraseñas, " +
-                    "no inicia Wine/Box64 y no almacena tokens ni el QR en disco.",
+                "La sesión se guarda cifrada con Android Keystore para reutilizarla " +
+                    "durante las pruebas. No guardamos la contraseña ni el QR. " +
+                    "Steam puede exigir Steam Guard de nuevo si revoca el token.",
                 style = MaterialTheme.typography.bodySmall,
             )
             Text(
@@ -104,30 +127,64 @@ internal fun SteamLiteAuthenticationCard() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (!active) {
+            if (initializingVault) {
+                Text("Comprobando sesión cifrada...")
+            } else if (!active) {
                 Button(onClick = {
                     actionError = null
                     scope.launch {
                         val started = withContext(Dispatchers.IO) {
-                            SteamLiteEngine.startQrSession()
+                            SteamLiteEngine.configureVault(context) &&
+                                SteamLiteEngine.startQrSession()
                         }
                         if (!started) {
-                            actionError = "No se pudo iniciar QR. Si acabas de cancelar, reinténtalo."
+                            actionError = "No se pudo iniciar QR. Reinténtalo."
                         }
                     }
                 }) { Text("Iniciar sesión con QR de Steam Guard") }
+                if (storedSessionAvailable) {
+                    OutlinedButton(onClick = {
+                        actionError = null
+                        scope.launch {
+                            val resumed = withContext(Dispatchers.IO) {
+                                SteamLiteEngine.resumeSavedSession(context)
+                            }
+                            if (!resumed) {
+                                actionError = "No se pudo reanudar. " +
+                                    "Es posible que el token ya no sea válido."
+                            }
+                        }
+                    }) { Text("Reintentar sesión guardada") }
+                }
             } else {
-                OutlinedButton(onClick = {
-                    SteamLiteEngine.cancelQrSession()
-                    auth = SteamLiteAuthState()
-                    actionError = null
-                }) { Text("Cerrar sesión de prueba / cancelar") }
+                if (auth.phase == "ready" || auth.phase == "library_unavailable" ||
+                    auth.phase == "disconnected"
+                ) {
+                    OutlinedButton(onClick = {
+                        scope.launch {
+                            val cleared = withContext(Dispatchers.IO) {
+                                SteamLiteEngine.logoutAndForget(context)
+                            }
+                            auth = SteamLiteAuthState()
+                            storedSessionAvailable = false
+                            actionError = if (cleared) null
+                                else "No se pudo borrar el token cifrado. Comprueba el almacén."
+                        }
+                    }) { Text("Cerrar sesión y borrar credencial") }
+                } else {
+                    OutlinedButton(onClick = {
+                        SteamLiteEngine.cancelQrSession()
+                        auth = SteamLiteAuthState()
+                        actionError = null
+                    }) { Text("Cancelar intento") }
+                }
             }
 
             if (auth.phase != "idle") {
                 Text(
                     when (auth.phase) {
                         "connecting" -> "Conectando con Steam..."
+                        "restoring_session" -> "Reanudando sesión cifrada sin QR..."
                         "waiting_for_scan" -> "Escanea el QR con Steam Mobile y aprueba la sesión."
                         "waiting_for_guard" -> "Confirma el acceso mediante Steam Guard."
                         "library_loading" -> "Autenticado. Solicitando biblioteca..."
@@ -160,6 +217,18 @@ internal fun SteamLiteAuthenticationCard() {
             }
 
             auth.accountName?.let { Text("Cuenta: $it") }
+            if (auth.phase == "ready") {
+                Text(
+                    if (auth.sessionSaved) {
+                        "Sesión cifrada guardada. En próximas pruebas no necesitarás QR " +
+                            "mientras Steam mantenga válido el token."
+                    } else {
+                        "No se pudo guardar la sesión. Revisa Android Keystore " +
+                            "antes de cerrar la aplicación."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             auth.ownedCount?.let { Text("Juegos reportados: $it") }
             if (auth.games.isNotEmpty()) {
                 Text("Vista previa de biblioteca", style = MaterialTheme.typography.titleSmall)
@@ -297,8 +366,9 @@ internal fun SteamLiteAuthenticationCard() {
             }
             actionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Text(
-                "Tokens solo en memoria durante la sesión. " +
-                    "Descargas y reanudación de sesión aún no implementadas.",
+                "El refresh token queda cifrado en el almacenamiento privado " +
+                    "del dispositivo; la sesión en ejecución sigue en Rust. " +
+                    "Las descargas de juegos todavía no están implementadas.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
