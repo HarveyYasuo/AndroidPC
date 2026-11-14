@@ -37,6 +37,38 @@ relanzar el `Steam.exe` detectado en el prefijo compartido.
    los prefijos, partidas y biblioteca no se borraron. No probar una
    reinstalación de Wine que pueda borrar `drive_c` sin respaldo.
 
+## Reparación HTTPS (después de probar el bootstrap de Steam)
+
+En el Galaxy A50, `bootstrap_log.txt` mostró dos intentos de
+`https://cdn.steamstatic.com/client/steam_client_win32` fallidos con
+`http error 0`. Android Chrome sí descargó el manifiesto. En ese momento
+faltaban `/usr/lib/x86_64-linux-gnu/libgnutls.so.30` y
+`/etc/ssl/certs/ca-certificates.crt` en el RootFS; no se ha probado aún
+que fueran la única causa.
+
+Desde el menú **Steam (experimental)** pulsa **Reparar HTTPS de Steam**.
+La acción realiza solamente:
+1. `apt-get update`
+2. `apt-get install -y --no-install-recommends ca-certificates libgnutls30t64:amd64`
+3. `update-ca-certificates`
+4. Comprueba que estén presentes ambas dependencias.
+
+Es una acción a demanda; la instalación usa paquetes de Ubuntu Noble
+oficiales. **No ejecuta `setupRootfs()`, no formatea el RootFS y no borra
+el prefijo compartido ni `steamapps`.** Un fallo de APT deja el estado
+en código de error, no un falso éxito.
+
+El log está en `files/logs/steam-https.log` y puede consultarse en CMD:
+
+```cmd
+adb shell run-as com.harvey.androidpc.debug tail -n 60 files/logs/steam-https.log
+```
+
+Si el botón termina con código 0, cerrar Steam y volver a abrirlo.
+Si persiste `http error 0`, estudiar la capa TLS de Wine (schannel),
+DNS dentro de PRoot y componentes WinHTTP, sin seguir reinstalando paquetes
+a ciegas.
+
 ## Criterios de fallback SteamCMD
 
 Solo plantear SteamCMD si falla el cliente completo tras diagnosticar
