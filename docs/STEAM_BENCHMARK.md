@@ -106,6 +106,54 @@ Los dos experimentos tienen sesgos posibles: Steam puede actualizarse en
 un ensayo y no en el otro, la caché puede variar y el sistema puede estar
 más caliente. Si hay diferencias pequeñas, repetir alternando el orden.
 
+## Prueba siguiente: desactivar la aceleración GPU de CEF sin modificar Steam
+
+En las dos mediciones del Galaxy A50 (14 de noviembre de 2026), hasta cuatro
+`steamwebhelper.exe` aparecieron mientras `MemAvailable` cayó por debajo de
+200 MiB. AndroidPC desapareció hacia ~75 s (Debug) y ~60 s (Benchmark).
+El historial Android tiene múltiples `LOW_MEMORY`; para asociar cada cierre
+a una medición se necesitan timestamps. Esos resultados **NO** prueban que
+desactivar la aceleración de CEF reduzca RAM.
+
+El apartado **Steam (experimental)** ofrece ahora dos botones:
+
+- **Abrir Steam y acceder a mi biblioteca**: ejecución original sin flags.
+- **Probar Steam sin aceleración GPU de CEF**: agrega solo
+  `-cef-disable-gpu -cef-disable-gpu-compositing` al ejecutar Steam.exe.
+
+Estos flags buscan comprobar la compatibilidad gráfica del cliente web;
+pueden aumentar CPU y empeorar la fluidez. No eliminan WebHelper, no suprimen
+autenticación, no alteran el instalador, ni cambian datos de usuario.
+No utilizamos `-no-cef-sandbox`, `-cef-single-process` ni flags que
+deshabiliten medidas de aislamiento.
+
+Para una comparación controlada, usa **la misma build Benchmark**
+en los dos intentos, después de asegurarte de que Steam NO esté
+actualizando ni queden procesos Wine/Steam de sesiones anteriores.
+
+Captura el modo normal:
+```powershell
+.\scripts\measure-steam-memory.ps1 -Tag benchmark -Seconds 180
+```
+Inicia Steam con el botón normal.
+
+Reabre AndroidPC tras terminar la sesión y captura el modo CEF sin GPU:
+```powershell
+.\scripts\measure-steam-memory.ps1 -Tag cefsoftware -Seconds 180
+```
+Inicia Steam con el botón experimental.
+
+Comparación (ambos modos de la misma build):
+```powershell
+.\scripts\compare-steam-memory.ps1 -BaselineTag benchmark -CandidateTag cefsoftware
+```
+
+La prueba A/B compara memoria y supervivencia, pero también hay que anotar
+si Steam dibuja el login, muestra la biblioteca o queda negro.
+Los scripts usan RSS (páginas compartidas incluidas); no suponer que
+el valor sumado es la RAM exclusiva. Para cerrar el diagnóstico, consultar
+`adb shell dumpsys activity exit-info com.harvey.androidpc.debug`.
+
 ## Volver a Debug
 
 Es seguro volver al APK Debug con la misma firma y versión:
