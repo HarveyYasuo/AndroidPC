@@ -78,7 +78,7 @@ class SteamClientManager(
             require(response == HttpURLConnection.HTTP_OK) {
                 "Steam devolvió el código HTTP $response"
             }
-            val total = connection.contentLengthLong
+            val total = connected.contentLengthLong
             require(total <= MAX_INSTALLER_SIZE) { "El instalador supera el tamaño permitido" }
 
             var downloaded = 0L
