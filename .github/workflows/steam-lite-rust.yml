@@ -83,28 +83,31 @@ jobs:
         with:
           distribution: temurin
           java-version: "25"
-      - name: Install Android SDK for QA compile
+      - name: Detect required Android SDK 37
+        id: sdk37
         shell: bash
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | head -n 1)"
-          # API 37 is currently a preview SDK and may be absent from the
-          # default stable channel on the hosted runner.
+          # An existing zstd-jni AAR requires compileSdk >= 37. Never
+          # substitute SDK 36 or bypass Android AAR metadata checks.
           if "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=3 --install "platforms;android-37" "build-tools;37.0.0"; then
-            echo "QA compiled using SDK 37."
+            echo "available=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::SDK 37 unavailable in CI; compile-check Kotlin against SDK 36 only."
-            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-36" "build-tools;36.0.0"
-            sed -i 's/version = release(37)/version = release(36)/' app/build.gradle.kts
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::SDK 37 unavailable on hosted runner. APK/Kotlin QA not executed; build locally with Android SDK 37."
           fi
       - name: Fetch ARM64 library from current CI run
+        if: steps.sdk37.outputs.available == 'true'
         uses: actions/download-artifact@v4
         with:
           name: steam-lite-arm64-v0.2.0
           path: app/src/main/jniLibs/arm64-v8a
       - name: Compile debug APK (QA only; CI signing key differs from user's)
+        if: steps.sdk37.outputs.available == 'true'
         run: |
           chmod +x gradlew
           ./gradlew :app:assembleDebug --no-daemon --stacktrace
       - name: Verify JNI library inside APK
+        if: steps.sdk37.outputs.available == 'true'
         run: unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -F lib/arm64-v8a/libsteam_lite.so
