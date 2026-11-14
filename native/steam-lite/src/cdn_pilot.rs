@@ -1,0 +1,549 @@
+//! 2B.2: real, opt-in CDN pilot for exactly ONE small file of an authorized
+//! Steam public depot. This is not a game installer and is not unattended.
+//!
+//! Workflow: QR session -> PICS candidate -> depot key -> manifest request code
+//! -> HTTPS Steam CDN manifest -> authenticated, SHA-1 verified chunk streaming
+//! -> private app file. No tokens or depot keys cross JNI.
+//!
+//! SECURITY: maximum one request worker, one chunk at a time, 2 MiB max raw
+//! or decoded chunk, 8 MiB max published file, 16 MiB raw / 64 MiB unpacked
+//! manifest, HTTPS-only endpoints, explicit cancellation, no overwrite.
+use crate::{auth, depot, downloads};
+use serde::Serialize;
+use sha1::{Digest, Sha1};
+use std::io::{Cursor, Read};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+use steamroom::cdn::{pool::CdnServerPool, CdnClient};
+use steamroom::client::LoggedIn;
+use steamroom::depot::chunk;
+use steamroom::depot::manifest::{DepotManifest, ManifestFile};
+use steamroom::depot::{AppId, CellId, ChunkId, DepotId, ManifestId};
+use steamroom_client::login::LoginBuilder;
+use tokio::sync::oneshot;
+
+const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_MANIFEST_RAW: usize = 16 * 1024 * 1024;
+const MAX_MANIFEST_UNPACKED: usize = 64 * 1024 * 1024;
+const MAX_MANIFEST_FILES: usize = 100_000;
+const MAX_CHUNKS: usize = 64;
+const MAX_CDN_CANDIDATES: usize = 8;
+const JOB_TIMEOUT: Duration = Duration::from_secs(300);
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(45);
+const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(35);
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PilotSnapshot {
+    pub phase: &'static str,
+    pub app_id: u32,
+    pub depot_id: u32,
+    pub file_name: Option<String>,
+    pub total_bytes: u64,
+    pub verified_bytes: u64,
+    pub error_code: Option<&'static str>,
+}
+
+impl Default for PilotSnapshot {
+    fn default() -> Self {
+        Self {
+            phase: "idle",
+            app_id: 0,
+            depot_id: 0,
+            file_name: None,
+            total_bytes: 0,
+            verified_bytes: 0,
+            error_code: None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    generation: u64,
+    snapshot: PilotSnapshot,
+}
+
+struct Controller {
+    state: Arc<Mutex<State>>,
+    cancel: Option<oneshot::Sender<()>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Default for Controller {
+    fn default() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(State::default())),
+            cancel: None,
+            worker: None,
+        }
+    }
+}
+
+static CONTROLLER: OnceLock<Mutex<Controller>> = OnceLock::new();
+
+fn controller() -> &'static Mutex<Controller> {
+    CONTROLLER.get_or_init(|| Mutex::new(Controller::default()))
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn publish(state: &Arc<Mutex<State>>, generation: u64, f: impl FnOnce(&mut PilotSnapshot)) {
+    let mut guard = lock(state);
+    if guard.generation == generation {
+        f(&mut guard.snapshot);
+    }
+}
+
+fn fail(state: &Arc<Mutex<State>>, generation: u64, code: &'static str) {
+    publish(state, generation, |s| {
+        s.phase = "error";
+        s.error_code = Some(code);
+    });
+}
+
+pub fn snapshot_json() -> String {
+    let snapshot = {
+        let service = lock(controller());
+        let state = lock(&service.state);
+        state.snapshot.clone()
+    };
+    serde_json::to_string(&snapshot).unwrap_or_else(|_| {
+        String::from(r#"{"phase":"error","appId":0,"depotId":0,"fileName":null,"totalBytes":0,"verifiedBytes":0,"errorCode":"SERIALIZATION_FAILED"}"#)
+    })
+}
+
+/// JNI request. Root must be the app-specific internal files directory
+/// supplied by Kotlin, never an external path or a user-selected directory.
+pub fn begin(app_id: u32, depot_id: u32, root: PathBuf, available_bytes: u64) -> bool {
+    let mut service = lock(controller());
+    if service
+        .worker
+        .as_ref()
+        .is_some_and(|worker| !worker.is_finished())
+    {
+        return false;
+    }
+
+    let supported = downloads::preflight(
+        app_id,
+        available_bytes,
+        auth::library_contains(app_id),
+    )
+    .error_code
+    .is_none();
+    let candidate = depot::public_manifest_id(app_id, depot_id);
+
+    let generation = {
+        let mut state = lock(&service.state);
+        state.generation = state.generation.wrapping_add(1);
+        state.snapshot = PilotSnapshot {
+            phase: if supported && candidate.is_some() {
+                "connecting"
+            } else {
+                "error"
+            },
+            app_id,
+            depot_id,
+            error_code: if !supported {
+                Some("PREFLIGHT_FAILED")
+            } else if candidate.is_none() {
+                Some("PICS_CANDIDATE_REQUIRED")
+            } else {
+                None
+            },
+            ..PilotSnapshot::default()
+        };
+        state.generation
+    };
+    if !supported || candidate.is_none() {
+        return false;
+    }
+    // Authentication is checked again immediately before the background
+    // login, so no JNI client supplies a credential.
+    let Some(credential) = auth::active_depot_credential(app_id) else {
+        fail(&service.state, generation, "AUTHENTICATED_LIBRARY_REQUIRED");
+        return false;
+    };
+    if let Some(worker) = service.worker.take() {
+        let _ = worker.join();
+    }
+    service.cancel = None;
+
+    let state = Arc::clone(&service.state);
+    let (stop_tx, mut stop_rx) = oneshot::channel();
+    let worker = thread::Builder::new()
+        .name("steam-lite-cdn".into())
+        .spawn(move || {
+            let panic_state = Arc::clone(&state);
+            let done = catch_unwind(AssertUnwindSafe(|| {
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(value) => value,
+                    Err(_) => {
+                        fail(&state, generation, "RUNTIME_INIT");
+                        return;
+                    }
+                };
+                runtime.block_on(async {
+                    tokio::select! {
+                        biased;
+                        _ = &mut stop_rx => {
+                            publish(&state, generation, |s| {
+                                s.phase = "cancelled";
+                                s.error_code = None;
+                            });
+                        }
+                        result = tokio::time::timeout(JOB_TIMEOUT, run(
+                            Arc::clone(&state),
+                            generation,
+                            app_id,
+                            depot_id,
+                            candidate.expect("checked candidate"),
+                            root,
+                            credential,
+                        )) => {
+                            match result {
+                                Ok(Ok(())) => publish(&state, generation, |s| {
+                                    s.phase = "completed";
+                                    s.error_code = None;
+                                }),
+                                Ok(Err(code)) => fail(&state, generation, code),
+                                Err(_) => fail(&state, generation, "DOWNLOAD_TIMEOUT"),
+                            }
+                        }
+                    }
+                });
+            }));
+            if done.is_err() {
+                fail(&panic_state, generation, "DOWNLOAD_WORKER_PANIC");
+            }
+        });
+    match worker {
+        Ok(handle) => {
+            service.worker = Some(handle);
+            service.cancel = Some(stop_tx);
+            true
+        }
+        Err(_) => {
+            fail(&service.state, generation, "WORKER_INIT");
+            false
+        }
+    }
+}
+
+/// Send cancellation to the isolated worker without blocking the UI.
+/// Any partially staged content is removed by the VerifiedStagedFile guard.
+pub fn cancel() {
+    let mut service = lock(controller());
+    {
+        let mut state = lock(&service.state);
+        state.generation = state.generation.wrapping_add(1);
+        state.snapshot = PilotSnapshot::default();
+    }
+    if let Some(stop) = service.cancel.take() {
+        let _ = stop.send(());
+    }
+}
+
+fn parse_manifest_zip(raw: &[u8]) -> Result<DepotManifest, &'static str> {
+    if raw.len() > MAX_MANIFEST_RAW || raw.is_empty() {
+        return Err("MANIFEST_RAW_TOO_LARGE");
+    }
+    let bytes: Vec<u8> = if raw.starts_with(b"PK") {
+        let reader = Cursor::new(raw);
+        let mut archive = zip::ZipArchive::new(reader).map_err(|_| "MANIFEST_ZIP")?;
+        if archive.is_empty() {
+            return Err("MANIFEST_ZIP_EMPTY");
+        }
+        let mut entry = archive.by_index(0).map_err(|_| "MANIFEST_ZIP")?;
+        if entry.size() > MAX_MANIFEST_UNPACKED as u64 {
+            return Err("MANIFEST_UNPACKED_TOO_LARGE");
+        }
+        let mut buf = Vec::new();
+        let mut limited = (&mut entry).take(MAX_MANIFEST_UNPACKED as u64 + 1);
+        limited
+            .read_to_end(&mut buf)
+            .map_err(|_| "MANIFEST_ZIP_READ")?;
+        if buf.len() > MAX_MANIFEST_UNPACKED {
+            return Err("MANIFEST_UNPACKED_TOO_LARGE");
+        }
+        buf
+    } else {
+        raw.to_vec()
+    };
+    if bytes.len() > MAX_MANIFEST_UNPACKED {
+        return Err("MANIFEST_UNPACKED_TOO_LARGE");
+    }
+    let manifest = DepotManifest::parse(&bytes).map_err(|_| "MANIFEST_PARSE")?;
+    if manifest.files.len() > MAX_MANIFEST_FILES {
+        return Err("MANIFEST_FILE_COUNT");
+    }
+    Ok(manifest)
+}
+
+/// Pick a single regular file: exact SHA-1, 1..8MiB, contiguous offsets,
+/// <=64 chunks, <=2MiB per decoded and encrypted chunk, safe relative path.
+fn pick_file(manifest: &DepotManifest) -> Result<&ManifestFile, &'static str> {
+    manifest
+        .files
+        .iter()
+        .filter(|file| {
+            if file.size == 0
+                || file.size > MAX_FILE_BYTES
+                || file.sha_content.is_none()
+                || file.link_target.is_some()
+                || file.chunks.is_empty()
+                || file.chunks.len() > MAX_CHUNKS
+                || downloads::normalized_path(&file.filename).is_err()
+            {
+                return false;
+            }
+            let mut cursor = 0u64;
+            for chunk in &file.chunks {
+                if chunk.id == ChunkId([0; 20])
+                    || chunk.uncompressed_size == 0
+                    || chunk.uncompressed_size as usize > downloads::MAX_WRITE_BYTES
+                    || chunk.compressed_size.is_none_or(|n| n as usize > downloads::MAX_WRITE_BYTES)
+                    || chunk.offset != Some(cursor)
+                {
+                    return false;
+                }
+                let Some(next) = cursor.checked_add(u64::from(chunk.uncompressed_size)) else {
+                    return false;
+                };
+                cursor = next;
+            }
+            cursor == file.size
+        })
+        .min_by_key(|file| (file.size, file.filename.as_str()))
+        .ok_or("NO_SMALL_SAFE_FILE")
+}
+
+async fn run(
+    state: Arc<Mutex<State>>,
+    generation: u64,
+    app_id: u32,
+    depot_id: u32,
+    expected_manifest: u64,
+    root: PathBuf,
+    credential: auth::DepotCredential,
+) -> Result<(), &'static str> {
+    let client = tokio::time::timeout(
+        LOGIN_TIMEOUT,
+        LoginBuilder::new()
+            .device_name("AndroidPC Steam Lite CDN")
+            .with_refresh_token(credential.account_name, credential.refresh_token)
+            .login(),
+    )
+    .await
+    .map_err(|_| "TOKEN_LOGIN_TIMEOUT")?
+    .map_err(|_| "TOKEN_LOGIN_FAILED")?;
+    if !auth::library_contains(app_id) || depot::public_manifest_id(app_id, depot_id) != Some(expected_manifest) {
+        return Err("SESSION_OR_DEPOT_CHANGED");
+    }
+
+    publish(&state, generation, |s| s.phase = "checking_license");
+    let app = AppId(app_id);
+    let depot = DepotId(depot_id);
+    let key = tokio::time::timeout(
+        RPC_TIMEOUT,
+        client.get_depot_decryption_key(depot, app),
+    )
+    .await
+    .map_err(|_| "DEPOT_KEY_TIMEOUT")?
+    .map_err(|_| "DEPOT_ACCESS_DENIED")?;
+
+    let details = tokio::time::timeout(RPC_TIMEOUT, client.app_details(app))
+        .await
+        .map_err(|_| "PICS_TIMEOUT")?
+        .map_err(|_| "PICS_FAILED")?;
+    let depot_details = details.depot(depot).ok_or("DEPOT_REMOVED")?;
+    let m = depot_details.manifest("public").ok_or("MANIFEST_NOT_PUBLIC")?;
+    if m.manifest_id.0 != expected_manifest {
+        return Err("MANIFEST_CHANGED");
+    }
+    let restrictions = &depot_details.config.os_list;
+    if !restrictions.is_empty()
+        && !restrictions.iter().any(|s| s.eq_ignore_ascii_case("windows"))
+    {
+        return Err("DEPOT_NOT_WINDOWS");
+    }
+
+    publish(&state, generation, |s| s.phase = "fetching_manifest");
+    let manifest_id = ManifestId(expected_manifest);
+    let code = tokio::time::timeout(
+        RPC_TIMEOUT,
+        client.get_manifest_request_code(app, depot, manifest_id, Some("public"), None),
+    )
+    .await
+    .map_err(|_| "MANIFEST_CODE_TIMEOUT")?
+    .map_err(|_| "MANIFEST_CODE_DENIED")?
+    .unwrap_or(0);
+    let servers = tokio::time::timeout(RPC_TIMEOUT, client.get_cdn_servers(CellId(0), Some(20)))
+        .await
+        .map_err(|_| "CDN_DIRECTORY_TIMEOUT")?
+        .map_err(|_| "CDN_DIRECTORY_FAILED")?;
+    // Fail closed: absolutely no HTTP or LANcache for this first pilot.
+    let servers: Vec<_> = servers
+        .into_iter()
+        .filter(|s| s.https && !s.host.is_empty())
+        .take(MAX_CDN_CANDIDATES)
+        .collect();
+    if servers.is_empty() {
+        return Err("NO_HTTPS_CDN");
+    }
+    let cdn = CdnClient::new().map_err(|_| "CDN_TLS_SETUP")?;
+    let mut chosen = None;
+    let mut raw_manifest = None;
+    let mut auth_token: Option<String> = None;
+
+    for server in servers {
+        let token = tokio::time::timeout(
+            RPC_TIMEOUT,
+            client.get_cdn_auth_token(app, depot, &server.host),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|t| t.token);
+        let manifest = tokio::time::timeout(
+            HTTP_TIMEOUT,
+            cdn.download_manifest(&server, depot, manifest_id, code, token.as_deref()),
+        )
+        .await;
+        if let Ok(Ok(bytes)) = manifest {
+            if bytes.len() > MAX_MANIFEST_RAW {
+                return Err("MANIFEST_RAW_TOO_LARGE");
+            }
+            auth_token = token;
+            chosen = Some(server);
+            raw_manifest = Some(bytes);
+            break;
+        }
+    }
+    let server = chosen.ok_or("MANIFEST_CDN_UNAVAILABLE")?;
+    let raw = raw_manifest.ok_or("MANIFEST_CDN_UNAVAILABLE")?;
+    let mut manifest = parse_manifest_zip(&raw)?;
+    if manifest.depot_id.is_some_and(|id| id != depot)
+        || manifest.manifest_id.is_some_and(|id| id != manifest_id)
+    {
+        return Err("MANIFEST_ID_MISMATCH");
+    }
+    if manifest.filenames_encrypted {
+        manifest
+            .decrypt_filenames(&key)
+            .map_err(|_| "MANIFEST_FILENAME_DECRYPT")?;
+    }
+    let file = pick_file(&manifest)?;
+    let expected_sha1 = file.sha_content.ok_or("FILE_HASH_MISSING")?;
+    let relative = downloads::normalized_path(&file.filename)
+        .map_err(|_| "MANIFEST_UNSAFE_PATH")?;
+    let label: String = relative.to_string_lossy().chars().take(160).collect();
+
+    publish(&state, generation, |s| {
+        s.phase = "downloading";
+        s.file_name = Some(label);
+        s.total_bytes = file.size;
+        s.verified_bytes = 0;
+    });
+
+    let dir = root
+        .join("steam-lite-cdn-pilot")
+        .join(app_id.to_string())
+        .join(depot_id.to_string())
+        .join(manifest_id.0.to_string());
+    let mut staged = downloads::VerifiedStagedFile::new(
+        &dir,
+        &file.filename,
+        file.size,
+        expected_sha1,
+    )
+    .map_err(|_| "STAGING_CREATE")?;
+
+    for chunk_meta in &file.chunks {
+        if !auth::library_contains(app_id) {
+            return Err("SESSION_CLOSED");
+        }
+        let raw = tokio::time::timeout(
+            HTTP_TIMEOUT,
+            cdn.download_chunk(&server, depot, &chunk_meta.id, auth_token.as_deref()),
+        )
+        .await
+        .map_err(|_| "CHUNK_TIMEOUT")?
+        .map_err(|_| "CHUNK_HTTP")?;
+        if raw.len() > downloads::MAX_WRITE_BYTES {
+            return Err("CHUNK_RAW_TOO_LARGE");
+        }
+        let decoded = chunk::process_chunk(
+            &raw,
+            &key,
+            chunk_meta.uncompressed_size,
+            chunk_meta.checksum,
+        )
+        .map_err(|_| "CHUNK_DECRYPT_OR_CHECKSUM")?;
+        let actual: [u8; 20] = Sha1::digest(&decoded).into();
+        if actual != chunk_meta.id.0 {
+            return Err("CHUNK_SHA1_MISMATCH");
+        }
+        staged
+            .write_chunk(&decoded)
+            .map_err(|_| "STAGING_WRITE")?;
+        publish(&state, generation, |s| {
+            s.verified_bytes = s
+                .verified_bytes
+                .saturating_add(decoded.len() as u64)
+                .min(s.total_bytes);
+        });
+    }
+    staged.finish().map_err(|_| "FILE_SHA1_OR_SIZE_MISMATCH")?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use steamroom::depot::manifest::{ManifestChunk, ManifestFile};
+
+    #[test]
+    fn no_external_filename_or_token_in_idle_snapshot() {
+        let json = snapshot_json();
+        assert!(!json.contains("refresh_token"));
+        assert!(!json.contains("depot_key"));
+        assert!(!json.contains("password"));
+    }
+
+    #[test]
+    fn pilot_picks_small_contiguous_hashed_file() {
+        let mut ok = ManifestFile::new("safe\\app.bin".into(), 3);
+        ok.sha_content = Some(Sha1::digest(b"abc").into());
+        ok.chunks = vec![ManifestChunk {
+            id: ChunkId(Sha1::digest(b"abc").into()),
+            checksum: 0,
+            offset: Some(0),
+            compressed_size: Some(30),
+            uncompressed_size: 3,
+        }];
+        let mut invalid = ManifestFile::new("../outside".into(), 1);
+        invalid.sha_content = Some([3; 20]);
+        invalid.chunks = ok.chunks.clone();
+        let manifest = DepotManifest::new(vec![invalid, ok]);
+        assert_eq!(pick_file(&manifest).unwrap().filename, "safe\\app.bin");
+    }
+
+    #[test]
+    fn reject_no_checksum_or_oversized_file() {
+        let mut invalid = ManifestFile::new("big.dat".into(), MAX_FILE_BYTES + 1);
+        invalid.sha_content = Some([1; 20]);
+        let manifest = DepotManifest::new(vec![invalid]);
+        assert!(pick_file(&manifest).is_err());
+    }
+}
