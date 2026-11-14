@@ -81,7 +81,7 @@ fun SteamScreen(
                 modifier = Modifier.padding(top = 8.dp),
             )
             Spacer(Modifier.weight(1f))
-            IconButton(onClick = ::refresh) {
+            IconButton(onClick = { refresh() }) {
                 Icon(Icons.Filled.Refresh, contentDescription = "Buscar Steam instalado")
             }
         }
