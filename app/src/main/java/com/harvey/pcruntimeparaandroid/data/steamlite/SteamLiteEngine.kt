@@ -248,9 +248,20 @@ object SteamLiteEngine {
 
     /** Read-only network lookup. No files are downloaded or modified. */
     fun startDepotDiscovery(appId: Long): Boolean {
-        if (loadResult.isFailure) return false
-        return runCatching { SteamLiteBridge().nativeDepotDiscoveryStart(appId) }
-            .getOrDefault(false)
+        if (loadResult.isFailure) {
+            Log.w("SteamLitePICS", "PICS_NATIVE_UNAVAILABLE")
+            return false
+        }
+        // Diagnostics contain only fixed event codes, never app names, URLs,
+        // Steam identities, QR challenges or refresh tokens.
+        Log.i("SteamLitePICS", "PICS_JNI_ENTER")
+        return runCatching {
+            SteamLiteBridge().nativeDepotDiscoveryStart(appId)
+        }.onSuccess {
+            Log.i("SteamLitePICS", if (it) "PICS_JNI_ACCEPTED" else "PICS_JNI_REJECTED")
+        }.onFailure {
+            Log.e("SteamLitePICS", "PICS_JNI_EXCEPTION_TYPE: " + it.javaClass.simpleName)
+        }.getOrDefault(false)
     }
 
     fun depotSnapshot(): SteamLiteDepotSnapshot {
