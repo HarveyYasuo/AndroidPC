@@ -27,5 +27,11 @@ scripts/runtime-build/dist/
 *.jks
 *.keystore
 
-# Artefactos de entrega (AAB/zip de símbolos)
+# Artefactos de entrega (AAB/zip de sÃ­mbolos)
 dist/
+
+# Rust Steam Lite: output ARM64 libs are built locally, not checked into Git.
+native/steam-lite/target/
+app/src/main/jniLibs/arm64-v8a/libsteam_lite.so
+# Steam Lite generated measurements (keep the scripts and docs tracked).
+benchmarks/steam-lite/

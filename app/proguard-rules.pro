@@ -56,3 +56,9 @@
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
 -dontwarn kotlinx.coroutines.debug.**
+
+# Steam Lite JNI: the Rust library exports exact Java symbol names.
+# Renaming this class or its native methods would break release/benchmark.
+-keep class com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteBridge {
+    native <methods>;
+}

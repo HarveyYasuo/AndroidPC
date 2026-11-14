@@ -1,0 +1,20 @@
+[package]
+name = "steam-lite-core"
+version = "0.1.0"
+edition = "2021"
+description = "Experimental ARM64-native Steam Lite foundation for AndroidPC"
+publish = false
+
+[lib]
+name = "steam_lite"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = { version = "0.21.1", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

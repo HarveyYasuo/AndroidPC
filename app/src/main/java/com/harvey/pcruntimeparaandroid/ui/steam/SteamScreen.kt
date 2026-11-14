@@ -34,6 +34,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.harvey.pcruntimeparaandroid.data.steam.SteamClientManager
+import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteEngine
+import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteProbe
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -61,6 +63,7 @@ fun SteamScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var repairingHttps by remember { mutableStateOf(false) }
     var repairLog by remember { mutableStateOf<String?>(null) }
+    var rustProbe by remember { mutableStateOf<SteamLiteProbe?>(null) }
 
     fun refresh() {
         downloaded = manager.hasDownloadedInstaller()
@@ -94,6 +97,28 @@ fun SteamScreen(
                 "biblioteca y descargas. La compatibilidad no está garantizada.",
             style = MaterialTheme.typography.bodyMedium,
         )
+
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Steam Lite — motor Rust ARM64 (fase 0)", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Prueba aislada del motor nativo. No inicia sesión en Steam, " +
+                        "no descarga juegos ni arranca Wine o Box64.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedButton(
+                    onClick = { rustProbe = SteamLiteEngine.probe() },
+                ) { Text("Verificar motor Rust nativo") }
+                rustProbe?.let { result ->
+                    Text(
+                        result.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (result.available) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
 
         if (!runtimeReady) {
             Card(Modifier.fillMaxWidth()) {
