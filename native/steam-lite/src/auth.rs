@@ -111,7 +111,8 @@ fn fail(state: &Arc<Mutex<SessionState>>, generation: u64, code: &'static str) {
 pub fn snapshot_json() -> String {
     let current = {
         let service = lock(controller());
-        lock(&service.state).snapshot.clone()
+        let state = lock(&service.state);
+        state.snapshot.clone()
     };
     serde_json::to_string(&current).unwrap_or_else(|_| {
         r#"{"phase":"error","qrUrl":null,"accountName":null,"steamId":null,"ownedCount":null,"games":[],"errorCode":"STATE_SERIALIZATION"}"#.to_owned()
