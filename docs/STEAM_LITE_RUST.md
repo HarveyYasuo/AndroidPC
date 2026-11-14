@@ -63,6 +63,20 @@ El archivo .so está ignorado en Git (no se versiona ni se entrega como fuente).
 Gradle lo empaqueta automáticamente desde `jniLibs`, junto con las bibliotecas
 nativas existentes; no se necesita compilar Wine ni Box64 otra vez.
 
+### Alternativa sin instalar Rust localmente
+
+La acción **Steam Lite Rust (phase 0)** de GitHub compila el motor para
+ARM64 y, **si la compilación y verificación finalizan correctamente**, publica
+el artefacto `steam-lite-arm64-v0.1.0` durante 7 días. En la pestaña
+[Actions](https://github.com/HarveyYasuo/AndroidPC/actions/workflows/steam-lite-rust.yml),
+abre una ejecución correcta de la rama `feature/steam-lite-rust`, descarga
+el artefacto y extrae `libsteam_lite.so` en:
+
+`app/src/main/jniLibs/arm64-v8a/libsteam_lite.so`
+
+Entonces ejecuta `.\gradlew.bat :app:assembleDebug` sin necesidad de
+instalar `cargo` ni el NDK en el PC. No uses binarios de otras fuentes.
+
 Instala encima de la app Debug existente:
 
 ```powershell
