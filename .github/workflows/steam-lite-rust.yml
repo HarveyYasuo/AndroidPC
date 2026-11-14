@@ -1,8 +1,8 @@
-name: Steam Lite Rust (phase 0)
+name: Steam Lite Rust (phase 1)
 
 on:
   push:
-    branches: [feature/steam-lite-rust]
+    branches: [feature/steam-lite-rust, feature/steam-lite-authentication]
     paths:
       - "native/steam-lite/**"
       - ".github/workflows/steam-lite-rust.yml"
@@ -53,10 +53,17 @@ jobs:
         run: cargo ndk -t arm64-v8a -P 26 -o ../../app/src/main/jniLibs build --release
       - name: Verify output
         run: test -s app/src/main/jniLibs/arm64-v8a/libsteam_lite.so
+      - name: Verify native auth JNI exports
+        run: |
+          LIB="app/src/main/jniLibs/arm64-v8a/libsteam_lite.so"
+          file "$LIB"
+          readelf -Ws "$LIB" | grep -F "SteamLiteBridge_nativeAuthStart"
+          readelf -Ws "$LIB" | grep -F "SteamLiteBridge_nativeAuthSnapshot"
+          readelf -Ws "$LIB" | grep -F "SteamLiteBridge_nativeAuthCancel"
       - name: Attach ARM64 library for manual APK integration
         uses: actions/upload-artifact@v4
         with:
-          name: steam-lite-arm64-v0.1.0
+          name: steam-lite-arm64-v0.2.0
           path: app/src/main/jniLibs/arm64-v8a/libsteam_lite.so
           if-no-files-found: error
           retention-days: 7
