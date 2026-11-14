@@ -5,6 +5,7 @@ pub mod depot;
 pub mod downloads;
 pub mod memory;
 pub mod transfer_budget;
+pub mod vault;
 
 use jni::objects::JObject;
 use jni::sys::{jboolean, jlong, jstring, JNI_FALSE, JNI_TRUE};
@@ -79,6 +80,39 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
     _this: JObject,
 ) {
     auth::cancel();
+}
+
+/// Install the app-private Android Keystore vault. All credential
+/// transfers are restricted to this JNI-only instance, never to Compose.
+#[no_mangle]
+pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativeVaultConfigure(
+    mut env: JNIEnv,
+    _this: JObject,
+    vault: JObject,
+) -> jboolean {
+    if vault::configure(&mut env, vault) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+/// Restore an AES/GCM sealed session through Android Keystore and reconnect
+/// on a Rust background thread; no token or password is returned to the UI.
+#[no_mangle]
+pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativeAuthResumeSaved(
+    mut env: JNIEnv,
+    _this: JObject,
+    vault: JObject,
+) -> jboolean {
+    let Some(credential) = vault::restore(&mut env, vault) else {
+        return JNI_FALSE;
+    };
+    if auth::begin_saved(credential) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
 }
 
 /** Download planning only: does not fetch depots or write content. */
