@@ -5,7 +5,6 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -67,6 +66,7 @@ internal class SteamLiteSessionVault(context: Context) {
     /** Only the JNI native bridge may consume these credentials. */
     @Synchronized
     fun restore(): Array<String>? = runCatching {
+        require(record.baseFile.length() in 33..16384)
         val raw = record.openRead().use { input ->
             // Prevent malformed/untrusted ciphertext from allocating huge buffers.
             val bytes = input.readBytes()
@@ -112,6 +112,7 @@ internal class SteamLiteSessionVault(context: Context) {
                 KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
             )
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setKeySize(256)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setRandomizedEncryptionRequired(true)
                 .setUserAuthenticationRequired(false)
