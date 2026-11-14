@@ -234,10 +234,10 @@ fun LauncherApp(container: AppContainer) {
                     runtimeReady = ready,
                     onPrepareRuntime = enginesViewModel::configureRuntimeAutomatically,
                     onRepairHttps = { onLog -> container.wineManager.repairSteamHttps(onLog) },
-                    onLaunch = { exe, title ->
+                    onLaunch = { exe, title, args ->
                         steamOpen = false
                         tab = TgTab.BIBLIOTECA
-                        libraryViewModel.launchExternalWindowsExecutable(exe, title)
+                        libraryViewModel.launchExternalWindowsExecutable(exe, title, args)
                     },
                     onBack = { steamOpen = false },
                 )
