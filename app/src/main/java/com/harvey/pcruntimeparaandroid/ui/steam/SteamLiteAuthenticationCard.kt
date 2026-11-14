@@ -332,8 +332,8 @@ internal fun SteamLiteAuthenticationCard() {
                             "Precomprobación correcta para AppID ${plan.appId}. " +
                                 "Buffer de lectura previsto: ${plan.streamBufferKiB} KiB. " +
                                 "Reserva mínima exigida: ${plan.reserveStorageMiB} MiB. " +
-                                "Falta verificar los depots y su tamaño real; " +
-                                "no se descargó ningún archivo."
+                                "Selecciona un depot PICS y pulsa el botón CDN de prueba. " +
+                                "La precomprobación por sí sola no descarga archivos."
                         } else {
                             "Descarga no preparada: ${plan.errorCode ?: "UNKNOWN"}."
                         },
