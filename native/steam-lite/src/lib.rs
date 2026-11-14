@@ -2,6 +2,7 @@
 //! opt-in and ephemeral; no passwords or tokens are persisted.
 pub mod auth;
 pub mod downloads;
+pub mod depot;
 pub mod memory;
 pub mod transfer_budget;
 
@@ -103,6 +104,41 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
         Ok(value) => value.into_raw(),
         Err(_) => std::ptr::null_mut(),
     }
+}
+
+/// Begin an on-demand, read-only PICS discovery using an authenticated
+/// Steam QR session. False means the request could not start.
+#[no_mangle]
+pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativeDepotDiscoveryStart(
+    _env: JNIEnv,
+    _this: JObject,
+    app_id: jlong,
+) -> jboolean {
+    if app_id > 0 && app_id <= u32::MAX as jlong && depot::begin(app_id as u32) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+/// Only app/depot metadata is returned. Refresh tokens stay entirely in Rust.
+#[no_mangle]
+pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativeDepotDiscoverySnapshot(
+    mut env: JNIEnv,
+    _this: JObject,
+) -> jstring {
+    match env.new_string(depot::snapshot_json()) {
+        Ok(data) => data.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativeDepotDiscoveryCancel(
+    _env: JNIEnv,
+    _this: JObject,
+) {
+    depot::cancel();
 }
 
 #[cfg(test)]
