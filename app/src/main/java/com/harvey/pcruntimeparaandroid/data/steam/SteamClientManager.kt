@@ -63,14 +63,15 @@ class SteamClientManager(
             require(url.protocol == "https" && valveCdn(url.host)) {
                 "Origen de descarga no permitido"
             }
-            connection = (url.openConnection() as HttpURLConnection).apply {
+            val connected = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 20_000
                 readTimeout = 60_000
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "AndroidPC/SteamInstaller")
             }
-            val response = connection.responseCode
-            val resolved = connection.url
+            connection = connected
+            val response = connected.responseCode
+            val resolved = connected.url
             require(resolved.protocol == "https" && valveCdn(resolved.host)) {
                 "El instalador fue redirigido fuera del dominio oficial de Valve"
             }
@@ -82,7 +83,7 @@ class SteamClientManager(
 
             var downloaded = 0L
             var lastReported = 0L
-            connection.inputStream.buffered().use { input ->
+            connected.inputStream.buffered().use { input ->
                 partial.outputStream().buffered().use { output ->
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
