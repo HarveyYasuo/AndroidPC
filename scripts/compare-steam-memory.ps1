@@ -34,9 +34,13 @@ function Get-Metrics($record, [string]$tag) {
         $peakHelpers = [math]::Max($peakHelpers, [long]$row.SteamWebHelperCount)
         $maxRss = [math]::Max($maxRss, [long]$row.GroupRssKiB_SharedIncluded)
         $available = [long]$row.MemAvailableKiB
-        if ($available -gt 0) { $minAvail = [math]::Min($minAvail, $available) }
         $swapFree = [long]$row.SwapFreeKiB
-        if ($swapFree -gt 0) { $minSwap = [math]::Min($minSwap, $swapFree) }
+        # On-device MemAvailable=0 can be genuine; keep it if swap is valid.
+        # Ignore all-zero placeholders from failed /proc/meminfo samples.
+        if ($row.AppPresent -eq 'True' -and $swapFree -gt 0) {
+            $minAvail = [math]::Min($minAvail, $available)
+            $minSwap = [math]::Min($minSwap, $swapFree)
+        }
     }
     if ($minAvail -eq [long]::MaxValue) { $minAvail = 0L }
     if ($minSwap -eq [long]::MaxValue) { $minSwap = 0L }
