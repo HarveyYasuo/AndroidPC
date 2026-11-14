@@ -149,6 +149,17 @@ android {
                 "proguard-rules.pro",
             )
         }
+        create("benchmark") {
+            // Same optimized code path as release, but safe to install over
+            // com.harvey.androidpc.debug: same package, same debug signing key.
+            // Keep versionCode unchanged so adb install -r preserves app data.
+            initWith(getByName("release"))
+            applicationIdSuffix = ".debug"
+            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
+            // Dependencies which only publish release/debug variants can resolve.
+            matchingFallbacks += listOf("release", "debug")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
