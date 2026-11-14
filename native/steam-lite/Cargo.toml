@@ -1,6 +1,6 @@
 [package]
 name = "steam-lite-core"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "Experimental ARM64-native Steam Lite with ephemeral QR authentication"
 publish = false
@@ -16,6 +16,9 @@ serde_json = "1.0"
 tokio = { version = "1.0", features = ["rt", "time", "sync", "net", "macros"] }
 steam-cm-protocol = "=0.4.1"
 sha1 = "0.10"
+# Separate, short-lived authenticated CM connection for PICS metadata only.
+steamroom = { version = "=0.4.0", default-features = true }
+steamroom-client = { version = "=0.4.0", default-features = true }
 
 [dev-dependencies]
 tempfile = "3"
