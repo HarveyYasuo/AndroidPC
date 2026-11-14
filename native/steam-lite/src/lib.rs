@@ -1,13 +1,14 @@
 //! Native Steam Lite bridge. Optional QR authentication is entirely
 //! opt-in and ephemeral; no passwords or tokens are persisted.
 pub mod auth;
+pub mod cdn_pilot;
 pub mod depot;
 pub mod downloads;
 pub mod memory;
 pub mod transfer_budget;
 pub mod vault;
 
-use jni::objects::JObject;
+use jni::objects::{JObject, JString};
 use jni::sys::{jboolean, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
@@ -195,6 +196,63 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
     _this: JObject,
 ) {
     depot::cancel();
+}
+
+/// Explicit one-small-file Steam CDN transfer, never a full game install.
+/// The root path must be supplied from Android's own app-private filesDir.
+#[no_mangle]
+pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativeCdnPilotStart(
+    mut env: JNIEnv,
+    _this: JObject,
+    app_id: jlong,
+    depot_id: jlong,
+    private_root: JString,
+    available_bytes: jlong,
+) -> jboolean {
+    if app_id <= 0 || app_id > u32::MAX as jlong
+        || depot_id <= 0 || depot_id > u32::MAX as jlong
+        || available_bytes <= 0
+    {
+        return JNI_FALSE;
+    }
+    let root: String = match env.get_string(&private_root) {
+        Ok(value) => value.into(),
+        Err(_) => return JNI_FALSE,
+    };
+    if root.is_empty() || root.len() > 1024
+        || !std::path::Path::new(&root).is_absolute()
+    {
+        return JNI_FALSE;
+    }
+    if cdn_pilot::begin(
+        app_id as u32,
+        depot_id as u32,
+        std::path::PathBuf::from(root),
+        available_bytes as u64,
+    ) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativeCdnPilotSnapshot(
+    mut env: JNIEnv,
+    _this: JObject,
+) -> jstring {
+    match env.new_string(cdn_pilot::snapshot_json()) {
+        Ok(data) => data.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativeCdnPilotCancel(
+    _env: JNIEnv,
+    _this: JObject,
+) {
+    cdn_pilot::cancel();
 }
 
 #[cfg(test)]
