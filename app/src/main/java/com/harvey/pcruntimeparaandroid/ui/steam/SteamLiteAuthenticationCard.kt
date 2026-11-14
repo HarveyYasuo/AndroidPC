@@ -336,7 +336,7 @@ internal fun SteamLiteAuthenticationCard() {
                         val appId = selectedGame?.appId ?: return@OutlinedButton
                         scope.launch {
                             val started = withContext(Dispatchers.IO) {
-                                SteamLiteEngine.startDepotDiscovery(appId)
+                                SteamLiteEngine.startDepotDiscovery(context, appId)
                             }
                             if (!started) {
                                 actionError = "No se pudo iniciar la consulta. " +

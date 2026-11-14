@@ -70,3 +70,6 @@
     public java.lang.String[] restore();
     public boolean clear();
 }
+
+# rustls-platform-verifier uses JNI/classloader lookup; keep verifier in minified builds.
+-keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }

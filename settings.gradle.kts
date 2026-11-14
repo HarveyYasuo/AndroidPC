@@ -19,6 +19,12 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // Rustls verifier's Android TrustManager classes, compatible with
+        // rustls-platform-verifier Rust 0.7.1 (support AAR 0.2.0).
+        maven {
+            url = uri("https://raw.githubusercontent.com/rustls/rustls-platform-verifier/maven-archive/android-release-support/maven/")
+            content { includeGroup("org.rustls") }
+        }
         // libadb-android (ADB inalámbrico / pairing) se publica vía JitPack.
         maven { url = uri("https://jitpack.io") }
     }

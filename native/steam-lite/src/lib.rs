@@ -140,6 +140,28 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
     }
 }
 
+/// Initialize Android's *real platform trust manager* for the rustls client
+/// that Steamroom uses. JNI 0.22 is required by the verifier 0.7.1; the
+/// other Steam Lite methods intentionally remain on JNI 0.21.
+/// Call this from Kotlin with applicationContext before PICS networking.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativePICSVerifierInit<
+    'caller,
+>(
+    mut unowned_env: jni_v22::EnvUnowned<'caller>,
+    _this: jni_v22::objects::JObject<'caller>,
+    context: jni_v22::objects::JObject<'caller>,
+) -> jni_v22::sys::jboolean {
+    use jni_v22::errors::ThrowRuntimeExAndDefault;
+    unowned_env
+        .with_env(|env| -> jni_v22::errors::Result<jni_v22::sys::jboolean> {
+            rustls_platform_verifier::android::init_with_env(env, context)?;
+            Ok(jni_v22::sys::JNI_TRUE)
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 /// Begin an on-demand, read-only PICS discovery using an authenticated
 /// Steam QR session. False means the request could not start.
 #[no_mangle]

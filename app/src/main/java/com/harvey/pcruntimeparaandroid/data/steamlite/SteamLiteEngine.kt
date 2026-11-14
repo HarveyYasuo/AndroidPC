@@ -18,6 +18,7 @@ internal class SteamLiteBridge {
     external fun nativeVaultConfigure(vault: SteamLiteSessionVault): Boolean
     external fun nativeAuthResumeSaved(vault: SteamLiteSessionVault): Boolean
     external fun nativeDownloadPreflight(appId: Long, availableBytes: Long): String
+    external fun nativePICSVerifierInit(context: Context): Boolean
     external fun nativeDepotDiscoveryStart(appId: Long): Boolean
     external fun nativeDepotDiscoverySnapshot(): String
     external fun nativeDepotDiscoveryCancel()
@@ -247,10 +248,33 @@ object SteamLiteEngine {
     }
 
     /** Read-only network lookup. No files are downloaded or modified. */
-    fun startDepotDiscovery(appId: Long): Boolean {
-        if (loadResult.isFailure) return false
-        return runCatching { SteamLiteBridge().nativeDepotDiscoveryStart(appId) }
-            .getOrDefault(false)
+    fun startDepotDiscovery(context: Context, appId: Long): Boolean {
+        if (loadResult.isFailure) {
+            Log.w("SteamLitePICS", "PICS_NATIVE_UNAVAILABLE")
+            return false
+        }
+        // Initialize Android's system certificate trust verifier before any
+        // Steamroom TLS connection; never disable verification as a workaround.
+        val bridge = SteamLiteBridge()
+        val tlsReady = runCatching {
+            bridge.nativePICSVerifierInit(context.applicationContext)
+        }.getOrElse {
+            Log.e("SteamLitePICS", "PICS_TLS_INIT_EXCEPTION_TYPE: " + it.javaClass.simpleName)
+            false
+        }
+        if (!tlsReady) {
+            Log.e("SteamLitePICS", "PICS_TLS_INIT_FAILED")
+            return false
+        }
+        Log.i("SteamLitePICS", "PICS_TLS_INIT_OK")
+        Log.i("SteamLitePICS", "PICS_JNI_ENTER")
+        return runCatching {
+            bridge.nativeDepotDiscoveryStart(appId)
+        }.onSuccess {
+            Log.i("SteamLitePICS", if (it) "PICS_JNI_ACCEPTED" else "PICS_JNI_REJECTED")
+        }.onFailure {
+            Log.e("SteamLitePICS", "PICS_JNI_EXCEPTION_TYPE: " + it.javaClass.simpleName)
+        }.getOrDefault(false)
     }
 
     fun depotSnapshot(): SteamLiteDepotSnapshot {
