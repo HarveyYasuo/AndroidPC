@@ -146,7 +146,9 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
 /// Call this from Kotlin with applicationContext before PICS networking.
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativePICSVerifierInit<'caller>(
+pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativePICSVerifierInit<
+    'caller,
+>(
     mut unowned_env: jni_v22::EnvUnowned<'caller>,
     _this: jni_v22::objects::JObject<'caller>,
     context: jni_v22::objects::JObject<'caller>,
