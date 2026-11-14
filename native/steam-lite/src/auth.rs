@@ -54,12 +54,20 @@ impl Default for AuthSnapshot {
     }
 }
 
+/// Session token is never serialized, logged or passed to JNI.
+#[derive(Clone)]
+pub(crate) struct DepotCredential {
+    pub account_name: String,
+    pub refresh_token: String,
+}
+
 #[derive(Default)]
 struct SessionState {
     generation: u64,
     snapshot: AuthSnapshot,
     // Complete list of library appids, never serialized through the QR state.
     owned_app_ids: Vec<u32>,
+    depot_credential: Option<DepotCredential>,
 }
 
 struct Controller {
@@ -103,11 +111,14 @@ fn change(
 }
 
 fn fail(state: &Arc<Mutex<SessionState>>, generation: u64, code: &'static str) {
-    change(state, generation, |s| {
-        s.phase = "error".into();
-        s.qr_url = None;
-        s.error_code = Some(code.into());
-    });
+    let mut current = lock(state);
+    if current.generation == generation {
+        current.depot_credential = None;
+        current.owned_app_ids.clear();
+        current.snapshot.phase = "error".into();
+        current.snapshot.qr_url = None;
+        current.snapshot.error_code = Some(code.into());
+    }
 }
 
 /// True only while the logged-in Steam library is available.
@@ -118,6 +129,22 @@ pub fn library_contains(app_id: u32) -> bool {
     let service = lock(controller());
     let state = lock(&service.state);
     state.snapshot.phase == "ready" && state.owned_app_ids.binary_search(&app_id).is_ok()
+}
+
+/// Clone the in-memory credential only for an explicit request from a
+/// logged-in account with the selected app present in the loaded library.
+/// Library membership is NOT authorization to download an individual depot.
+pub(crate) fn active_depot_credential(app_id: u32) -> Option<DepotCredential> {
+    if app_id == 0 {
+        return None;
+    }
+    let service = lock(controller());
+    let state = lock(&service.state);
+    if state.snapshot.phase == "ready" && state.owned_app_ids.binary_search(&app_id).is_ok() {
+        state.depot_credential.clone()
+    } else {
+        None
+    }
 }
 
 pub fn snapshot_json() -> String {
@@ -155,6 +182,7 @@ pub fn begin_qr() -> bool {
             ..AuthSnapshot::default()
         };
         state.owned_app_ids.clear();
+        state.depot_credential = None;
         state.generation
     };
     let state = Arc::clone(&service.state);
@@ -191,11 +219,14 @@ pub fn cancel() {
         state.generation = state.generation.wrapping_add(1);
         state.snapshot = AuthSnapshot::default();
         state.owned_app_ids.clear();
+        state.depot_credential = None;
     }
     if let Some(tx) = service.cancel.take() {
         let _ = tx.send(());
     }
     // No blocking join here: the JNI call is usually made on the UI thread.
+    drop(service);
+    crate::depot::cancel();
 }
 
 async fn authenticate(
@@ -243,15 +274,22 @@ async fn authenticate(
                 change(&state, generation, |s| s.phase = "waiting_for_guard".into());
             }
             Some(AuthEvent::Success(session)) => {
-                change(&state, generation, |s| {
-                    s.phase = "library_loading".into();
-                    s.qr_url = None;
-                    s.account_name = Some(session.account_name.clone());
-                    s.steam_id = Some(session.steamid.to_string());
-                    s.error_code = None;
+                let mut current = lock(&state);
+                if current.generation != generation {
+                    return;
+                }
+                current.depot_credential = Some(DepotCredential {
+                    account_name: session.account_name.clone(),
+                    refresh_token: session.refresh_token,
                 });
-                // session.refresh_token is deliberately NOT copied, serialized,
-                // written to Android storage or exposed over JNI.
+                current.snapshot.phase = "library_loading".into();
+                current.snapshot.qr_url = None;
+                current.snapshot.account_name = Some(session.account_name);
+                current.snapshot.steam_id = Some(session.steamid.to_string());
+                current.snapshot.error_code = None;
+                drop(current);
+                // Token remains strictly in Rust memory until logout or
+                // disconnection. It is never returned by any JNI method.
                 break;
             }
             Some(AuthEvent::Failure(_)) => {
@@ -285,15 +323,20 @@ async fn authenticate(
             biased;
             _ = &mut stop => return,
             result = &mut runner => {
-                change(&state, generation, |s| {
-                    s.phase = "disconnected".into();
-                    s.qr_url = None;
-                    s.error_code = if result.is_err() {
+                let mut current = lock(&state);
+                if current.generation == generation {
+                    current.owned_app_ids.clear();
+                    current.depot_credential = None;
+                    current.snapshot.phase = "disconnected".into();
+                    current.snapshot.qr_url = None;
+                    current.snapshot.error_code = if result.is_err() {
                         Some("CM_DISCONNECTED".into())
                     } else {
                         None
                     };
-                });
+                }
+                drop(current);
+                crate::depot::cancel();
                 return;
             }
             event = event_rx.recv() => {
