@@ -48,7 +48,7 @@ fun SteamScreen(
     runtimeReady: Boolean,
     onPrepareRuntime: () -> Unit,
     onRepairHttps: suspend ((String) -> Unit) -> Int,
-    onLaunch: (File, String) -> Unit,
+    onLaunch: (File, String, List<String>) -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -202,7 +202,7 @@ fun SteamScreen(
                 if (downloaded) {
                     OutlinedButton(
                         enabled = runtimeReady && !downloading && !repairingHttps,
-                        onClick = { onLaunch(manager.installerFile, "Instalador de Steam") },
+                        onClick = { onLaunch(manager.installerFile, "Instalador de Steam", emptyList()) },
                     ) { Text("Ejecutar instalador con Wine") }
                 }
 
@@ -224,9 +224,28 @@ fun SteamScreen(
                 Button(
                     enabled = runtimeReady && !repairingHttps && steamExe?.isFile == true,
                     onClick = {
-                        steamExe?.takeIf { it.isFile }?.let { onLaunch(it, "Steam") }
+                        steamExe?.takeIf { it.isFile }?.let { onLaunch(it, "Steam", emptyList()) }
                     },
                 ) { Text("Abrir Steam y acceder a mi biblioteca") }
+                OutlinedButton(
+                    enabled = runtimeReady && !repairingHttps && steamExe?.isFile == true,
+                    onClick = {
+                        steamExe?.takeIf { it.isFile }?.let { file ->
+                            onLaunch(
+                                file,
+                                "Steam (CEF sin aceleración GPU)",
+                                listOf("-cef-disable-gpu", "-cef-disable-gpu-compositing"),
+                            )
+                        }
+                    },
+                ) { Text("Probar Steam sin aceleración GPU de CEF") }
+                Text(
+                    "Prueba opcional y reversible para la pantalla negra o los problemas " +
+                        "de aceleración de la interfaz web de Steam. " +
+                        "Puede aumentar el uso de CPU y NO garantiza reducir RAM. " +
+                        "No desactiva steamwebhelper ni borra datos.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 Text(
                     "Cuando termine la instalación, vuelve a esta pantalla y pulsa " +
                         "Actualizar. Inicia sesión directamente dentro de Steam; " +
