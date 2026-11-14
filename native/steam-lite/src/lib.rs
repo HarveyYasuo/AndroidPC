@@ -1,6 +1,7 @@
 //! Native Steam Lite bridge. Optional QR authentication is entirely
 //! opt-in and ephemeral; no passwords or tokens are persisted.
 pub mod auth;
+pub mod downloads;
 pub mod memory;
 pub mod transfer_budget;
 
@@ -77,6 +78,32 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
     _this: JObject,
 ) {
     auth::cancel();
+}
+
+
+/** Download planning only: does not fetch depots or write content. */
+#[no_mangle]
+pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativeDownloadPreflight(
+    mut env: JNIEnv,
+    _this: JObject,
+    app_id: jlong,
+    available_bytes: jlong,
+) -> jstring {
+    let selected = if app_id > 0 && app_id <= u32::MAX as jlong {
+        app_id as u32
+    } else {
+        0
+    };
+    let plan = downloads::preflight(
+        selected,
+        available_bytes.max(0) as u64,
+        auth::library_contains(selected),
+    );
+    let json = serde_json::to_string(&plan).unwrap_or_default();
+    match env.new_string(json) {
+        Ok(value) => value.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
 }
 
 #[cfg(test)]
