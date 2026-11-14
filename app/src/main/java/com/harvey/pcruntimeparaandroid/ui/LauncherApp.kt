@@ -95,6 +95,8 @@ import com.harvey.pcruntimeparaandroid.ui.engines.EnginesScreen
 import com.harvey.pcruntimeparaandroid.ui.files.FileManagerViewModel
 import com.harvey.pcruntimeparaandroid.ui.library.LibraryScreen
 import com.harvey.pcruntimeparaandroid.ui.library.LibraryViewModel
+import com.harvey.pcruntimeparaandroid.data.steam.SteamClientManager
+import com.harvey.pcruntimeparaandroid.ui.steam.SteamScreen
 import com.harvey.pcruntimeparaandroid.ui.plugins.PluginsScreen
 import com.harvey.pcruntimeparaandroid.ui.settings.SettingsScreen
 import com.harvey.pcruntimeparaandroid.ui.theme.PCRuntimeParaAndroidTheme
@@ -126,6 +128,7 @@ fun LauncherApp(container: AppContainer) {
     var filesOpen by remember { mutableStateOf(false) }
     // Editor de controles (movido al menú de la barra superior).
     var controlsOpen by remember { mutableStateOf(false) }
+    var steamOpen by remember { mutableStateOf(false) }
     // Buscador de la barra superior (filtra la biblioteca).
     var searchActive by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -136,6 +139,9 @@ fun LauncherApp(container: AppContainer) {
         com.harvey.pcruntimeparaandroid.data.ads.AdsManager.setGameActive(gameActive)
     }
     val context = LocalContext.current
+    val steamClientManager = remember(context, container) {
+        SteamClientManager(context.applicationContext, container.runtimeResolver)
+    }
 
     // ViewModel de biblioteca (compartido para poder lanzar el Wine de prueba).
     val libraryViewModel: com.harvey.pcruntimeparaandroid.ui.library.LibraryViewModel =
@@ -154,11 +160,12 @@ fun LauncherApp(container: AppContainer) {
     //   BackHandler (minimizar), por eso aquí se desactiva con `gameActive`.
     androidx.activity.compose.BackHandler(
         enabled = !gameActive &&
-            (filesOpen || controlsOpen || searchActive || tab != TgTab.JUEGOS),
+            (filesOpen || controlsOpen || steamOpen || searchActive || tab != TgTab.JUEGOS),
     ) {
         when {
             filesOpen -> filesOpen = false
             controlsOpen -> controlsOpen = false
+            steamOpen -> steamOpen = false
             searchActive -> {
                 searchActive = false
                 query = ""
@@ -212,6 +219,7 @@ fun LauncherApp(container: AppContainer) {
                         tab = TgTab.BIBLIOTECA
                         controlsOpen = true
                     },
+                    "Steam (experimental)" to { steamOpen = true },
                     "Archivos y almacenamiento" to { filesOpen = true },
                     "Repositorio en GitHub" to {
                         openExternal(context, "https://github.com/HarveyYasuo/AndroidPC")
@@ -221,6 +229,17 @@ fun LauncherApp(container: AppContainer) {
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
             when {
+                steamOpen -> SteamScreen(
+                    manager = steamClientManager,
+                    runtimeReady = ready,
+                    onPrepareRuntime = enginesViewModel::configureRuntimeAutomatically,
+                    onLaunch = { exe, title ->
+                        steamOpen = false
+                        tab = TgTab.BIBLIOTECA
+                        libraryViewModel.launchExternalWindowsExecutable(exe, title)
+                    },
+                    onBack = { steamOpen = false },
+                )
                 filesOpen -> Box(Modifier.fillMaxSize()) {
                     com.harvey.pcruntimeparaandroid.ui.files.FileManagerScreen()
                     IconButton(
@@ -278,7 +297,7 @@ fun LauncherApp(container: AppContainer) {
             }
 
         }
-        if (!gameActive && !filesOpen && !controlsOpen) {
+        if (!gameActive && !filesOpen && !controlsOpen && !steamOpen) {
             TgBottomNav(
                 current = tab,
                 onSelect = { tab = it },
