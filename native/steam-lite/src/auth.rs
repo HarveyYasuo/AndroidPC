@@ -1,7 +1,7 @@
 //! Experimental, explicit opt-in Steam CM authentication.
 //!
-//! No passwords, no token persistence, no automatic login, no credentials in logs.
-//! A QR challenge is held only in process memory and cleared on sign-out.
+//! No passwords or credentials in logs. The optional Android Keystore vault
+//! encrypts the refresh token; QR challenges remain only in process memory.
 //! This is an experimental non-Valve client and must not ship to Play without
 //! review of Valve's terms and the dependency's protocol behavior.
 
@@ -38,6 +38,8 @@ pub struct AuthSnapshot {
     pub games: Vec<GamePreview>,
     // Fixed error codes only, no free-form error text that could contain tokens.
     pub error_code: Option<String>,
+    // Whether the active refresh token was stored encrypted in Android Keystore.
+    pub session_saved: bool,
 }
 
 impl Default for AuthSnapshot {
@@ -50,11 +52,13 @@ impl Default for AuthSnapshot {
             owned_count: None,
             games: Vec::new(),
             error_code: None,
+            session_saved: false,
         }
     }
 }
 
-/// Session token is never serialized, logged or passed to JNI.
+/// Session token is never serialized in UI state or logged. It crosses JNI
+/// only to the internal Android Keystore vault implementation.
 #[derive(Clone)]
 pub(crate) struct DepotCredential {
     pub account_name: String,
@@ -166,7 +170,25 @@ pub fn snapshot_json() -> String {
 
 /// Starts one explicit QR session. Returns false when a worker is still active.
 /// The caller must not display success until the snapshot phase actually changes.
+enum StartMode {
+    Qr,
+    Saved(DepotCredential),
+}
+
 pub fn begin_qr() -> bool {
+    begin(StartMode::Qr)
+}
+
+/// Re-authenticate using an encrypted token restored from the app-private
+/// Android Keystore vault. No QR is needed if Steam accepts the token.
+pub fn begin_saved(credential: DepotCredential) -> bool {
+    if credential.account_name.is_empty() || credential.refresh_token.is_empty() {
+        return false;
+    }
+    begin(StartMode::Saved(credential))
+}
+
+fn begin(mode: StartMode) -> bool {
     // Prevent a prior account's depot catalog from surviving a new login.
     crate::depot::cancel();
     let mut service = lock(controller());
@@ -186,7 +208,10 @@ pub fn begin_qr() -> bool {
         let mut state = lock(&service.state);
         state.generation = state.generation.wrapping_add(1);
         state.snapshot = AuthSnapshot {
-            phase: "connecting".into(),
+            phase: match mode {
+                StartMode::Qr => "connecting",
+                StartMode::Saved(_) => "restoring_session",
+            }.into(),
             ..AuthSnapshot::default()
         };
         state.owned_app_ids.clear();
@@ -202,7 +227,7 @@ pub fn begin_qr() -> bool {
                 .enable_all()
                 .build();
             match runtime {
-                Ok(rt) => rt.block_on(authenticate(state, generation, stop_rx)),
+                Ok(rt) => rt.block_on(authenticate(state, generation, stop_rx, mode)),
                 Err(_) => fail(&state, generation, "RUNTIME_INIT"),
             }
         }) {
@@ -241,12 +266,20 @@ async fn authenticate(
     state: Arc<Mutex<SessionState>>,
     generation: u64,
     mut stop: oneshot::Receiver<()>,
+    mode: StartMode,
 ) {
     let mut client = SteamClient::new();
+    let method = match mode {
+        StartMode::Qr => AuthMethod::Qr,
+        StartMode::Saved(credential) => {
+            client.set_account_name_hint(credential.account_name);
+            AuthMethod::RefreshToken(credential.refresh_token)
+        }
+    };
     let mut events = tokio::select! {
         biased;
         _ = &mut stop => return,
-        response = tokio::time::timeout(CONNECT_TIMEOUT, client.begin_auth(AuthMethod::Qr)) => {
+        response = tokio::time::timeout(CONNECT_TIMEOUT, client.begin_auth(method)) => {
             match response {
                 Ok(Ok(receiver)) => receiver,
                 Ok(Err(_)) => { fail(&state, generation, "CM_CONNECT"); return; }
@@ -279,25 +312,30 @@ async fn authenticate(
                 });
             }
             Some(AuthEvent::GuardRequired(_)) => {
+                // If a saved token is no longer accepted, the user must
+                // explicitly start a new Steam Guard QR challenge.
                 change(&state, generation, |s| s.phase = "waiting_for_guard".into());
             }
             Some(AuthEvent::Success(session)) => {
+                let credential = DepotCredential {
+                    account_name: session.account_name,
+                    refresh_token: session.refresh_token,
+                };
+                // The vault encrypts on this background worker, even when
+                // AndroidPC's Compose screen is no longer visible.
+                let session_saved = crate::vault::save(&credential);
                 let mut current = lock(&state);
                 if current.generation != generation {
                     return;
                 }
-                current.depot_credential = Some(DepotCredential {
-                    account_name: session.account_name.clone(),
-                    refresh_token: session.refresh_token,
-                });
+                current.depot_credential = Some(credential.clone());
                 current.snapshot.phase = "library_loading".into();
                 current.snapshot.qr_url = None;
-                current.snapshot.account_name = Some(session.account_name);
+                current.snapshot.account_name = Some(credential.account_name);
                 current.snapshot.steam_id = Some(session.steamid.to_string());
+                current.snapshot.session_saved = session_saved;
                 current.snapshot.error_code = None;
                 drop(current);
-                // Token remains strictly in Rust memory until logout or
-                // disconnection. It is never returned by any JNI method.
                 break;
             }
             Some(AuthEvent::Failure(_)) => {
@@ -409,6 +447,7 @@ mod tests {
                 name: "Example".into(),
             }],
             error_code: None,
+            session_saved: true,
         };
         let json = serde_json::to_string(&example).unwrap();
         assert!(json.contains("76561197960265728"));
