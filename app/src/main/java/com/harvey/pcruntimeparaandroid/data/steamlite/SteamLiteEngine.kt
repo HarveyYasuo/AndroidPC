@@ -171,7 +171,7 @@ object SteamLiteEngine {
                     }
                     append("Límite de buffer experimental: ")
                     append(chunkKiB)
-                    append(" KiB. Autenticación QR y reanudación segura experimentales; descargas pendientes.")
+                    append(" KiB. Descarga CDN de un archivo de prueba disponible; instalación completa pendiente.")
                 },
             )
         }.getOrElse { error ->
