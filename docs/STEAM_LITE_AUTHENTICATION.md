@@ -40,20 +40,20 @@
 
 Desde la raíz del repositorio, en PowerShell:
 
-\`\`\`powershell
+```powershell
 git fetch origin
 git switch feature/steam-lite-authentication
 git pull --ff-only
-\`\`\`
+```
 
 En GitHub Actions, abre una ejecución **correcta** de
 [Steam Lite Rust (phase 1)](https://github.com/HarveyYasuo/AndroidPC/actions/workflows/steam-lite-rust.yml)
 para esa rama y descarga **steam-lite-arm64-v0.2.0** (ZIP).
 
-\`\`\`powershell
+```powershell
 .\scripts\install-steam-lite-artifact.ps1 -ArtifactZip "$env:USERPROFILE\Downloads\steam-lite-arm64-v0.2.0.zip" -BuildDebug
 C:\platform-tools\adb.exe install -r ".\app\build\outputs\apk\debug\app-debug.apk"
-\`\`\`
+```
 
 No uses el .so **0.1.0**, porque le faltan los métodos JNI de autenticación. El importador
 verifica el formato ELF y la presencia de la biblioteca en APK; no comprueba versión
@@ -74,19 +74,19 @@ no desinstales la app ni borres los prefijos. Firma con la misma debug keystore 
 6. Toca **Cerrar sesión de prueba**; la pantalla debe regresar al estado inicial.
 7. Abandona el menú, regresa, y verifica que **no** se reanude sesión de forma automática.
 8. Mientras el QR esté visible, captura PSS con
-   \`adb shell dumpsys meminfo com.harvey.androidpc.debug\` y comprueba
-   \`adb shell ps -A -o PID,PPID,RSS,NAME\`: los procesos Steam Windows,
+   `adb shell dumpsys meminfo com.harvey.androidpc.debug` y comprueba
+   `adb shell ps -A -o PID,PPID,RSS,NAME`: los procesos Steam Windows,
    Box64, wineserver y Xvfb no deberían aparecer por esta nueva acción.
-9. Si hay error, comparte solo el **código** (\`CM_CONNECT\`, \`AUTH_REJECTED\`,
-   \`QR_TIMEOUT\`, \`LIBRARY_TIMEOUT\`...), no el código QR ni tokens.
+9. Si hay error, comparte solo el **código** (`CM_CONNECT`, `AUTH_REJECTED`,
+   `QR_TIMEOUT`, `LIBRARY_TIMEOUT`...), no el código QR ni tokens.
 
 La biblioteca puede reportar datos incompletos si Steam no responde a la petición
 GetLibrary. No interpretamos la falta de lista como una cuenta sin juegos.
 
 ## Criterios de aceptación
 
-- \`cargo fmt --check\`, \`cargo test\` y \`cargo ndk\` en CI: PASS.
-- APK Debug compila con ZXing y contiene \`libsteam_lite.so\` ARM64 0.2.0.
+- `cargo fmt --check`, `cargo test` y `cargo ndk` en CI: PASS.
+- APK Debug compila con ZXing y contiene `libsteam_lite.so` ARM64 0.2.0.
 - QR se presenta con datos reales solo tras consentimiento táctil.
 - Steam Mobile puede aprobarlo y Rust recibe un evento de éxito.
 - La aplicación muestra cuenta, número de juegos y vista previa o código de error.
