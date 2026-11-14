@@ -71,8 +71,9 @@ internal fun SteamLiteAuthenticationCard() {
         val initial = withContext(Dispatchers.IO) {
             val configured = SteamLiteEngine.configureVault(context)
             val saved = SteamLiteEngine.hasSavedSession(context)
-            val alreadyRunning = SteamLiteEngine.authSnapshot().phase != "idle"
-            val resumed = if (configured && saved && !alreadyRunning) {
+            val phase = SteamLiteEngine.authSnapshot().phase
+            val resumable = phase in setOf("idle", "disconnected", "error")
+            val resumed = if (configured && saved && resumable) {
                 SteamLiteEngine.resumeSavedSession(context)
             } else false
             Triple(configured, saved, resumed)
@@ -86,7 +87,7 @@ internal fun SteamLiteAuthenticationCard() {
             actionError = "No se pudo preparar Android Keystore. " +
                 "El QR puede funcionar, pero la sesión no quedará guardada."
         } else if (initial.second && !initial.third &&
-            SteamLiteEngine.authSnapshot().phase == "idle"
+            SteamLiteEngine.authSnapshot().phase in setOf("idle", "disconnected", "error")
         ) {
             actionError = "No se pudo recuperar la sesión cifrada. " +
                 "Puedes iniciar Steam Guard nuevamente o borrar la sesión anterior."
@@ -171,6 +172,19 @@ internal fun SteamLiteAuthenticationCard() {
                     }) { Text("Borrar credencial guardada") }
                 }
             } else {
+                if (auth.phase == "disconnected" && storedSessionAvailable) {
+                    OutlinedButton(onClick = {
+                        actionError = null
+                        scope.launch {
+                            val resumed = withContext(Dispatchers.IO) {
+                                SteamLiteEngine.resumeSavedSession(context)
+                            }
+                            if (!resumed) {
+                                actionError = "No se pudo reconectar con la credencial guardada."
+                            }
+                        }
+                    }) { Text("Reconectar sin QR") }
+                }
                 if (auth.phase == "ready" || auth.phase == "library_unavailable" ||
                     auth.phase == "disconnected"
                 ) {
