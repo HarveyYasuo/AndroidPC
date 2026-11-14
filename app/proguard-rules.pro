@@ -62,3 +62,11 @@
 -keep class com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteBridge {
     native <methods>;
 }
+
+# Native vault calls these exact Java methods by name through JNI.
+# Keep the class and three methods stable under R8 in Benchmark/Release.
+-keep class com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteSessionVault {
+    public boolean save(java.lang.String, java.lang.String);
+    public java.lang.String[] restore();
+    public boolean clear();
+}
