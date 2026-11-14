@@ -14,6 +14,7 @@ internal class SteamLiteBridge {
     external fun nativeAuthStart(): Boolean
     external fun nativeAuthSnapshot(): String
     external fun nativeAuthCancel()
+    external fun nativeDownloadPreflight(appId: Long, availableBytes: Long): String
 }
 
 data class SteamLiteProbe(
@@ -34,6 +35,14 @@ data class SteamLiteAuthState(
     val ownedCount: Int? = null,
     val games: List<SteamLiteGamePreview> = emptyList(),
     val errorCode: String? = null,
+)
+
+data class SteamLiteDownloadPlan(
+    val appId: Long = 0L,
+    val status: String = "blocked",
+    val errorCode: String? = "NOT_READY",
+    val streamBufferKiB: Int = 64,
+    val reserveStorageMiB: Int = 256,
 )
 
 /**
@@ -145,6 +154,31 @@ object SteamLiteEngine {
     fun cancelQrSession() {
         if (loadResult.isSuccess) {
             runCatching { SteamLiteBridge().nativeAuthCancel() }
+        }
+    }
+
+    /**
+     * This only checks selection and internal-storage space. It does not
+     * contact Steam CDN, claim a depot license or write a file.
+     */
+    fun downloadPreflight(appId: Long, availableBytes: Long): SteamLiteDownloadPlan {
+        if (loadResult.isFailure) {
+            return SteamLiteDownloadPlan(errorCode = "NATIVE_MISSING")
+        }
+        return runCatching {
+            val raw = SteamLiteBridge().nativeDownloadPreflight(appId, availableBytes)
+            val root = JSONObject(raw)
+            SteamLiteDownloadPlan(
+                appId = root.optLong("appId", 0L),
+                status = root.optString("status", "blocked"),
+                errorCode = root.optString("errorCode").takeIf {
+                    !root.isNull("errorCode") && it.isNotBlank()
+                },
+                streamBufferKiB = root.optInt("streamBufferKib", 64),
+                reserveStorageMiB = root.optInt("reserveStorageMib", 256),
+            )
+        }.getOrElse {
+            SteamLiteDownloadPlan(errorCode = "JNI_PREFLIGHT")
         }
     }
 }
