@@ -967,8 +967,14 @@ class WineManager(
         val parent = exeHost.parentFile?.absolutePath ?: exeHost.absolutePath
         val gameBind: Pair<String, String> = parent to "/game"
         val inner = "/game/${exeHost.name}"
-        runCatching { disableWrongArchRedistDlls(exeHost, log) }
-            .onFailure { log("[SANITIZE] no se pudo analizar la carpeta del juego: ${it.message}") }
+        // No modificar archivos del cliente de Valve: el saneador de DLL está
+        // pensado para repacks, no para instaladores o launchers legítimos.
+        if (!exeHost.name.equals("Steam.exe", ignoreCase = true) &&
+            !exeHost.name.equals("SteamSetup.exe", ignoreCase = true)
+        ) {
+            runCatching { disableWrongArchRedistDlls(exeHost, log) }
+                .onFailure { log("[SANITIZE] no se pudo analizar la carpeta del juego: ${it.message}") }
+        }
         runCatching { ensureDosDevices(resolver.prefixDir(name)) }
         ensureSyswow64(resolver.prefixDir(name), log)
 
