@@ -233,6 +233,7 @@ fun LauncherApp(container: AppContainer) {
                     manager = steamClientManager,
                     runtimeReady = ready,
                     onPrepareRuntime = enginesViewModel::configureRuntimeAutomatically,
+                    onRepairHttps = { onLog -> container.wineManager.repairSteamHttps(onLog) },
                     onLaunch = { exe, title ->
                         steamOpen = false
                         tab = TgTab.BIBLIOTECA
