@@ -3,7 +3,7 @@
 # No root, credentials, Steam account data, or modifications to Android needed.
 [CmdletBinding()]
 param(
-    [ValidateSet("debug", "benchmark")]
+    [ValidateSet("debug", "benchmark", "cefsoftware")]
     [string]$Tag = "benchmark",
 
     [ValidateRange(10, 3600)]
