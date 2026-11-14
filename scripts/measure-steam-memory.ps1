@@ -31,6 +31,8 @@ $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $base = Join-Path $OutputDirectory ("{0}-{1}" -f $Tag, $stamp)
 $details = New-Object 'System.Collections.Generic.List[object]'
 $summary = New-Object 'System.Collections.Generic.List[object]'
+$steamObserved = $false
+$consecutiveMissing = 0
 $watch = [System.Diagnostics.Stopwatch]::StartNew()
 
 Write-Host "Muestreo Steam/$Tag durante $Seconds segundos cada $IntervalSeconds s."
@@ -40,8 +42,9 @@ while ($watch.Elapsed.TotalSeconds -lt $Seconds) {
     $now = (Get-Date).ToString("o")
     $elapsed = [math]::Round($watch.Elapsed.TotalSeconds, 1)
     $psLines = @(& $Adb shell ps -A -o PID,PPID,RSS,NAME 2>&1)
+    $psOk = ($LASTEXITCODE -eq 0)
     $found = @()
-    if ($LASTEXITCODE -eq 0) {
+    if ($psOk) {
         foreach ($line in $psLines) {
             $s = [string]$line
             if ($s -match '^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s*$') {
@@ -95,6 +98,27 @@ while ($watch.Elapsed.TotalSeconds -lt $Seconds) {
         SwapFreeKiB = $swapFree
     })
     Write-Host ("t={0,6:N1}s  app={1}  helpers={2}  RSS(grupo)={3,7:N0} KiB  disponible={4,7:N0} KiB" -f $elapsed, ($app.Count -gt 0), $helpers.Count, $rssGroup, $available)
+
+    # Save partial results before a manual Ctrl+C or unexpected interruption.
+    # Overwriting small CSV snapshots every five samples is inexpensive.
+    if (($summary.Count % 5) -eq 0) {
+        $details | Export-Csv -Path "$base-processes.csv" -NoTypeInformation -Encoding UTF8
+        $summary | Export-Csv -Path "$base-summary.csv" -NoTypeInformation -Encoding UTF8
+    }
+
+    # An early stop is useful when Android killed the app; keep the capture
+    # long enough to observe two consecutive missing samples after Steam appeared.
+    if ($steam.Count -gt 0) { $steamObserved = $true }
+    if ($psOk -and $steamObserved -and $app.Count -eq 0) {
+        $consecutiveMissing++
+    } else {
+        $consecutiveMissing = 0
+    }
+    if ($consecutiveMissing -ge 2) {
+        Write-Host "AndroidPC ya no aparece en dos muestras consecutivas; finalizando captura."
+        break
+    }
+
     Start-Sleep -Seconds $IntervalSeconds
 }
 $watch.Stop()
