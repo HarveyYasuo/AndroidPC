@@ -34,6 +34,7 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteAuthState
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteDownloadPlan
+import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteDepotSnapshot
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteGamePreview
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteEngine
 import kotlinx.coroutines.Dispatchers
@@ -52,11 +53,13 @@ internal fun SteamLiteAuthenticationCard() {
     var selectedGame by remember { mutableStateOf<SteamLiteGamePreview?>(null) }
     var menuExpanded by remember { mutableStateOf(false) }
     var downloadPlan by remember { mutableStateOf<SteamLiteDownloadPlan?>(null) }
+    var depotSnapshot by remember { mutableStateOf(SteamLiteDepotSnapshot()) }
 
     LaunchedEffect(auth.phase) {
         if (auth.phase != "ready") {
             selectedGame = null
             downloadPlan = null
+            depotSnapshot = SteamLiteDepotSnapshot()
         }
     }
 
@@ -67,7 +70,11 @@ internal fun SteamLiteAuthenticationCard() {
 
     LaunchedEffect(Unit) {
         while (isActive) {
-            auth = withContext(Dispatchers.IO) { SteamLiteEngine.authSnapshot() }
+            val result = withContext(Dispatchers.IO) {
+                Pair(SteamLiteEngine.authSnapshot(), SteamLiteEngine.depotSnapshot())
+            }
+            auth = result.first
+            depotSnapshot = result.second
             delay(900)
         }
     }
@@ -189,6 +196,8 @@ internal fun SteamLiteAuthenticationCard() {
                                 onClick = {
                                     selectedGame = game
                                     downloadPlan = null
+                                    SteamLiteEngine.cancelDepotDiscovery()
+                                    depotSnapshot = SteamLiteDepotSnapshot()
                                     menuExpanded = false
                                 },
                             )
@@ -222,6 +231,61 @@ internal fun SteamLiteAuthenticationCard() {
                         },
                         style = MaterialTheme.typography.bodySmall,
                     )
+                }
+                if (downloadPlan?.status == "depot_discovery_pending" &&
+                    downloadPlan?.appId == selectedGame?.appId
+                ) {
+                    OutlinedButton(onClick = {
+                        val appId = selectedGame?.appId ?: return@OutlinedButton
+                        scope.launch {
+                            val started = withContext(Dispatchers.IO) {
+                                SteamLiteEngine.startDepotDiscovery(appId)
+                            }
+                            if (!started) {
+                                actionError = "No se pudo iniciar la consulta. " +
+                                    "Comprueba que la sesión siga abierta."
+                            } else {
+                                actionError = null
+                            }
+                        }
+                    }) { Text("Consultar depots Windows (Steam PICS)") }
+                }
+                if (depotSnapshot.phase != "idle" &&
+                    depotSnapshot.appId == selectedGame?.appId
+                ) {
+                    Text(
+                        when (depotSnapshot.phase) {
+                            "connecting" -> "Conectando a Steam para consultar metadatos..."
+                            "querying_pics" -> "Consultando depots de la rama pública..."
+                            "ready" -> "Depots candidatos encontrados: ${depotSnapshot.depots.size}"
+                            "error" -> "La consulta falló: ${depotSnapshot.errorCode ?: "UNKNOWN"}"
+                            else -> "Estado: ${depotSnapshot.phase}"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (depotSnapshot.phase == "ready") {
+                        Text(
+                            "Son metadatos reales de Steam, no prueba de acceso " +
+                                "ni de compatibilidad del juego. No se descarga nada.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        depotSnapshot.depots.take(12).forEach { depot ->
+                            val size = depot.installedSizeBytes?.let {
+                                "${it / 1024 / 1024} MiB"
+                            } ?: "desconocido"
+                            Text(
+                                "Depot ${depot.depotId}: ${depot.name ?: "Sin nombre"} " +
+                                    "(instalación: $size; OS: ${depot.osList.joinToString().ifBlank { "general" }})",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        if (depotSnapshot.truncated || depotSnapshot.depots.size > 12) {
+                            Text(
+                                "Vista limitada. Falta verificar el acceso a cada depot.",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
                 }
             }
             auth.errorCode?.let { code ->

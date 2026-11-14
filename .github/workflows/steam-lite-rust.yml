@@ -1,8 +1,8 @@
-name: Steam Lite Rust (phase 2A)
+name: Steam Lite Rust (phase 2B1)
 
 on:
   push:
-    branches: [feature/steam-lite-rust, feature/steam-lite-authentication, feature/steam-lite-downloads]
+    branches: [feature/steam-lite-rust, feature/steam-lite-authentication, feature/steam-lite-downloads, feature/steam-lite-depot-discovery]
     paths:
       - "native/steam-lite/**"
       - "app/src/main/java/com/harvey/pcruntimeparaandroid/data/steamlite/**"
@@ -67,10 +67,13 @@ jobs:
           readelf -Ws "$LIB" | grep -F "SteamLiteBridge_nativeAuthSnapshot"
           readelf -Ws "$LIB" | grep -F "SteamLiteBridge_nativeAuthCancel"
           readelf -Ws "$LIB" | grep -F "SteamLiteBridge_nativeDownloadPreflight"
+          readelf -Ws "$LIB" | grep -F "SteamLiteBridge_nativeDepotDiscoveryStart"
+          readelf -Ws "$LIB" | grep -F "SteamLiteBridge_nativeDepotDiscoverySnapshot"
+          readelf -Ws "$LIB" | grep -F "SteamLiteBridge_nativeDepotDiscoveryCancel"
       - name: Attach ARM64 library for manual APK integration
         uses: actions/upload-artifact@v4
         with:
-          name: steam-lite-arm64-v0.3.0
+          name: steam-lite-arm64-v0.4.0
           path: app/src/main/jniLibs/arm64-v8a/libsteam_lite.so
           if-no-files-found: error
           retention-days: 7
@@ -102,7 +105,7 @@ jobs:
         if: steps.sdk37.outputs.available == 'true'
         uses: actions/download-artifact@v4
         with:
-          name: steam-lite-arm64-v0.3.0
+          name: steam-lite-arm64-v0.4.0
           path: app/src/main/jniLibs/arm64-v8a
       - name: Compile debug APK (QA only; CI signing key differs from user's)
         if: steps.sdk37.outputs.available == 'true'
