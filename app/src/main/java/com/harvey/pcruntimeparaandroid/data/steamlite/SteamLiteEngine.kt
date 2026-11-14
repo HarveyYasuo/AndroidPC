@@ -1,5 +1,6 @@
 package com.harvey.pcruntimeparaandroid.data.steamlite
 
+import android.content.Context
 import android.util.Log
 import org.json.JSONObject
 
@@ -14,6 +15,8 @@ internal class SteamLiteBridge {
     external fun nativeAuthStart(): Boolean
     external fun nativeAuthSnapshot(): String
     external fun nativeAuthCancel()
+    external fun nativeVaultConfigure(vault: SteamLiteSessionVault): Boolean
+    external fun nativeAuthResumeSaved(vault: SteamLiteSessionVault): Boolean
     external fun nativeDownloadPreflight(appId: Long, availableBytes: Long): String
     external fun nativeDepotDiscoveryStart(appId: Long): Boolean
     external fun nativeDepotDiscoverySnapshot(): String
@@ -32,6 +35,7 @@ data class SteamLiteGamePreview(
 
 data class SteamLiteAuthState(
     val phase: String = "idle",
+    val sessionSaved: Boolean = false,
     val qrUrl: String? = null,
     val accountName: String? = null,
     val steamId: String? = null,
@@ -75,6 +79,41 @@ data class SteamLiteDepotSnapshot(
  * It does not connect to Steam, request passwords, or modify Wine prefixes.
  */
 object SteamLiteEngine {
+    @Volatile private var sessionVault: SteamLiteSessionVault? = null
+
+    @Synchronized
+    private fun vault(context: Context): SteamLiteSessionVault {
+        return sessionVault ?: SteamLiteSessionVault(context.applicationContext).also {
+            sessionVault = it
+        }
+    }
+
+    /** Register a Keystore-backed vault with the Rust authentication worker. */
+    fun configureVault(context: Context): Boolean {
+        if (loadResult.isFailure) return false
+        return runCatching {
+            SteamLiteBridge().nativeVaultConfigure(vault(context))
+        }.getOrDefault(false)
+    }
+
+    fun hasSavedSession(context: Context): Boolean = vault(context).hasSaved()
+
+    /** No raw token is returned to the UI. */
+    fun resumeSavedSession(context: Context): Boolean {
+        if (loadResult.isFailure) return false
+        val store = vault(context)
+        if (!store.hasSaved()) return false
+        return runCatching {
+            val bridge = SteamLiteBridge()
+            bridge.nativeVaultConfigure(store) && bridge.nativeAuthResumeSaved(store)
+        }.getOrDefault(false)
+    }
+
+    fun logoutAndForget(context: Context): Boolean {
+        cancelQrSession()
+        return vault(context).clear()
+    }
+
     private val loadResult: Result<Unit> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         runCatching { System.loadLibrary("steam_lite") }
     }
@@ -112,7 +151,7 @@ object SteamLiteEngine {
                     }
                     append("Límite de buffer experimental: ")
                     append(chunkKiB)
-                    append(" KiB. Autenticación QR experimental disponible; descargas pendientes.")
+                    append(" KiB. Autenticación QR y reanudación segura experimentales; descargas pendientes.")
                 },
             )
         }.getOrElse { error ->
@@ -166,6 +205,7 @@ object SteamLiteEngine {
                 ownedCount = if (root.isNull("ownedCount")) null
                     else root.optInt("ownedCount"),
                 games = previews,
+                sessionSaved = root.optBoolean("sessionSaved", false),
                 errorCode = root.optString("errorCode").takeIf {
                     !root.isNull("errorCode") && it.isNotBlank()
                 },
