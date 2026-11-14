@@ -405,6 +405,33 @@ class LibraryViewModel(
         viewModelScope.launch { runCatching { settingsRepository.setVibration(enabled) } }
     }
 
+    /**
+     * Permite iniciar un .exe local de un proveedor externo (Steam) usando la
+     * misma sesión X11/Wine que los juegos, sin insertarlo en la base Room.
+     *
+     * El instalador SteamSetup.exe es habitualmente de 32 bits, pero se fuerza
+     * el backend Wine x64/Box64 WoW64 para NO cambiar el backend del prefijo
+     * compartido ni recrear sus datos al pasar entre Steam y juegos.
+     */
+    fun launchExternalWindowsExecutable(executable: java.io.File, label: String) {
+        if (!executable.isFile || _state.value.runBusy) return
+        val entry = GameEntity(
+            id = "external-steam-${executable.name.lowercase()}",
+            name = label,
+            fileName = executable.name,
+            folderPath = executable.parentFile?.name ?: "",
+            location = "Steam",
+            uri = executable.toURI().toString(),
+            isContentUri = false,
+            sizeBytes = executable.length(),
+            lastModified = executable.lastModified(),
+            iconPath = null,
+            is64Bit = true,
+            addedAt = System.currentTimeMillis(),
+        )
+        launchGame(entry)
+    }
+
     fun launchGame(game: GameEntity) {
         if (_state.value.runBusy) return
         viewModelScope.launch {
