@@ -1,5 +1,7 @@
 package com.harvey.pcruntimeparaandroid.data.steamlite
 
+import android.util.Log
+
 /**
  * JNI bridge: the exact class and method names are exported by steam-lite-core.
  * This is an instance class, so Rust receives a JNI JObject (not a JClass).
@@ -27,11 +29,13 @@ object SteamLiteEngine {
     fun probe(): SteamLiteProbe {
         val loadFailure = loadResult.exceptionOrNull()
         if (loadFailure != null) {
+            Log.e("SteamLite", "Error cargando libsteam_lite.so", loadFailure)
             return SteamLiteProbe(
                 available = false,
                 message = "Motor Rust no disponible (" +
                     loadFailure.javaClass.simpleName +
-                    "). Compila libsteam_lite.so para arm64-v8a antes de crear el APK.",
+                    "): " + (loadFailure.message ?: "sin detalles del enlazador") +
+                    ". Verifica lib/arm64-v8a/libsteam_lite.so dentro del APK.",
             )
         }
 
