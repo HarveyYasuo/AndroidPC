@@ -78,6 +78,9 @@ internal fun SteamLiteAuthenticationCard() {
             Triple(configured, saved, resumed)
         }
         storedSessionAvailable = initial.second
+        if (initial.third) {
+            auth = withContext(Dispatchers.IO) { SteamLiteEngine.authSnapshot() }
+        }
         initializingVault = false
         if (!initial.first) {
             actionError = "No se pudo preparar Android Keystore. " +
