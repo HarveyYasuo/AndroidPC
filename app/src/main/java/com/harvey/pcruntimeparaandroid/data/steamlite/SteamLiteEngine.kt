@@ -15,6 +15,9 @@ internal class SteamLiteBridge {
     external fun nativeAuthSnapshot(): String
     external fun nativeAuthCancel()
     external fun nativeDownloadPreflight(appId: Long, availableBytes: Long): String
+    external fun nativeDepotDiscoveryStart(appId: Long): Boolean
+    external fun nativeDepotDiscoverySnapshot(): String
+    external fun nativeDepotDiscoveryCancel()
 }
 
 data class SteamLiteProbe(
@@ -43,6 +46,27 @@ data class SteamLiteDownloadPlan(
     val errorCode: String? = "NOT_READY",
     val streamBufferKiB: Int = 64,
     val reserveStorageMiB: Int = 256,
+)
+
+data class SteamLiteDepot(
+    val depotId: Long,
+    val name: String?,
+    val manifestId: String,
+    val installedSizeBytes: Long?,
+    val downloadSizeBytes: Long?,
+    val osList: List<String>,
+    val architecture: String?,
+    val language: String?,
+    val shared: Boolean,
+)
+
+data class SteamLiteDepotSnapshot(
+    val phase: String = "idle",
+    val appId: Long = 0,
+    val branch: String = "public",
+    val depots: List<SteamLiteDepot> = emptyList(),
+    val truncated: Boolean = false,
+    val errorCode: String? = null,
 )
 
 /**
@@ -180,5 +204,76 @@ object SteamLiteEngine {
         }.getOrElse {
             SteamLiteDownloadPlan(errorCode = "JNI_PREFLIGHT")
         }
+
+    /** Read-only network lookup. No files are downloaded or modified. */
+    fun startDepotDiscovery(appId: Long): Boolean {
+        if (loadResult.isFailure) return false
+        return runCatching { SteamLiteBridge().nativeDepotDiscoveryStart(appId) }
+            .getOrDefault(false)
+    }
+
+    fun depotSnapshot(): SteamLiteDepotSnapshot {
+        if (loadResult.isFailure) {
+            return SteamLiteDepotSnapshot(phase = "error", errorCode = "NATIVE_MISSING")
+        }
+        return runCatching {
+            val root = JSONObject(SteamLiteBridge().nativeDepotDiscoverySnapshot())
+            val items = root.optJSONArray("depots")
+            val depots = buildList {
+                if (items != null) {
+                    for (index in 0 until minOf(items.length(), 48)) {
+                        val item = items.optJSONObject(index) ?: continue
+                        val platforms = item.optJSONArray("osList")
+                        val osList = buildList {
+                            if (platforms != null) {
+                                for (p in 0 until platforms.length()) {
+                                    add(platforms.optString(p))
+                                }
+                            }
+                        }
+                        add(
+                            SteamLiteDepot(
+                                depotId = item.optLong("depotId"),
+                                name = item.optString("name").takeIf {
+                                    !item.isNull("name") && it.isNotBlank()
+                                },
+                                manifestId = item.optString("manifestId", ""),
+                                installedSizeBytes = if (item.isNull("installedSizeBytes")) null
+                                    else item.optLong("installedSizeBytes"),
+                                downloadSizeBytes = if (item.isNull("downloadSizeBytes")) null
+                                    else item.optLong("downloadSizeBytes"),
+                                osList = osList,
+                                architecture = item.optString("osArch").takeIf {
+                                    !item.isNull("osArch") && it.isNotBlank()
+                                },
+                                language = item.optString("language").takeIf {
+                                    !item.isNull("language") && it.isNotBlank()
+                                },
+                                shared = item.optBoolean("shared", false),
+                            )
+                        )
+                    }
+                }
+            }
+            SteamLiteDepotSnapshot(
+                phase = root.optString("phase", "error"),
+                appId = root.optLong("appId"),
+                branch = root.optString("branch", "public"),
+                depots = depots,
+                truncated = root.optBoolean("truncated", false),
+                errorCode = root.optString("errorCode").takeIf {
+                    !root.isNull("errorCode") && it.isNotBlank()
+                },
+            )
+        }.getOrElse {
+            SteamLiteDepotSnapshot(phase = "error", errorCode = "JNI_DEPOT_SNAPSHOT")
+        }
+    }
+
+    fun cancelDepotDiscovery() {
+        if (loadResult.isSuccess) {
+            runCatching { SteamLiteBridge().nativeDepotDiscoveryCancel() }
+        }
+    }
     }
 }
