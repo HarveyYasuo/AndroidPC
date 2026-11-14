@@ -22,7 +22,11 @@ use tokio::sync::oneshot;
 #[cfg(target_os = "android")]
 #[link(name = "log")]
 extern "C" {
-    fn __android_log_write(priority: i32, tag: *const std::ffi::c_char, text: *const std::ffi::c_char) -> i32;
+    fn __android_log_write(
+        priority: i32,
+        tag: *const std::ffi::c_char,
+        text: *const std::ffi::c_char,
+    ) -> i32;
 }
 
 #[cfg(target_os = "android")]
