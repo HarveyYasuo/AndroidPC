@@ -119,6 +119,8 @@ fn fail(state: &Arc<Mutex<SessionState>>, generation: u64, code: &'static str) {
         current.snapshot.qr_url = None;
         current.snapshot.error_code = Some(code.into());
     }
+    drop(current);
+    crate::depot::cancel();
 }
 
 /// True only while the logged-in Steam library is available.
