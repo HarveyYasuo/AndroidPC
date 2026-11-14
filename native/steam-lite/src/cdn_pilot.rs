@@ -130,13 +130,9 @@ pub fn begin(app_id: u32, depot_id: u32, root: PathBuf, available_bytes: u64) ->
         return false;
     }
 
-    let supported = downloads::preflight(
-        app_id,
-        available_bytes,
-        auth::library_contains(app_id),
-    )
-    .error_code
-    .is_none();
+    let supported = downloads::preflight(app_id, available_bytes, auth::library_contains(app_id))
+        .error_code
+        .is_none();
     let candidate = depot::public_manifest_id(app_id, depot_id);
 
     let generation = {
@@ -311,7 +307,9 @@ fn pick_file(manifest: &DepotManifest) -> Result<&ManifestFile, &'static str> {
                 if chunk.id == ChunkId([0; 20])
                     || chunk.uncompressed_size == 0
                     || chunk.uncompressed_size as usize > downloads::MAX_WRITE_BYTES
-                    || chunk.compressed_size.is_none_or(|n| n as usize > downloads::MAX_WRITE_BYTES)
+                    || chunk
+                        .compressed_size
+                        .is_none_or(|n| n as usize > downloads::MAX_WRITE_BYTES)
                     || chunk.offset != Some(cursor)
                 {
                     return false;
@@ -346,33 +344,36 @@ async fn run(
     .await
     .map_err(|_| "TOKEN_LOGIN_TIMEOUT")?
     .map_err(|_| "TOKEN_LOGIN_FAILED")?;
-    if !auth::library_contains(app_id) || depot::public_manifest_id(app_id, depot_id) != Some(expected_manifest) {
+    if !auth::library_contains(app_id)
+        || depot::public_manifest_id(app_id, depot_id) != Some(expected_manifest)
+    {
         return Err("SESSION_OR_DEPOT_CHANGED");
     }
 
     publish(&state, generation, |s| s.phase = "checking_license");
     let app = AppId(app_id);
     let depot = DepotId(depot_id);
-    let key = tokio::time::timeout(
-        RPC_TIMEOUT,
-        client.get_depot_decryption_key(depot, app),
-    )
-    .await
-    .map_err(|_| "DEPOT_KEY_TIMEOUT")?
-    .map_err(|_| "DEPOT_ACCESS_DENIED")?;
+    let key = tokio::time::timeout(RPC_TIMEOUT, client.get_depot_decryption_key(depot, app))
+        .await
+        .map_err(|_| "DEPOT_KEY_TIMEOUT")?
+        .map_err(|_| "DEPOT_ACCESS_DENIED")?;
 
     let details = tokio::time::timeout(RPC_TIMEOUT, client.app_details(app))
         .await
         .map_err(|_| "PICS_TIMEOUT")?
         .map_err(|_| "PICS_FAILED")?;
     let depot_details = details.depot(depot).ok_or("DEPOT_REMOVED")?;
-    let m = depot_details.manifest("public").ok_or("MANIFEST_NOT_PUBLIC")?;
+    let m = depot_details
+        .manifest("public")
+        .ok_or("MANIFEST_NOT_PUBLIC")?;
     if m.manifest_id.0 != expected_manifest {
         return Err("MANIFEST_CHANGED");
     }
     let restrictions = &depot_details.config.os_list;
     if !restrictions.is_empty()
-        && !restrictions.iter().any(|s| s.eq_ignore_ascii_case("windows"))
+        && !restrictions
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case("windows"))
     {
         return Err("DEPOT_NOT_WINDOWS");
     }
@@ -444,8 +445,8 @@ async fn run(
     }
     let file = pick_file(&manifest)?;
     let expected_sha1 = file.sha_content.ok_or("FILE_HASH_MISSING")?;
-    let relative = downloads::normalized_path(&file.filename)
-        .map_err(|_| "MANIFEST_UNSAFE_PATH")?;
+    let relative =
+        downloads::normalized_path(&file.filename).map_err(|_| "MANIFEST_UNSAFE_PATH")?;
     let label: String = relative.to_string_lossy().chars().take(160).collect();
 
     publish(&state, generation, |s| {
@@ -460,13 +461,9 @@ async fn run(
         .join(app_id.to_string())
         .join(depot_id.to_string())
         .join(manifest_id.0.to_string());
-    let mut staged = downloads::VerifiedStagedFile::new(
-        &dir,
-        &file.filename,
-        file.size,
-        expected_sha1,
-    )
-    .map_err(|_| "STAGING_CREATE")?;
+    let mut staged =
+        downloads::VerifiedStagedFile::new(&dir, &file.filename, file.size, expected_sha1)
+            .map_err(|_| "STAGING_CREATE")?;
 
     for chunk_meta in &file.chunks {
         if !auth::library_contains(app_id) {
@@ -493,9 +490,7 @@ async fn run(
         if actual != chunk_meta.id.0 {
             return Err("CHUNK_SHA1_MISMATCH");
         }
-        staged
-            .write_chunk(&decoded)
-            .map_err(|_| "STAGING_WRITE")?;
+        staged.write_chunk(&decoded).map_err(|_| "STAGING_WRITE")?;
         publish(&state, generation, |s| {
             s.verified_bytes = s
                 .verified_bytes
@@ -524,11 +519,7 @@ mod tests {
     fn pilot_picks_small_contiguous_hashed_file() {
         let mut ok = ManifestFile::new("safe\\app.bin".into(), 3);
         ok.sha_content = Some(Sha1::digest(b"abc").into());
-        let mut part = ManifestChunk::new(
-            ChunkId(Sha1::digest(b"abc").into()),
-            0,
-            3,
-        );
+        let mut part = ManifestChunk::new(ChunkId(Sha1::digest(b"abc").into()), 0, 3);
         part.offset = Some(0);
         part.compressed_size = Some(30);
         ok.chunks = vec![part];
