@@ -47,6 +47,7 @@ fun SteamScreen(
     manager: SteamClientManager,
     runtimeReady: Boolean,
     onPrepareRuntime: () -> Unit,
+    onRepairHttps: suspend ((String) -> Unit) -> Int,
     onLaunch: (File, String) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -58,6 +59,8 @@ fun SteamScreen(
     var progressBytes by remember { mutableLongStateOf(0L) }
     var progressTotal by remember { mutableLongStateOf(-1L) }
     var message by remember { mutableStateOf<String?>(null) }
+    var repairingHttps by remember { mutableStateOf(false) }
+    var repairLog by remember { mutableStateOf<String?>(null) }
 
     fun refresh() {
         downloaded = manager.hasDownloadedInstaller()
@@ -104,6 +107,53 @@ fun SteamScreen(
 
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Reparación HTTPS para Steam", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Si Steam falla al descargar su actualización (http error 0), " +
+                        "comprueba las dependencias de Ubuntu. La reparación instala " +
+                        "GnuTLS x86-64 y certificados CA oficiales sin borrar Steam, " +
+                        "el prefijo Wine ni tus juegos.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (repairingHttps) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                OutlinedButton(
+                    enabled = runtimeReady && !repairingHttps && !downloading,
+                    onClick = {
+                        repairingHttps = true
+                        repairLog = "Preparando reparación HTTPS…"
+                        message = null
+                        scope.launch {
+                            try {
+                                val code = onRepairHttps { line ->
+                                    repairLog = line
+                                }
+                                message = if (code == 0) {
+                                    "Dependencias HTTPS verificadas. Cierra Steam si está abierto " +
+                                        "y vuelve a probar su actualización."
+                                } else {
+                                    "La reparación terminó con código $code. " +
+                                        "Revisa la última línea de diagnóstico."
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                message = "Error al reparar HTTPS: ${error.message}"
+                            } finally {
+                                repairingHttps = false
+                            }
+                        }
+                    },
+                ) { Text(if (repairingHttps) "Reparando…" else "Reparar HTTPS de Steam") }
+                repairLog?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("1 · Instalador original de Valve", style = MaterialTheme.typography.titleMedium)
                 Text(
                     if (downloaded) "SteamSetup.exe descargado."
@@ -124,7 +174,7 @@ fun SteamScreen(
                     )
                 }
                 Button(
-                    enabled = !downloading,
+                    enabled = !downloading && !repairingHttps,
                     onClick = {
                         downloading = true
                         message = null
@@ -151,7 +201,7 @@ fun SteamScreen(
 
                 if (downloaded) {
                     OutlinedButton(
-                        enabled = runtimeReady && !downloading,
+                        enabled = runtimeReady && !downloading && !repairingHttps,
                         onClick = { onLaunch(manager.installerFile, "Instalador de Steam") },
                     ) { Text("Ejecutar instalador con Wine") }
                 }
@@ -172,7 +222,7 @@ fun SteamScreen(
                     else "Steam.exe aún no se detecta en las ubicaciones habituales.",
                 )
                 Button(
-                    enabled = runtimeReady && steamExe?.isFile == true,
+                    enabled = runtimeReady && !repairingHttps && steamExe?.isFile == true,
                     onClick = {
                         steamExe?.takeIf { it.isFile }?.let { onLaunch(it, "Steam") }
                     },
