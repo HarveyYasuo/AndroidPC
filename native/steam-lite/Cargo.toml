@@ -17,8 +17,10 @@ tokio = { version = "1.0", features = ["rt", "time", "sync", "net", "macros"] }
 steam-cm-protocol = "=0.4.1"
 sha1 = "0.10"
 # Separate, short-lived authenticated CM connection for PICS metadata only.
-steamroom = { version = "=0.4.0", default-features = true }
-steamroom-client = { version = "=0.4.0", default-features = true }
+# 0.4 APIs are present in this pinned Git commit but not yet on crates.io.
+# Keep both crates on the identical audited revision for reproducibility.
+steamroom = { git = "https://github.com/landaire/steamroom", rev = "21ba4f8b2117bd72f85b0f3ecde8825a8ca8f128" }
+steamroom-client = { git = "https://github.com/landaire/steamroom", rev = "21ba4f8b2117bd72f85b0f3ecde8825a8ca8f128" }
 
 [dev-dependencies]
 tempfile = "3"
