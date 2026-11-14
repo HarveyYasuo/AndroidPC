@@ -220,6 +220,9 @@ dependencies {
     implementation(libs.io.coil.compose)
     // QR bitmap only: no embedded Chromium or WebView for Steam Lite login.
     implementation("com.google.zxing:core:3.5.4")
+    // Paired Java/Kotlin TrustManager classes for Rust verifier 0.7.1.
+    // Required for Steamroom TLS on Android; do not bypass certificate checks.
+    implementation("org.rustls:rustls-platform-verifier:0.2.0")
 
     // libadb/conscrypt retirados: su función (ADB inalámbrico) se eliminó de la
     // app y sus .so no aportaban nada (y conscrypt no estaba alineado a 16 KB).
