@@ -1,10 +1,11 @@
-//! Native phase-0 bridge. Authentication, Steam Guard, library and CDN
-//! functions are intentionally absent until API and security review.
+//! Native Steam Lite bridge. Optional QR authentication is entirely
+//! opt-in and ephemeral; no passwords or tokens are persisted.
+pub mod auth;
 pub mod memory;
 pub mod transfer_budget;
 
 use jni::objects::JObject;
-use jni::sys::{jlong, jstring};
+use jni::sys::{jboolean, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
 const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -42,6 +43,40 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
     _this: JObject,
 ) -> jlong {
     (transfer_budget::MAX_CHUNK_BYTES / 1024) as jlong
+}
+
+/// Explicit QR sign-in. Never logs tokens, challenges, or credentials.
+#[no_mangle]
+pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativeAuthStart(
+    _env: JNIEnv,
+    _this: JObject,
+) -> jboolean {
+    if auth::begin_qr() {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+/// Bounded JSON snapshot. QR URLs are sensitive; Android must not persist them.
+#[no_mangle]
+pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativeAuthSnapshot(
+    mut env: JNIEnv,
+    _this: JObject,
+) -> jstring {
+    match env.new_string(auth::snapshot_json()) {
+        Ok(java_string) => java_string.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// Cancel the session and clear all visible auth state without blocking JNI.
+#[no_mangle]
+pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativeAuthCancel(
+    _env: JNIEnv,
+    _this: JObject,
+) {
+    auth::cancel();
 }
 
 #[cfg(test)]

@@ -120,6 +120,8 @@ fun SteamScreen(
             }
         }
 
+        SteamLiteAuthenticationCard()
+
         if (!runtimeReady) {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

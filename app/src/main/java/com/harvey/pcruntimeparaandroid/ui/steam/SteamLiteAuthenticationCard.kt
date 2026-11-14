@@ -1,0 +1,184 @@
+package com.harvey.pcruntimeparaandroid.ui.steam
+
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.dp
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
+import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteAuthState
+import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Native CM QR login. Challenge URLs are secret and never logged. */
+@Composable
+internal fun SteamLiteAuthenticationCard() {
+    val scope = rememberCoroutineScope()
+    var auth by remember { mutableStateOf(SteamLiteAuthState()) }
+    var actionError by remember { mutableStateOf<String?>(null) }
+
+    // Native worker is cancelled when leaving this screen.
+    DisposableEffect(Unit) {
+        onDispose { SteamLiteEngine.cancelQrSession() }
+    }
+
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            auth = withContext(Dispatchers.IO) { SteamLiteEngine.authSnapshot() }
+            delay(900)
+        }
+    }
+
+    val active = auth.phase in setOf(
+        "connecting", "waiting_for_scan", "waiting_for_guard",
+        "library_loading", "ready", "library_unavailable", "disconnected",
+    )
+    val qrImage = remember(auth.qrUrl) {
+        auth.qrUrl?.let { url -> runCatching { renderAuthQr(url) }.getOrNull() }
+    }
+
+    Card(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("Steam Lite Authentication — Fase 1", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Inicio de sesión experimental mediante Steam CM. No pide contraseñas, " +
+                    "no inicia Wine/Box64 y no almacena tokens ni el QR en disco.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                "Es un cliente no oficial; antes de distribuirlo públicamente " +
+                    "debemos revisar los términos de Valve. Tu estado podría aparecer en línea.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (!active) {
+                Button(onClick = {
+                    actionError = null
+                    scope.launch {
+                        val started = withContext(Dispatchers.IO) {
+                            SteamLiteEngine.startQrSession()
+                        }
+                        if (!started) {
+                            actionError = "No se pudo iniciar QR. Si acabas de cancelar, reinténtalo."
+                        }
+                    }
+                }) { Text("Iniciar sesión con QR de Steam Guard") }
+            } else {
+                OutlinedButton(onClick = {
+                    SteamLiteEngine.cancelQrSession()
+                    auth = SteamLiteAuthState()
+                    actionError = null
+                }) { Text("Cerrar sesión de prueba / cancelar") }
+            }
+
+            if (auth.phase != "idle") {
+                Text(
+                    when (auth.phase) {
+                        "connecting" -> "Conectando con Steam..."
+                        "waiting_for_scan" -> "Escanea el QR con Steam Mobile y aprueba la sesión."
+                        "waiting_for_guard" -> "Confirma el acceso mediante Steam Guard."
+                        "library_loading" -> "Autenticado. Solicitando biblioteca..."
+                        "ready" -> "Sesión activa. Biblioteca recibida."
+                        "library_unavailable" -> "Sesión activa; la biblioteca no respondió."
+                        "disconnected" -> "Conexión Steam cerrada."
+                        "error" -> "Error de autenticación."
+                        else -> "Estado: ${auth.phase}"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+
+            if (qrImage != null && auth.phase == "waiting_for_scan") {
+                Image(
+                    bitmap = qrImage.asImageBitmap(),
+                    contentDescription = "Código QR temporal de Steam Guard",
+                    modifier = Modifier
+                        .size(252.dp)
+                        .background(Color.White)
+                        .padding(6.dp),
+                )
+                Text(
+                    "Escanea con Steam Mobile desde otro dispositivo. " +
+                        "No compartas capturas del código QR.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else if (auth.phase == "waiting_for_scan") {
+                Text("No se pudo generar el QR. Cancela y prueba de nuevo.")
+            }
+
+            auth.accountName?.let { Text("Cuenta: $it") }
+            auth.ownedCount?.let { Text("Juegos reportados: $it") }
+            if (auth.games.isNotEmpty()) {
+                Text("Vista previa de biblioteca", style = MaterialTheme.typography.titleSmall)
+                auth.games.take(15).forEach { game ->
+                    Text(
+                        "${game.name} (AppID ${game.appId})",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (auth.games.size > 15) {
+                    Text("Se muestran 15 juegos; paginación pendiente.", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            auth.errorCode?.let { code ->
+                Text(
+                    "Diagnóstico: $code (sin credenciales en registros).",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            actionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Text(
+                "Tokens solo en memoria durante la sesión. " +
+                    "Descargas y reanudación de sesión aún no implementadas.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+private fun renderAuthQr(url: String): Bitmap {
+    require(url.startsWith("https://") && url.length <= 2048)
+    val size = 336
+    val hints = mapOf(EncodeHintType.MARGIN to 3)
+    val matrix = QRCodeWriter().encode(url, BarcodeFormat.QR_CODE, size, size, hints)
+    val pixels = IntArray(size * size)
+    for (y in 0 until size) {
+        for (x in 0 until size) {
+            pixels[y * size + x] =
+                if (matrix.get(x, y)) AndroidColor.BLACK else AndroidColor.WHITE
+        }
+    }
+    return Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+}

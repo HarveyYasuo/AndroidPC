@@ -1,14 +1,20 @@
-name: Steam Lite Rust (phase 0)
+name: Steam Lite Rust (phase 1)
 
 on:
   push:
-    branches: [feature/steam-lite-rust]
+    branches: [feature/steam-lite-rust, feature/steam-lite-authentication]
     paths:
       - "native/steam-lite/**"
+      - "app/src/main/java/com/harvey/pcruntimeparaandroid/data/steamlite/**"
+      - "app/src/main/java/com/harvey/pcruntimeparaandroid/ui/steam/**"
+      - "app/build.gradle.kts"
       - ".github/workflows/steam-lite-rust.yml"
   pull_request:
     paths:
       - "native/steam-lite/**"
+      - "app/src/main/java/com/harvey/pcruntimeparaandroid/data/steamlite/**"
+      - "app/src/main/java/com/harvey/pcruntimeparaandroid/ui/steam/**"
+      - "app/build.gradle.kts"
       - ".github/workflows/steam-lite-rust.yml"
   workflow_dispatch:
 
@@ -53,10 +59,55 @@ jobs:
         run: cargo ndk -t arm64-v8a -P 26 -o ../../app/src/main/jniLibs build --release
       - name: Verify output
         run: test -s app/src/main/jniLibs/arm64-v8a/libsteam_lite.so
+      - name: Verify native auth JNI exports
+        run: |
+          LIB="app/src/main/jniLibs/arm64-v8a/libsteam_lite.so"
+          file "$LIB"
+          readelf -Ws "$LIB" | grep -F "SteamLiteBridge_nativeAuthStart"
+          readelf -Ws "$LIB" | grep -F "SteamLiteBridge_nativeAuthSnapshot"
+          readelf -Ws "$LIB" | grep -F "SteamLiteBridge_nativeAuthCancel"
       - name: Attach ARM64 library for manual APK integration
         uses: actions/upload-artifact@v4
         with:
-          name: steam-lite-arm64-v0.1.0
+          name: steam-lite-arm64-v0.2.0
           path: app/src/main/jniLibs/arm64-v8a/libsteam_lite.so
           if-no-files-found: error
           retention-days: 7
+
+  android-debug-compile:
+    runs-on: ubuntu-latest
+    needs: [rust-core-tests, arm64-android-library]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Detect required Android SDK 37
+        id: sdk37
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          # An existing zstd-jni AAR requires compileSdk >= 37. Never
+          # substitute SDK 36 or bypass Android AAR metadata checks.
+          if "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=3 --install "platforms;android-37" "build-tools;37.0.0"; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::SDK 37 unavailable on hosted runner. APK/Kotlin QA not executed; build locally with Android SDK 37."
+          fi
+      - name: Fetch ARM64 library from current CI run
+        if: steps.sdk37.outputs.available == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: steam-lite-arm64-v0.2.0
+          path: app/src/main/jniLibs/arm64-v8a
+      - name: Compile debug APK (QA only; CI signing key differs from user's)
+        if: steps.sdk37.outputs.available == 'true'
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --no-daemon --stacktrace
+      - name: Verify JNI library inside APK
+        if: steps.sdk37.outputs.available == 'true'
+        run: unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -F lib/arm64-v8a/libsteam_lite.so

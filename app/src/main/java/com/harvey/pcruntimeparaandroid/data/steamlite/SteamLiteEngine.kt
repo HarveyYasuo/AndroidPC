@@ -1,6 +1,7 @@
 package com.harvey.pcruntimeparaandroid.data.steamlite
 
 import android.util.Log
+import org.json.JSONObject
 
 /**
  * JNI bridge: the exact class and method names are exported by steam-lite-core.
@@ -10,6 +11,9 @@ internal class SteamLiteBridge {
     external fun nativeVersion(): String
     external fun nativeProcessRssKiB(): Long
     external fun nativeMaxChunkKiB(): Long
+    external fun nativeAuthStart(): Boolean
+    external fun nativeAuthSnapshot(): String
+    external fun nativeAuthCancel()
 }
 
 data class SteamLiteProbe(
@@ -17,8 +21,24 @@ data class SteamLiteProbe(
     val message: String,
 )
 
+data class SteamLiteGamePreview(
+    val appId: Long,
+    val name: String,
+)
+
+data class SteamLiteAuthState(
+    val phase: String = "idle",
+    val qrUrl: String? = null,
+    val accountName: String? = null,
+    val steamId: String? = null,
+    val ownedCount: Int? = null,
+    val games: List<SteamLiteGamePreview> = emptyList(),
+    val errorCode: String? = null,
+)
+
 /**
- * Phase 0 diagnostic only: loads native ARM64 code on demand.
+ * Experimental native engine; no credentials or tokens are persisted.
+ * It does not launch Wine or Box64.
  * It does not connect to Steam, request passwords, or modify Wine prefixes.
  */
 object SteamLiteEngine {
@@ -59,7 +79,7 @@ object SteamLiteEngine {
                     }
                     append("Límite de buffer experimental: ")
                     append(chunkKiB)
-                    append(" KiB. Autenticación y descarga aún no implementadas.")
+                    append(" KiB. Autenticación QR experimental disponible; descargas pendientes.")
                 },
             )
         }.getOrElse { error ->
@@ -69,6 +89,62 @@ object SteamLiteEngine {
                     error.javaClass.simpleName +
                     "). Comprueba la arquitectura y la versión del APK.",
             )
+        }
+    }
+
+    // The QR URL is a short-lived login challenge. Never print/store snapshots.
+    fun startQrSession(): Boolean {
+        if (loadResult.isFailure) return false
+        return runCatching { SteamLiteBridge().nativeAuthStart() }.getOrDefault(false)
+    }
+
+    fun authSnapshot(): SteamLiteAuthState {
+        val loadFailure = loadResult.exceptionOrNull()
+        if (loadFailure != null) {
+            return SteamLiteAuthState(phase = "error", errorCode = "NATIVE_MISSING")
+        }
+        return runCatching {
+            val root = JSONObject(SteamLiteBridge().nativeAuthSnapshot())
+            val items = root.optJSONArray("games")
+            val previews = buildList {
+                if (items != null) {
+                    for (i in 0 until minOf(items.length(), 40)) {
+                        val item = items.optJSONObject(i) ?: continue
+                        add(
+                            SteamLiteGamePreview(
+                                appId = item.optLong("appId", 0L),
+                                name = item.optString("name", ""),
+                            )
+                        )
+                    }
+                }
+            }
+            SteamLiteAuthState(
+                phase = root.optString("phase", "error"),
+                qrUrl = root.optString("qrUrl").takeIf {
+                    !root.isNull("qrUrl") && it.startsWith("https://")
+                },
+                accountName = root.optString("accountName").takeIf {
+                    !root.isNull("accountName") && it.isNotBlank()
+                },
+                steamId = root.optString("steamId").takeIf {
+                    !root.isNull("steamId") && it.isNotBlank()
+                },
+                ownedCount = if (root.isNull("ownedCount")) null
+                    else root.optInt("ownedCount"),
+                games = previews,
+                errorCode = root.optString("errorCode").takeIf {
+                    !root.isNull("errorCode") && it.isNotBlank()
+                },
+            )
+        }.getOrElse {
+            SteamLiteAuthState(phase = "error", errorCode = "JNI_SNAPSHOT")
+        }
+    }
+
+    fun cancelQrSession() {
+        if (loadResult.isSuccess) {
+            runCatching { SteamLiteBridge().nativeAuthCancel() }
         }
     }
 }
