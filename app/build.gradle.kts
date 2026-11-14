@@ -218,6 +218,8 @@ dependencies {
     }
 
     implementation(libs.io.coil.compose)
+    // QR bitmap only: no embedded Chromium or WebView for Steam Lite login.
+    implementation("com.google.zxing:core:3.5.4")
 
     // libadb/conscrypt retirados: su función (ADB inalámbrico) se eliminó de la
     // app y sus .so no aportaban nada (y conscrypt no estaba alineado a 16 KB).
