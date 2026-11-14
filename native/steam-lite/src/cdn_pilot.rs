@@ -13,12 +13,11 @@ use serde::Serialize;
 use sha1::{Digest, Sha1};
 use std::io::{Cursor, Read};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
-use steamroom::cdn::{pool::CdnServerPool, CdnClient};
-use steamroom::client::LoggedIn;
+use steamroom::cdn::CdnClient;
 use steamroom::depot::chunk;
 use steamroom::depot::manifest::{DepotManifest, ManifestFile};
 use steamroom::depot::{AppId, CellId, ChunkId, DepotId, ManifestId};
@@ -525,13 +524,14 @@ mod tests {
     fn pilot_picks_small_contiguous_hashed_file() {
         let mut ok = ManifestFile::new("safe\\app.bin".into(), 3);
         ok.sha_content = Some(Sha1::digest(b"abc").into());
-        ok.chunks = vec![ManifestChunk {
-            id: ChunkId(Sha1::digest(b"abc").into()),
-            checksum: 0,
-            offset: Some(0),
-            compressed_size: Some(30),
-            uncompressed_size: 3,
-        }];
+        let mut part = ManifestChunk::new(
+            ChunkId(Sha1::digest(b"abc").into()),
+            0,
+            3,
+        );
+        part.offset = Some(0);
+        part.compressed_size = Some(30);
+        ok.chunks = vec![part];
         let mut invalid = ManifestFile::new("../outside".into(), 1);
         invalid.sha_content = Some([3; 20]);
         invalid.chunks = ok.chunks.clone();
