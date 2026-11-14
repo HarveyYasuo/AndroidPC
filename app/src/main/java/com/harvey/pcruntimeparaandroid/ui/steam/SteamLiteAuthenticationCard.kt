@@ -34,6 +34,7 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteAuthState
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteDownloadPlan
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteDepotSnapshot
+import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteCdnPilotState
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteGamePreview
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteEngine
 import kotlinx.coroutines.Dispatchers
@@ -55,12 +56,14 @@ internal fun SteamLiteAuthenticationCard() {
     var menuExpanded by remember { mutableStateOf(false) }
     var downloadPlan by remember { mutableStateOf<SteamLiteDownloadPlan?>(null) }
     var depotSnapshot by remember { mutableStateOf(SteamLiteDepotSnapshot()) }
+    var cdnPilot by remember { mutableStateOf(SteamLiteCdnPilotState()) }
 
     LaunchedEffect(auth.phase) {
         if (auth.phase != "ready") {
             selectedGame = null
             downloadPlan = null
             depotSnapshot = SteamLiteDepotSnapshot()
+            cdnPilot = SteamLiteCdnPilotState()
         }
     }
 
@@ -97,10 +100,15 @@ internal fun SteamLiteAuthenticationCard() {
     LaunchedEffect(Unit) {
         while (isActive) {
             val result = withContext(Dispatchers.IO) {
-                Pair(SteamLiteEngine.authSnapshot(), SteamLiteEngine.depotSnapshot())
+                Triple(
+                    SteamLiteEngine.authSnapshot(),
+                    SteamLiteEngine.depotSnapshot(),
+                    SteamLiteEngine.cdnPilotSnapshot(),
+                )
             }
             auth = result.first
             depotSnapshot = result.second
+            cdnPilot = result.third
             delay(900)
         }
     }
@@ -271,12 +279,13 @@ internal fun SteamLiteAuthenticationCard() {
                 }
             }
             if (auth.phase == "ready" && auth.games.isNotEmpty()) {
-                Text("Steam Lite Downloads — preparación (fase 2A)",
+                Text("Steam Lite Downloads — prueba CDN (fase 2B.2)",
                     style = MaterialTheme.typography.titleMedium)
                 Text(
                     "Selecciona un juego de tu biblioteca para comprobar " +
                         "el espacio libre y preparar el descubrimiento de depots. " +
-                        "Todavía NO descarga archivos.",
+                        "Después podrás descargar un archivo pequeño de prueba, " +
+                        "no el juego completo.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Box {
@@ -294,7 +303,9 @@ internal fun SteamLiteAuthenticationCard() {
                                     selectedGame = game
                                     downloadPlan = null
                                     SteamLiteEngine.cancelDepotDiscovery()
+                                    SteamLiteEngine.cancelCdnPilot()
                                     depotSnapshot = SteamLiteDepotSnapshot()
+                                    cdnPilot = SteamLiteCdnPilotState()
                                     menuExpanded = false
                                 },
                             )
@@ -363,7 +374,8 @@ internal fun SteamLiteAuthenticationCard() {
                     if (depotSnapshot.phase == "ready") {
                         Text(
                             "Son metadatos reales de Steam, no prueba de acceso " +
-                                "ni de compatibilidad del juego. No se descarga nada.",
+                                "ni de compatibilidad del juego. Solo se descargará un " +
+                                    "archivo si pulsas explícitamente el botón de prueba.",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         depotSnapshot.depots.take(12).forEach { depot ->
@@ -375,6 +387,64 @@ internal fun SteamLiteAuthenticationCard() {
                                     "(instalación: $size; OS: ${depot.osList.joinToString().ifBlank { "general" }})",
                                 style = MaterialTheme.typography.bodySmall,
                             )
+                        }
+                        Text(
+                            "Prueba real de Steam CDN: máximo un archivo de 8 MiB, " +
+                                "una transferencia simultánea, con SHA-1 y tamaño verificados. " +
+                                "Se guarda solo en el almacenamiento privado de AndroidPC. " +
+                                "No instala el juego.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        val transferring = cdnPilot.phase in setOf(
+                            "connecting", "checking_license", "fetching_manifest", "downloading",
+                        )
+                        if (!transferring) {
+                            depotSnapshot.depots.take(4).forEach { depot ->
+                                OutlinedButton(onClick = {
+                                    val appId = selectedGame?.appId ?: return@OutlinedButton
+                                    actionError = null
+                                    scope.launch {
+                                        val accepted = withContext(Dispatchers.IO) {
+                                            SteamLiteEngine.startCdnPilot(context, appId, depot.depotId)
+                                        }
+                                        if (!accepted) {
+                                            actionError = "No se pudo iniciar la prueba CDN. " +
+                                                "Verifica la sesión, PICS y el espacio libre."
+                                        }
+                                    }
+                                }) {
+                                    Text("Descargar archivo de prueba del depot ${depot.depotId}")
+                                }
+                            }
+                        }
+                        if (cdnPilot.appId == selectedGame?.appId &&
+                            cdnPilot.phase != "idle"
+                        ) {
+                            val description = when (cdnPilot.phase) {
+                                "connecting" -> "Conectando con Steam CDN..."
+                                "checking_license" -> "Verificando autorización del depot..."
+                                "fetching_manifest" -> "Obteniendo manifiesto autorizado..."
+                                "downloading" -> "Transfiriendo y verificando fragmentos..."
+                                "completed" -> "Archivo real descargado y verificado correctamente."
+                                "cancelled" -> "Transferencia cancelada."
+                                "error" -> "Fallo controlado: ${cdnPilot.errorCode ?: "UNKNOWN"}"
+                                else -> "Estado: ${cdnPilot.phase}"
+                            }
+                            Text(description, style = MaterialTheme.typography.bodySmall)
+                            if (cdnPilot.fileName != null) {
+                                Text(
+                                    "Archivo: ${cdnPilot.fileName} · " +
+                                        "${cdnPilot.verifiedBytes / 1024} / " +
+                                        "${cdnPilot.totalBytes / 1024} KiB verificados",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            if (transferring) {
+                                OutlinedButton(onClick = {
+                                    SteamLiteEngine.cancelCdnPilot()
+                                    cdnPilot = SteamLiteCdnPilotState()
+                                }) { Text("Cancelar descarga de prueba") }
+                            }
                         }
                         if (depotSnapshot.truncated || depotSnapshot.depots.size > 12) {
                             Text(
@@ -396,7 +466,7 @@ internal fun SteamLiteAuthenticationCard() {
             Text(
                 "El refresh token queda cifrado en el almacenamiento privado " +
                     "del dispositivo; la sesión en ejecución sigue en Rust. " +
-                    "Las descargas de juegos todavía no están implementadas.",
+                    "La prueba CDN solo guarda un archivo verificado, no instala juegos.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
