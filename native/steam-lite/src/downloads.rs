@@ -124,7 +124,8 @@ impl VerifiedStagedFile {
         let final_path = private_root.join(relative);
         if final_path.exists() {
             return Err(StageError::Io(io::Error::new(
-                io::ErrorKind::AlreadyExists, "refusing to overwrite",
+                io::ErrorKind::AlreadyExists,
+                "refusing to overwrite",
             )));
         }
         let parent = final_path.parent().ok_or(StageError::InvalidPath)?;
@@ -134,10 +135,15 @@ impl VerifiedStagedFile {
         if !safe_parent.starts_with(safe_root) {
             return Err(StageError::InvalidPath);
         }
-        let leaf = final_path.file_name().and_then(|name| name.to_str())
+        let leaf = final_path
+            .file_name()
+            .and_then(|name| name.to_str())
             .ok_or(StageError::InvalidPath)?;
         let part_path = parent.join(format!(".{leaf}.steam-lite.part"));
-        let file = OpenOptions::new().write(true).create_new(true).open(&part_path)?;
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part_path)?;
         Ok(Self {
             final_path,
             part_path,
@@ -154,12 +160,17 @@ impl VerifiedStagedFile {
         if bytes.len() > MAX_WRITE_BYTES {
             return Err(StageError::ChunkTooLarge);
         }
-        let next = self.written.checked_add(bytes.len() as u64)
+        let next = self
+            .written
+            .checked_add(bytes.len() as u64)
             .ok_or(StageError::TooManyBytes)?;
         if next > self.expected_len {
             return Err(StageError::TooManyBytes);
         }
-        self.file.as_mut().ok_or(StageError::Incomplete)?.write_all(bytes)?;
+        self.file
+            .as_mut()
+            .ok_or(StageError::Incomplete)?
+            .write_all(bytes)?;
         self.hasher.update(bytes);
         self.written = next;
         Ok(())
@@ -216,10 +227,22 @@ mod tests {
 
     #[test]
     fn plan_requires_library_entry_and_space() {
-        assert_eq!(preflight(0, MIN_FREE_BYTES, true).error_code, Some("INVALID_APP_ID"));
-        assert_eq!(preflight(5, MIN_FREE_BYTES, false).error_code, Some("NOT_IN_LOADED_LIBRARY"));
-        assert_eq!(preflight(5, MIN_FREE_BYTES - 1, true).error_code, Some("LOW_STORAGE"));
-        assert_eq!(preflight(5, MIN_FREE_BYTES, true).status, "depot_discovery_pending");
+        assert_eq!(
+            preflight(0, MIN_FREE_BYTES, true).error_code,
+            Some("INVALID_APP_ID")
+        );
+        assert_eq!(
+            preflight(5, MIN_FREE_BYTES, false).error_code,
+            Some("NOT_IN_LOADED_LIBRARY")
+        );
+        assert_eq!(
+            preflight(5, MIN_FREE_BYTES - 1, true).error_code,
+            Some("LOW_STORAGE")
+        );
+        assert_eq!(
+            preflight(5, MIN_FREE_BYTES, true).status,
+            "depot_discovery_pending"
+        );
     }
 
     #[test]
