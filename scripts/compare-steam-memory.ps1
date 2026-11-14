@@ -22,12 +22,20 @@ function Get-LatestSummary([string]$tag) {
 function Get-Metrics($record, [string]$tag) {
     $rows = @($record.Rows)
     $appMissing = @($rows | Where-Object { $_.AppPresent -eq 'False' }).Count
-    $peakHelpers = ($rows | Measure-Object -Property SteamWebHelperCount -Maximum).Maximum
-    $maxRss = ($rows | Measure-Object -Property GroupRssKiB_SharedIncluded -Maximum).Maximum
-    $minAvail = ($rows | Where-Object { [long]$_.MemAvailableKiB -gt 0 } |
-        Measure-Object -Property MemAvailableKiB -Minimum).Minimum
-    $minSwap = ($rows | Where-Object { [long]$_.SwapFreeKiB -gt 0 } |
-        Measure-Object -Property SwapFreeKiB -Minimum).Minimum
+    $peakHelpers = 0L
+    $maxRss = 0L
+    $minAvail = [long]::MaxValue
+    $minSwap = [long]::MaxValue
+    foreach ($row in $rows) {
+        $peakHelpers = [math]::Max($peakHelpers, [long]$row.SteamWebHelperCount)
+        $maxRss = [math]::Max($maxRss, [long]$row.GroupRssKiB_SharedIncluded)
+        $available = [long]$row.MemAvailableKiB
+        if ($available -gt 0) { $minAvail = [math]::Min($minAvail, $available) }
+        $swapFree = [long]$row.SwapFreeKiB
+        if ($swapFree -gt 0) { $minSwap = [math]::Min($minSwap, $swapFree) }
+    }
+    if ($minAvail -eq [long]::MaxValue) { $minAvail = 0L }
+    if ($minSwap -eq [long]::MaxValue) { $minSwap = 0L }
     return [pscustomobject]@{
         Mode = $tag
         Samples = $rows.Count
