@@ -80,7 +80,6 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
     auth::cancel();
 }
 
-
 /** Download planning only: does not fetch depots or write content. */
 #[no_mangle]
 pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativeDownloadPreflight(
