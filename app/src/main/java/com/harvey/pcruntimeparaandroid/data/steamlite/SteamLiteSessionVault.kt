@@ -66,7 +66,7 @@ internal class SteamLiteSessionVault(context: Context) {
     /** Only the JNI native bridge may consume these credentials. */
     @Synchronized
     fun restore(): Array<String>? = runCatching {
-        require(record.baseFile.length() in 33..16384)
+        require(record.baseFile.length() in 33L..16384L)
         val raw = record.openRead().use { input ->
             // Prevent malformed/untrusted ciphertext from allocating huge buffers.
             val bytes = input.readBytes()
