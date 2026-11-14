@@ -161,6 +161,8 @@ pub fn snapshot_json() -> String {
 /// Starts one explicit QR session. Returns false when a worker is still active.
 /// The caller must not display success until the snapshot phase actually changes.
 pub fn begin_qr() -> bool {
+    // Prevent a prior account's depot catalog from surviving a new login.
+    crate::depot::cancel();
     let mut service = lock(controller());
     if service
         .worker
