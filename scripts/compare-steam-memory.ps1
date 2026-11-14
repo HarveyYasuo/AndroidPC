@@ -2,7 +2,11 @@
 # Requires Windows PowerShell 5.1+. RSS is shared-page-inclusive.
 [CmdletBinding()]
 param(
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot "..\benchmarks\steam")
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot "..\benchmarks\steam"),
+    [ValidateSet("debug", "benchmark", "cefsoftware")]
+    [string]$BaselineTag = "debug",
+    [ValidateSet("debug", "benchmark", "cefsoftware")]
+    [string]$CandidateTag = "benchmark"
 )
 
 $ErrorActionPreference = "Stop"
@@ -48,11 +52,14 @@ function Get-Metrics($record, [string]$tag) {
     }
 }
 
-$debug = Get-LatestSummary "debug"
-$benchmark = Get-LatestSummary "benchmark"
+if ($BaselineTag -eq $CandidateTag) {
+    throw "Selecciona dos etiquetas distintas para comparar."
+}
+$baseline = Get-LatestSummary $BaselineTag
+$candidate = Get-LatestSummary $CandidateTag
 $rows = @(
-    (Get-Metrics $debug "debug")
-    (Get-Metrics $benchmark "benchmark")
+    (Get-Metrics $baseline $BaselineTag)
+    (Get-Metrics $candidate $CandidateTag)
 )
 $rows | Format-Table -AutoSize
 Write-Host "Importante: PeakGroupRssMiB_Shared cuenta paginas compartidas varias veces."
