@@ -46,6 +46,59 @@ class WineManager(
 
     fun stopAudio() = runCatching { pulseAudio.stop() }
 
+    /**
+     * Reparación limitada de HTTPS del cliente Steam dentro del RootFS Ubuntu.
+     * No ejecuta setupRootfs(), no reinstala Wine y no elimina prefijos.
+     * Instala exclusivamente GnuTLS amd64 y el almacén CA de Ubuntu.
+     *
+     * El código 0 significa dependencias presentes; NO garantiza que el
+     * actualizador Steam funcione (si persiste, revisar DNS/TLS de Wine).
+     */
+    suspend fun repairSteamHttps(onLog: (String) -> Unit = {}): Int = withContext(Dispatchers.IO) {
+        val log = teeLog("steam-https", onLog)
+        val rootfs = resolver.rootfsDir
+        val gnutls = File(rootfs, "usr/lib/x86_64-linux-gnu/libgnutls.so.30")
+        val trustStore = File(rootfs, "etc/ssl/certs/ca-certificates.crt")
+        if (gnutls.isFile && trustStore.isFile && trustStore.length() > 0) {
+            log("[STEAM-HTTPS] GnuTLS amd64 y certificados CA ya están presentes.")
+            return@withContext 0
+        }
+        if (!File(rootfs, "usr/bin/apt-get").isFile) {
+            log("[STEAM-HTTPS] Falta apt-get: no se puede reparar este RootFS.")
+            return@withContext 2
+        }
+        log("[STEAM-HTTPS] Revisión: GnuTLS amd64=${gnutls.isFile}, CA=${trustStore.isFile}")
+        val env = envFor(null).toMutableMap().apply {
+            put("DEBIAN_FRONTEND", "noninteractive")
+            put("HOME", "/root")
+            put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+            remove("LD_PRELOAD")
+        }
+        val steps = listOf(
+            listOf("apt-get", "update") to "Actualizando índices de Ubuntu…",
+            listOf(
+                "apt-get", "install", "-y", "--no-install-recommends",
+                "ca-certificates", "libgnutls30t64:amd64",
+            ) to "Instalando certificados y GnuTLS x86-64…",
+            listOf("update-ca-certificates") to "Actualizando el almacén CA…",
+        )
+        for ((args, label) in steps) {
+            log("[STEAM-HTTPS] $label")
+            val cmd = prootBase("system-setup", emptyList(), "/").apply { addAll(args) }
+            val result = runner.run(cmd, env, timeoutMillis = 180_000, onLine = log)
+            if (result != 0) {
+                log("[STEAM-HTTPS] ERROR en $label (código $result).")
+                return@withContext result
+            }
+        }
+        val valid = gnutls.isFile && trustStore.isFile && trustStore.length() > 0
+        log(
+            if (valid) "[STEAM-HTTPS] Dependencias presentes. Vuelve a iniciar Steam."
+            else "[STEAM-HTTPS] APT terminó, pero aún faltan GnuTLS o certificados.",
+        )
+        if (valid) 0 else 3
+    }
+
     suspend fun status(): WineStatus {
         ensureProotTmpDir()
         installer.repairExecutableBits()
@@ -813,6 +866,8 @@ class WineManager(
                 "libgl1:amd64", "libegl1:amd64", "libgbm1:amd64", "xauth", "x11-utils",
                 // Audio de Wine (mmdevapi dlopen-ea libpulse/libasound) y dbus.
                 "libpulse0:amd64", "libasound2t64:amd64", "libdbus-1-3:amd64",
+                // Steam y otros launchers requieren TLS para actualizarse.
+                "libgnutls30t64:amd64", "ca-certificates",
                 // Librerías NATIVAS arm64 para el Wine arm64 de Hangover (X11, GL/EGL,
                 // Vulkan y Mesa para render, incl. drivers de software/DRI).
                 "libx11-6", "libxext6", "libxinerama1", "libxcursor1", "libxrandr2",
@@ -967,8 +1022,14 @@ class WineManager(
         val parent = exeHost.parentFile?.absolutePath ?: exeHost.absolutePath
         val gameBind: Pair<String, String> = parent to "/game"
         val inner = "/game/${exeHost.name}"
-        runCatching { disableWrongArchRedistDlls(exeHost, log) }
-            .onFailure { log("[SANITIZE] no se pudo analizar la carpeta del juego: ${it.message}") }
+        // No modificar archivos del cliente de Valve: el saneador de DLL está
+        // pensado para repacks, no para instaladores o launchers legítimos.
+        if (!exeHost.name.equals("Steam.exe", ignoreCase = true) &&
+            !exeHost.name.equals("SteamSetup.exe", ignoreCase = true)
+        ) {
+            runCatching { disableWrongArchRedistDlls(exeHost, log) }
+                .onFailure { log("[SANITIZE] no se pudo analizar la carpeta del juego: ${it.message}") }
+        }
         runCatching { ensureDosDevices(resolver.prefixDir(name)) }
         ensureSyswow64(resolver.prefixDir(name), log)
 
