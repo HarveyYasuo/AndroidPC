@@ -49,7 +49,18 @@ while ($watch.Elapsed.TotalSeconds -lt $Seconds) {
                 $parentPidValue = [int]$Matches[2]
                 $rssValue = [long]$Matches[3]
                 $name = $Matches[4]
-                if ($name -match '(?i)^(?:com\.harvey\.androidpc\.debug|steam[^\s]*|wine[^\s]*|box64|libproot\.so|proot|Xvfb)
+                if ($name -eq "com.harvey.androidpc.debug" -or
+                    $name -like "steam*" -or $name -like "wine*" -or
+                    $name -eq "box64" -or $name -eq "libproot.so" -or
+                    $name -eq "proot" -or $name -eq "Xvfb") {
+                    $item = [pscustomobject]@{
+                        Timestamp = $now
+                        Seconds = $elapsed
+                        Pid = $pidValue
+                        ParentPid = $parentPidValue
+                        RssKiB = $rssValue
+                        Name = $name
+                    }
                     $details.Add($item)
                     $found += $item
                 }
