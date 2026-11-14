@@ -393,11 +393,14 @@ async fn run(
         .map_err(|_| "CDN_DIRECTORY_TIMEOUT")?
         .map_err(|_| "CDN_DIRECTORY_FAILED")?;
     // Fail closed: absolutely no HTTP or LANcache for this first pilot.
-    let servers: Vec<_> = servers
+    let mut servers: Vec<_> = servers
         .into_iter()
         .filter(|s| s.https && !s.host.is_empty())
-        .take(MAX_CDN_CANDIDATES)
         .collect();
+    // Steam's directory may list internal *.valve.org servers ahead of
+    // public CDN hosts. Prefer other HTTPS hosts before trying those.
+    servers.sort_by_key(|s| s.host.ends_with(".valve.org"));
+    servers.truncate(MAX_CDN_CANDIDATES);
     if servers.is_empty() {
         return Err("NO_HTTPS_CDN");
     }
