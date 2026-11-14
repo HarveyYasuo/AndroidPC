@@ -155,6 +155,17 @@ internal fun SteamLiteAuthenticationCard() {
                             }
                         }
                     }) { Text("Reintentar sesión guardada") }
+                    OutlinedButton(onClick = {
+                        scope.launch {
+                            val cleared = withContext(Dispatchers.IO) {
+                                SteamLiteEngine.logoutAndForget(context)
+                            }
+                            storedSessionAvailable = false
+                            auth = SteamLiteAuthState()
+                            actionError = if (cleared) null
+                                else "No se pudo borrar la credencial del dispositivo."
+                        }
+                    }) { Text("Borrar credencial guardada") }
                 }
             } else {
                 if (auth.phase == "ready" || auth.phase == "library_unavailable" ||
