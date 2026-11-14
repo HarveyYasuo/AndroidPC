@@ -209,8 +209,10 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
     private_root: JString,
     available_bytes: jlong,
 ) -> jboolean {
-    if app_id <= 0 || app_id > u32::MAX as jlong
-        || depot_id <= 0 || depot_id > u32::MAX as jlong
+    if app_id <= 0
+        || app_id > u32::MAX as jlong
+        || depot_id <= 0
+        || depot_id > u32::MAX as jlong
         || available_bytes <= 0
     {
         return JNI_FALSE;
@@ -219,9 +221,7 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
         Ok(value) => value.into(),
         Err(_) => return JNI_FALSE,
     };
-    if root.is_empty() || root.len() > 1024
-        || !std::path::Path::new(&root).is_absolute()
-    {
+    if root.is_empty() || root.len() > 1024 || !std::path::Path::new(&root).is_absolute() {
         return JNI_FALSE;
     }
     if cdn_pilot::begin(
