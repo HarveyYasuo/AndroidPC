@@ -1,0 +1,349 @@
+//! Experimental, explicit opt-in Steam CM authentication.
+//!
+//! No passwords, no token persistence, no automatic login, no credentials in logs.
+//! A QR challenge is held only in process memory and cleared on sign-out.
+//! This is an experimental non-Valve client and must not ship to Play without
+//! review of Valve's terms and the dependency's protocol behavior.
+
+use serde::Serialize;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+use steam_cm_protocol::{AuthEvent, AuthMethod, FriendsEvent, RunCommand, SteamClient};
+use tokio::sync::{mpsc, oneshot};
+
+const QR_TIMEOUT: Duration = Duration::from_secs(300);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+const LIBRARY_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_GAME_PREVIEW: usize = 40;
+const MAX_QR_URL: usize = 2048;
+
+#[derive(Clone, Default, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GamePreview {
+    pub app_id: u32,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthSnapshot {
+    pub phase: String,
+    // Treat the QR challenge like a credential: never write it to a log or disk.
+    pub qr_url: Option<String>,
+    pub account_name: Option<String>,
+    // SteamIDs are u64 and cannot be represented exactly as JS doubles.
+    pub steam_id: Option<String>,
+    pub owned_count: Option<usize>,
+    pub games: Vec<GamePreview>,
+    // Fixed error codes only, no free-form error text that could contain tokens.
+    pub error_code: Option<String>,
+}
+
+impl Default for AuthSnapshot {
+    fn default() -> Self {
+        Self {
+            phase: "idle".to_owned(),
+            qr_url: None,
+            account_name: None,
+            steam_id: None,
+            owned_count: None,
+            games: Vec::new(),
+            error_code: None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct SessionState {
+    generation: u64,
+    snapshot: AuthSnapshot,
+}
+
+struct Controller {
+    state: Arc<Mutex<SessionState>>,
+    cancel: Option<oneshot::Sender<()>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Default for Controller {
+    fn default() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(SessionState::default())),
+            cancel: None,
+            worker: None,
+        }
+    }
+}
+
+static CONTROLLER: OnceLock<Mutex<Controller>> = OnceLock::new();
+
+fn controller() -> &'static Mutex<Controller> {
+    CONTROLLER.get_or_init(|| Mutex::new(Controller::default()))
+}
+
+// Recover a poisoned lock after an unexpected panic; never panic over JNI.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn change(
+    state: &Arc<Mutex<SessionState>>,
+    generation: u64,
+    modify: impl FnOnce(&mut AuthSnapshot),
+) {
+    let mut guard = lock(state);
+    if guard.generation == generation {
+        modify(&mut guard.snapshot);
+    }
+}
+
+fn fail(state: &Arc<Mutex<SessionState>>, generation: u64, code: &'static str) {
+    change(state, generation, |s| {
+        s.phase = "error".into();
+        s.qr_url = None;
+        s.error_code = Some(code.into());
+    });
+}
+
+pub fn snapshot_json() -> String {
+    let current = {
+        let service = lock(controller());
+        lock(&service.state).snapshot.clone()
+    };
+    serde_json::to_string(&current).unwrap_or_else(|_| {
+        r#"{"phase":"error","qrUrl":null,"accountName":null,"steamId":null,"ownedCount":null,"games":[],"errorCode":"STATE_SERIALIZATION"}"#.to_owned()
+    })
+}
+
+/// Starts one explicit QR session. Returns false when a worker is still active.
+/// The caller must not display success until the snapshot phase actually changes.
+pub fn begin_qr() -> bool {
+    let mut service = lock(controller());
+    if service.worker.as_ref().is_some_and(|worker| !worker.is_finished()) {
+        return false;
+    }
+    if let Some(worker) = service.worker.take() {
+        let _ = worker.join();
+    }
+    service.cancel = None;
+
+    let generation = {
+        let mut state = lock(&service.state);
+        state.generation = state.generation.wrapping_add(1);
+        state.snapshot = AuthSnapshot {
+            phase: "connecting".into(),
+            ..AuthSnapshot::default()
+        };
+        state.generation
+    };
+    let state = Arc::clone(&service.state);
+    let (stop_tx, stop_rx) = oneshot::channel();
+    match thread::Builder::new()
+        .name("steam-lite-qr".to_owned())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            match runtime {
+                Ok(rt) => rt.block_on(authenticate(state, generation, stop_rx)),
+                Err(_) => fail(&state, generation, "RUNTIME_INIT"),
+            }
+        }) {
+        Ok(worker) => {
+            service.worker = Some(worker);
+            service.cancel = Some(stop_tx);
+            true
+        }
+        Err(_) => {
+            fail(&service.state, generation, "THREAD_INIT");
+            false
+        }
+    }
+}
+
+/// Invalidate the generation *before* asking the worker to terminate.
+/// Any late callback from the cancelled worker is ignored.
+pub fn cancel() {
+    let mut service = lock(controller());
+    {
+        let mut state = lock(&service.state);
+        state.generation = state.generation.wrapping_add(1);
+        state.snapshot = AuthSnapshot::default();
+    }
+    if let Some(tx) = service.cancel.take() {
+        let _ = tx.send(());
+    }
+    // No blocking join here: the JNI call is usually made on the UI thread.
+}
+
+async fn authenticate(
+    state: Arc<Mutex<SessionState>>,
+    generation: u64,
+    mut stop: oneshot::Receiver<()>,
+) {
+    let mut client = SteamClient::new();
+    let mut events = tokio::select! {
+        biased;
+        _ = &mut stop => return,
+        response = tokio::time::timeout(CONNECT_TIMEOUT, client.begin_auth(AuthMethod::Qr)) => {
+            match response {
+                Ok(Ok(receiver)) => receiver,
+                Ok(Err(_)) => { fail(&state, generation, "CM_CONNECT"); return; }
+                Err(_) => { fail(&state, generation, "CM_TIMEOUT"); return; }
+            }
+        }
+    };
+
+    let auth_timeout = tokio::time::sleep(QR_TIMEOUT);
+    tokio::pin!(auth_timeout);
+
+    loop {
+        let event = tokio::select! {
+            biased;
+            _ = &mut stop => return,
+            _ = &mut auth_timeout => { fail(&state, generation, "QR_TIMEOUT"); return; }
+            ev = events.recv() => ev,
+        };
+        match event {
+            Some(AuthEvent::QrChallenge(url)) => {
+                // Restrict the data we forward to a QR bitmap. This is not a
+                // general-purpose URL opener and does not launch another app.
+                if !url.starts_with("https://") || url.len() > MAX_QR_URL {
+                    fail(&state, generation, "INVALID_QR_CHALLENGE");
+                    return;
+                }
+                change(&state, generation, |s| {
+                    s.phase = "waiting_for_scan".into();
+                    s.qr_url = Some(url);
+                });
+            }
+            Some(AuthEvent::GuardRequired(_)) => {
+                change(&state, generation, |s| s.phase = "waiting_for_guard".into());
+            }
+            Some(AuthEvent::Success(session)) => {
+                change(&state, generation, |s| {
+                    s.phase = "library_loading".into();
+                    s.qr_url = None;
+                    s.account_name = Some(session.account_name.clone());
+                    s.steam_id = Some(session.steamid.to_string());
+                    s.error_code = None;
+                });
+                // session.refresh_token is deliberately NOT copied, serialized,
+                // written to Android storage or exposed over JNI.
+                break;
+            }
+            Some(AuthEvent::Failure(_)) => {
+                fail(&state, generation, "AUTH_REJECTED");
+                return;
+            }
+            None => {
+                fail(&state, generation, "AUTH_CHANNEL_CLOSED");
+                return;
+            }
+        }
+    }
+
+    // Keep the CM connection alive to obtain the library, then until sign-out.
+    let (command_tx, command_rx) = mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+    if command_tx.send(RunCommand::GetLibrary).is_err() {
+        fail(&state, generation, "LIBRARY_REQUEST");
+        return;
+    }
+    let keep_commands_alive = command_tx;
+
+    let runner = client.run(command_rx, event_tx);
+    tokio::pin!(runner);
+    let library_timeout = tokio::time::sleep(LIBRARY_TIMEOUT);
+    tokio::pin!(library_timeout);
+    let mut pending_library = true;
+
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut stop => return,
+            result = &mut runner => {
+                change(&state, generation, |s| {
+                    s.phase = "disconnected".into();
+                    s.qr_url = None;
+                    s.error_code = if result.is_err() {
+                        Some("CM_DISCONNECTED".into())
+                    } else {
+                        None
+                    };
+                });
+                return;
+            }
+            event = event_rx.recv() => {
+                match event {
+                    Some(FriendsEvent::OwnedGames(games)) => {
+                        let count = games.len();
+                        let previews: Vec<GamePreview> = games
+                            .into_iter()
+                            .take(MAX_GAME_PREVIEW)
+                            .map(|g| GamePreview { app_id: g.appid, name: g.name })
+                            .collect();
+                        change(&state, generation, |s| {
+                            s.phase = "ready".into();
+                            s.owned_count = Some(count);
+                            s.games = previews;
+                            s.error_code = None;
+                        });
+                        pending_library = false;
+                    }
+                    Some(_) => {}
+                    None => {
+                        fail(&state, generation, "LIBRARY_CHANNEL_CLOSED");
+                        return;
+                    }
+                }
+            }
+            _ = &mut library_timeout, if pending_library => {
+                change(&state, generation, |s| {
+                    s.phase = "library_unavailable".into();
+                    s.error_code = Some("LIBRARY_TIMEOUT".into());
+                });
+                pending_library = false;
+            }
+        }
+        // Keep the sender alive; otherwise the protocol's run loop exits.
+        let _ = &keep_commands_alive;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_tokens_in_serialized_snapshot() {
+        let example = AuthSnapshot {
+            phase: "ready".into(),
+            qr_url: None,
+            account_name: Some("tester".into()),
+            steam_id: Some("76561197960265728".into()),
+            owned_count: Some(1),
+            games: vec![GamePreview { app_id: 42, name: "Example".into() }],
+            error_code: None,
+        };
+        let json = serde_json::to_string(&example).unwrap();
+        assert!(json.contains("76561197960265728"));
+        assert!(json.contains("ownedCount"));
+        assert!(!json.contains("refresh_token"));
+        assert!(!json.contains("password"));
+    }
+
+    #[test]
+    fn cancelled_generation_cannot_publish_late_events() {
+        let state = Arc::new(Mutex::new(SessionState::default()));
+        change(&state, 0, |s| s.phase = "waiting_for_scan".into());
+        {
+            let mut shared = lock(&state);
+            shared.generation = 1;
+            shared.snapshot = AuthSnapshot::default();
+        }
+        change(&state, 0, |s| s.phase = "ready".into());
+        assert_eq!(lock(&state).snapshot.phase, "idle");
+    }
+}
