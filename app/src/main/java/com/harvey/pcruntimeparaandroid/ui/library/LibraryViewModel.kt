@@ -413,7 +413,11 @@ class LibraryViewModel(
      * el backend Wine x64/Box64 WoW64 para NO cambiar el backend del prefijo
      * compartido ni recrear sus datos al pasar entre Steam y juegos.
      */
-    fun launchExternalWindowsExecutable(executable: java.io.File, label: String) {
+    fun launchExternalWindowsExecutable(
+        executable: java.io.File,
+        label: String,
+        args: List<String> = emptyList(),
+    ) {
         if (!executable.isFile || _state.value.runBusy) return
         val entry = GameEntity(
             id = "external-steam-${executable.name.lowercase()}",
@@ -429,10 +433,10 @@ class LibraryViewModel(
             is64Bit = true,
             addedAt = System.currentTimeMillis(),
         )
-        launchGame(entry)
+        launchGame(entry, args)
     }
 
-    fun launchGame(game: GameEntity) {
+    fun launchGame(game: GameEntity, launchArgs: List<String> = emptyList()) {
         if (_state.value.runBusy) return
         viewModelScope.launch {
             // Layout de controles: el del perfil activo o el de por defecto del estilo.
@@ -528,7 +532,7 @@ class LibraryViewModel(
                         prefixName = prefix,
                         exeHost = exe,
                         is64Bit = game.is64Bit,
-                        args = emptyList(),
+                        args = launchArgs,
                         profile = profile,
                         displayConfig = displayConfig,
                     ) { line ->
