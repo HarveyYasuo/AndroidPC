@@ -112,7 +112,8 @@ fn change(
 
 fn fail(state: &Arc<Mutex<SessionState>>, generation: u64, code: &'static str) {
     let mut current = lock(state);
-    if current.generation == generation {
+    let matched = current.generation == generation;
+    if matched {
         current.depot_credential = None;
         current.owned_app_ids.clear();
         current.snapshot.phase = "error".into();
@@ -120,7 +121,10 @@ fn fail(state: &Arc<Mutex<SessionState>>, generation: u64, code: &'static str) {
         current.snapshot.error_code = Some(code.into());
     }
     drop(current);
-    crate::depot::cancel();
+    // A stale QR worker must never cancel the newer session's depot lookup.
+    if matched {
+        crate::depot::cancel();
+    }
 }
 
 /// True only while the logged-in Steam library is available.
@@ -328,7 +332,8 @@ async fn authenticate(
             _ = &mut stop => return,
             result = &mut runner => {
                 let mut current = lock(&state);
-                if current.generation == generation {
+                let matched = current.generation == generation;
+                if matched {
                     current.owned_app_ids.clear();
                     current.depot_credential = None;
                     current.snapshot.phase = "disconnected".into();
@@ -340,7 +345,9 @@ async fn authenticate(
                     };
                 }
                 drop(current);
-                crate::depot::cancel();
+                if matched {
+                    crate::depot::cancel();
+                }
                 return;
             }
             event = event_rx.recv() => {
