@@ -5,7 +5,7 @@
 //! Compose, serialized in UI snapshots, sent to logcat, or held in plaintext
 //! files. Java String/JNI temporary allocations cannot be zeroized reliably.
 use crate::auth::DepotCredential;
-use jni::objects::{GlobalRef, JClass, JObject, JObjectArray, JString, JValue};
+use jni::objects::{GlobalRef, JObject, JObjectArray, JString, JValue};
 use jni::{JNIEnv, JavaVM};
 use std::sync::{Mutex, OnceLock};
 
@@ -64,7 +64,10 @@ pub fn save(credential: &DepotCredential) -> bool {
         vault.as_obj(),
         "save",
         "(Ljava/lang/String;Ljava/lang/String;)Z",
-        &[JValue::Object(&account_object), JValue::Object(&token_object)],
+        &[
+            JValue::Object(&account_object),
+            JValue::Object(&token_object),
+        ],
     );
     match result {
         Ok(value) => value.z().unwrap_or(false),
