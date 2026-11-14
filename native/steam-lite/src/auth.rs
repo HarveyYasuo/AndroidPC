@@ -208,10 +208,11 @@ fn begin(mode: StartMode) -> bool {
         let mut state = lock(&service.state);
         state.generation = state.generation.wrapping_add(1);
         state.snapshot = AuthSnapshot {
-            phase: match mode {
+            phase: match &mode {
                 StartMode::Qr => "connecting",
                 StartMode::Saved(_) => "restoring_session",
-            }.into(),
+            }
+            .into(),
             ..AuthSnapshot::default()
         };
         state.owned_app_ids.clear();
@@ -321,13 +322,13 @@ async fn authenticate(
                     account_name: session.account_name,
                     refresh_token: session.refresh_token,
                 };
-                // The vault encrypts on this background worker, even when
-                // AndroidPC's Compose screen is no longer visible.
-                let session_saved = crate::vault::save(&credential);
                 let mut current = lock(&state);
                 if current.generation != generation {
                     return;
                 }
+                // Hold the generation lock during saving: explicit logout
+                // waits until save completes before clearing the vault.
+                let session_saved = crate::vault::save(&credential);
                 current.depot_credential = Some(credential.clone());
                 current.snapshot.phase = "library_loading".into();
                 current.snapshot.qr_url = None;
