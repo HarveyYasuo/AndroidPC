@@ -247,21 +247,33 @@ mod tests {
 
     #[test]
     fn manifest_paths_are_sanitized() {
-        for bad in ["", "../a", "a/../b", "C:\\a", "/root", "a//b", "a/", "a/./b", "x\nx"] {
+        for bad in [
+            "", "../a", "a/../b", "C:\\a", "/root", "a//b", "a/", "a/./b", "x\nx",
+        ] {
             assert!(normalized_path(bad).is_err(), "{bad:?}");
         }
-        assert_eq!(normalized_path("data\\bin\\file").unwrap(), PathBuf::from("data/bin/file"));
+        assert_eq!(
+            normalized_path("data\\bin\\file").unwrap(),
+            PathBuf::from("data/bin/file")
+        );
     }
 
     #[test]
     fn verified_stream_creates_file_and_rejects_bad_hash() {
         let dir = tempfile::tempdir().unwrap();
         let input = vec![42; 700_000];
-        let mut ok = VerifiedStagedFile::new(dir.path(), "game/file.bin", input.len() as u64, digest(&input)).unwrap();
+        let mut ok = VerifiedStagedFile::new(
+            dir.path(),
+            "game/file.bin",
+            input.len() as u64,
+            digest(&input),
+        )
+        .unwrap();
         ok.copy_from(&mut Cursor::new(&input)).unwrap();
         assert_eq!(fs::read(ok.finish().unwrap()).unwrap(), input);
         assert!(VerifiedStagedFile::new(dir.path(), "game/file.bin", 1, digest(b"a")).is_err());
-        let mut bad = VerifiedStagedFile::new(dir.path(), "bad/file.bin", 3, digest(b"xyz")).unwrap();
+        let mut bad =
+            VerifiedStagedFile::new(dir.path(), "bad/file.bin", 3, digest(b"xyz")).unwrap();
         bad.write_chunk(b"abc").unwrap();
         assert!(matches!(bad.finish(), Err(StageError::DigestMismatch)));
         assert!(!dir.path().join("bad/file.bin").exists());
@@ -272,7 +284,10 @@ mod tests {
     fn rejects_oversized_data_and_incomplete_files() {
         let dir = tempfile::tempdir().unwrap();
         let mut file = VerifiedStagedFile::new(dir.path(), "test", 4, digest(b"abcd")).unwrap();
-        assert!(matches!(file.write_chunk(&vec![0; MAX_WRITE_BYTES + 1]), Err(StageError::ChunkTooLarge)));
+        assert!(matches!(
+            file.write_chunk(&vec![0; MAX_WRITE_BYTES + 1]),
+            Err(StageError::ChunkTooLarge)
+        ));
         file.write_chunk(b"ab").unwrap();
         assert!(matches!(file.finish(), Err(StageError::Incomplete)));
         assert!(!dir.path().join("test").exists());
