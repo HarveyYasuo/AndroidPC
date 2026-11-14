@@ -61,8 +61,10 @@ hacer cambios (nunca uses `adb uninstall` como solución).
    ```powershell
    .\scripts\measure-steam-memory.ps1 -Tag debug -Seconds 180 -IntervalSeconds 2
    ```
-5. Deja que transcurran los 180 segundos incluso si AndroidPC se cierra
-   (el script continúa por ADB).
+5. El script termina al alcanzar los 180 segundos **o** tras detectar dos
+   muestras consecutivas sin AndroidPC, después de haber visto procesos Steam.
+   Guarda CSV parciales cada cinco muestras para que una interrupción manual no
+   pierda todo lo observado.
 
 ## Prueba B: Benchmark
 
