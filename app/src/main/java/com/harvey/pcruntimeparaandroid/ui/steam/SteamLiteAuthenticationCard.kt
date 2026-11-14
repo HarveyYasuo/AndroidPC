@@ -5,12 +5,15 @@ import android.graphics.Color as AndroidColor
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -30,6 +33,8 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteAuthState
+import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteDownloadPlan
+import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteGamePreview
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -41,8 +46,19 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun SteamLiteAuthenticationCard() {
     val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
     var auth by remember { mutableStateOf(SteamLiteAuthState()) }
     var actionError by remember { mutableStateOf<String?>(null) }
+    var selectedGame by remember { mutableStateOf<SteamLiteGamePreview?>(null) }
+    var menuExpanded by remember { mutableStateOf(false) }
+    var downloadPlan by remember { mutableStateOf<SteamLiteDownloadPlan?>(null) }
+
+    LaunchedEffect(auth.phase) {
+        if (auth.phase != "ready") {
+            selectedGame = null
+            downloadPlan = null
+        }
+    }
 
     // Native worker is cancelled when leaving this screen.
     DisposableEffect(Unit) {
@@ -148,6 +164,64 @@ internal fun SteamLiteAuthenticationCard() {
                 }
                 if (auth.games.size > 15) {
                     Text("Se muestran 15 juegos; paginación pendiente.", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            if (auth.phase == "ready" && auth.games.isNotEmpty()) {
+                Text("Steam Lite Downloads — preparación (fase 2A)",
+                    style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Selecciona un juego de tu biblioteca para comprobar " +
+                        "el espacio libre y preparar el descubrimiento de depots. " +
+                        "Todavía NO descarga archivos.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Box {
+                    OutlinedButton(onClick = { menuExpanded = true }) {
+                        Text(selectedGame?.name ?: "Elegir un juego")
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                    ) {
+                        auth.games.forEach { game ->
+                            DropdownMenuItem(
+                                text = { Text(game.name) },
+                                onClick = {
+                                    selectedGame = game
+                                    downloadPlan = null
+                                    menuExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+                Button(
+                    enabled = selectedGame != null,
+                    onClick = {
+                        val appId = selectedGame?.appId ?: return@Button
+                        scope.launch {
+                            downloadPlan = withContext(Dispatchers.IO) {
+                                SteamLiteEngine.downloadPreflight(
+                                    appId = appId,
+                                    availableBytes = context.filesDir.usableSpace,
+                                )
+                            }
+                        }
+                    },
+                ) { Text("Comprobar antes de descargar") }
+                downloadPlan?.let { plan ->
+                    Text(
+                        if (plan.status == "depot_discovery_pending") {
+                            "Precomprobación correcta para AppID ${plan.appId}. " +
+                                "Buffer de lectura previsto: ${plan.streamBufferKiB} KiB. " +
+                                "Reserva mínima exigida: ${plan.reserveStorageMiB} MiB. " +
+                                "Falta verificar los depots y su tamaño real; " +
+                                "no se descargó ningún archivo."
+                        } else {
+                            "Descarga no preparada: ${plan.errorCode ?: "UNKNOWN"}."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
             auth.errorCode?.let { code ->

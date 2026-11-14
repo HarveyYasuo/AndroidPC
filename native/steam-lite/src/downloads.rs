@@ -1,0 +1,295 @@
+//! Phase 2A: safe download preflight and bounded-memory, SHA-1-checked
+//! filesystem staging. No Steam CDN or depot network requests yet.
+//! All writes are intended for app-private internal storage only.
+
+use serde::Serialize;
+use sha1::{Digest, Sha1};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+const MIN_FREE_BYTES: u64 = 256 * 1024 * 1024;
+const STREAM_BUFFER_BYTES: usize = 64 * 1024;
+pub const MAX_WRITE_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadPlan {
+    pub app_id: u32,
+    pub status: &'static str,
+    pub error_code: Option<&'static str>,
+    pub stream_buffer_kib: u32,
+    pub reserve_storage_mib: u32,
+}
+
+impl DownloadPlan {
+    fn blocked(app_id: u32, error_code: &'static str) -> Self {
+        Self {
+            app_id,
+            status: "blocked",
+            error_code: Some(error_code),
+            stream_buffer_kib: 64,
+            reserve_storage_mib: 256,
+        }
+    }
+}
+
+/// App presence in the authenticated library does not prove depot entitlement.
+pub fn preflight(app_id: u32, available_bytes: u64, in_library: bool) -> DownloadPlan {
+    if app_id == 0 {
+        return DownloadPlan::blocked(app_id, "INVALID_APP_ID");
+    }
+    if !in_library {
+        return DownloadPlan::blocked(app_id, "NOT_IN_LOADED_LIBRARY");
+    }
+    if available_bytes < MIN_FREE_BYTES {
+        return DownloadPlan::blocked(app_id, "LOW_STORAGE");
+    }
+    DownloadPlan {
+        app_id,
+        status: "depot_discovery_pending",
+        error_code: None,
+        stream_buffer_kib: 64,
+        reserve_storage_mib: 256,
+    }
+}
+
+#[derive(Debug)]
+pub enum StageError {
+    InvalidPath,
+    InvalidSize,
+    ChunkTooLarge,
+    TooManyBytes,
+    Incomplete,
+    DigestMismatch,
+    Io(io::Error),
+}
+
+impl From<io::Error> for StageError {
+    fn from(value: io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
+/// Reject traversal, empty path segments, absolute paths and Windows drives.
+pub fn normalized_path(value: &str) -> Result<PathBuf, StageError> {
+    if value.is_empty() || value.len() > 512 {
+        return Err(StageError::InvalidPath);
+    }
+    let canonical = value.replace('\\', "/");
+    if canonical.starts_with('/') || canonical.ends_with('/') {
+        return Err(StageError::InvalidPath);
+    }
+    let mut out = PathBuf::new();
+    for component in canonical.split('/') {
+        if component.is_empty()
+            || component == "."
+            || component == ".."
+            || component.contains(':')
+            || component.chars().any(char::is_control)
+        {
+            return Err(StageError::InvalidPath);
+        }
+        out.push(component);
+    }
+    Ok(out)
+}
+
+/// Each future CDN file will be staged within the application's private
+/// filesystem. This type does not yet resolve or fetch Steam CDN chunks.
+/// It rejects existing outputs rather than overwriting game installations.
+pub struct VerifiedStagedFile {
+    final_path: PathBuf,
+    part_path: PathBuf,
+    file: Option<File>,
+    expected_len: u64,
+    expected_hash: [u8; 20],
+    written: u64,
+    hasher: Sha1,
+    committed: bool,
+}
+
+impl VerifiedStagedFile {
+    pub fn new(
+        private_root: &Path,
+        manifest_path: &str,
+        expected_len: u64,
+        expected_hash: [u8; 20],
+    ) -> Result<Self, StageError> {
+        let relative = normalized_path(manifest_path)?;
+        if expected_len == 0 {
+            return Err(StageError::InvalidSize);
+        }
+        fs::create_dir_all(private_root)?;
+        let final_path = private_root.join(relative);
+        if final_path.exists() {
+            return Err(StageError::Io(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "refusing to overwrite",
+            )));
+        }
+        let parent = final_path.parent().ok_or(StageError::InvalidPath)?;
+        fs::create_dir_all(parent)?;
+        let safe_root = fs::canonicalize(private_root)?;
+        let safe_parent = fs::canonicalize(parent)?;
+        if !safe_parent.starts_with(safe_root) {
+            return Err(StageError::InvalidPath);
+        }
+        let leaf = final_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(StageError::InvalidPath)?;
+        let part_path = parent.join(format!(".{leaf}.steam-lite.part"));
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part_path)?;
+        Ok(Self {
+            final_path,
+            part_path,
+            file: Some(file),
+            expected_len,
+            expected_hash,
+            written: 0,
+            hasher: Sha1::new(),
+            committed: false,
+        })
+    }
+
+    pub fn write_chunk(&mut self, bytes: &[u8]) -> Result<(), StageError> {
+        if bytes.len() > MAX_WRITE_BYTES {
+            return Err(StageError::ChunkTooLarge);
+        }
+        let next = self
+            .written
+            .checked_add(bytes.len() as u64)
+            .ok_or(StageError::TooManyBytes)?;
+        if next > self.expected_len {
+            return Err(StageError::TooManyBytes);
+        }
+        self.file
+            .as_mut()
+            .ok_or(StageError::Incomplete)?
+            .write_all(bytes)?;
+        self.hasher.update(bytes);
+        self.written = next;
+        Ok(())
+    }
+
+    pub fn copy_from<R: Read>(&mut self, reader: &mut R) -> Result<(), StageError> {
+        let mut buffer = [0u8; STREAM_BUFFER_BYTES];
+        loop {
+            let n = reader.read(&mut buffer)?;
+            if n == 0 {
+                return Ok(());
+            }
+            self.write_chunk(&buffer[..n])?;
+        }
+    }
+
+    pub fn finish(mut self) -> Result<PathBuf, StageError> {
+        if self.written != self.expected_len {
+            return Err(StageError::Incomplete);
+        }
+        let digest: [u8; 20] = self.hasher.clone().finalize().into();
+        if digest != self.expected_hash {
+            return Err(StageError::DigestMismatch);
+        }
+        if let Some(mut file) = self.file.take() {
+            file.flush()?;
+            file.sync_all()?;
+        }
+        // An atomic no-clobber operation on app-private internal filesystem.
+        fs::hard_link(&self.part_path, &self.final_path)?;
+        self.committed = true;
+        let _ = fs::remove_file(&self.part_path);
+        Ok(self.final_path.clone())
+    }
+}
+
+impl Drop for VerifiedStagedFile {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.file.take();
+            let _ = fs::remove_file(&self.part_path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn digest(bytes: &[u8]) -> [u8; 20] {
+        Sha1::digest(bytes).into()
+    }
+
+    #[test]
+    fn plan_requires_library_entry_and_space() {
+        assert_eq!(
+            preflight(0, MIN_FREE_BYTES, true).error_code,
+            Some("INVALID_APP_ID")
+        );
+        assert_eq!(
+            preflight(5, MIN_FREE_BYTES, false).error_code,
+            Some("NOT_IN_LOADED_LIBRARY")
+        );
+        assert_eq!(
+            preflight(5, MIN_FREE_BYTES - 1, true).error_code,
+            Some("LOW_STORAGE")
+        );
+        assert_eq!(
+            preflight(5, MIN_FREE_BYTES, true).status,
+            "depot_discovery_pending"
+        );
+    }
+
+    #[test]
+    fn manifest_paths_are_sanitized() {
+        for bad in [
+            "", "../a", "a/../b", "C:\\a", "/root", "a//b", "a/", "a/./b", "x\nx",
+        ] {
+            assert!(normalized_path(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            normalized_path("data\\bin\\file").unwrap(),
+            PathBuf::from("data/bin/file")
+        );
+    }
+
+    #[test]
+    fn verified_stream_creates_file_and_rejects_bad_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = vec![42; 700_000];
+        let mut ok = VerifiedStagedFile::new(
+            dir.path(),
+            "game/file.bin",
+            input.len() as u64,
+            digest(&input),
+        )
+        .unwrap();
+        ok.copy_from(&mut Cursor::new(&input)).unwrap();
+        assert_eq!(fs::read(ok.finish().unwrap()).unwrap(), input);
+        assert!(VerifiedStagedFile::new(dir.path(), "game/file.bin", 1, digest(b"a")).is_err());
+        let mut bad =
+            VerifiedStagedFile::new(dir.path(), "bad/file.bin", 3, digest(b"xyz")).unwrap();
+        bad.write_chunk(b"abc").unwrap();
+        assert!(matches!(bad.finish(), Err(StageError::DigestMismatch)));
+        assert!(!dir.path().join("bad/file.bin").exists());
+        assert!(!dir.path().join("bad/.file.bin.steam-lite.part").exists());
+    }
+
+    #[test]
+    fn rejects_oversized_data_and_incomplete_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = VerifiedStagedFile::new(dir.path(), "test", 4, digest(b"abcd")).unwrap();
+        assert!(matches!(
+            file.write_chunk(&vec![0; MAX_WRITE_BYTES + 1]),
+            Err(StageError::ChunkTooLarge)
+        ));
+        file.write_chunk(b"ab").unwrap();
+        assert!(matches!(file.finish(), Err(StageError::Incomplete)));
+        assert!(!dir.path().join("test").exists());
+    }
+}

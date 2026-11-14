@@ -58,6 +58,8 @@ impl Default for AuthSnapshot {
 struct SessionState {
     generation: u64,
     snapshot: AuthSnapshot,
+    // Complete list of library appids, never serialized through the QR state.
+    owned_app_ids: Vec<u32>,
 }
 
 struct Controller {
@@ -108,6 +110,16 @@ fn fail(state: &Arc<Mutex<SessionState>>, generation: u64, code: &'static str) {
     });
 }
 
+/// True only while the logged-in Steam library is available.
+pub fn library_contains(app_id: u32) -> bool {
+    if app_id == 0 {
+        return false;
+    }
+    let service = lock(controller());
+    let state = lock(&service.state);
+    state.snapshot.phase == "ready" && state.owned_app_ids.binary_search(&app_id).is_ok()
+}
+
 pub fn snapshot_json() -> String {
     let current = {
         let service = lock(controller());
@@ -142,6 +154,7 @@ pub fn begin_qr() -> bool {
             phase: "connecting".into(),
             ..AuthSnapshot::default()
         };
+        state.owned_app_ids.clear();
         state.generation
     };
     let state = Arc::clone(&service.state);
@@ -177,6 +190,7 @@ pub fn cancel() {
         let mut state = lock(&service.state);
         state.generation = state.generation.wrapping_add(1);
         state.snapshot = AuthSnapshot::default();
+        state.owned_app_ids.clear();
     }
     if let Some(tx) = service.cancel.take() {
         let _ = tx.send(());
@@ -286,17 +300,22 @@ async fn authenticate(
                 match event {
                     Some(FriendsEvent::OwnedGames(games)) => {
                         let count = games.len();
-                        let previews: Vec<GamePreview> = games
-                            .into_iter()
+                        let previews: Vec<GamePreview> = games.iter()
                             .take(MAX_GAME_PREVIEW)
-                            .map(|g| GamePreview { app_id: g.appid, name: g.name })
+                            .map(|g| GamePreview { app_id: g.appid, name: g.name.clone() })
                             .collect();
-                        change(&state, generation, |s| {
-                            s.phase = "ready".into();
-                            s.owned_count = Some(count);
-                            s.games = previews;
-                            s.error_code = None;
-                        });
+                        let mut app_ids: Vec<u32> = games.iter().map(|g| g.appid).collect();
+                        app_ids.sort_unstable();
+                        app_ids.dedup();
+                        let mut shared = lock(&state);
+                        if shared.generation == generation {
+                            shared.owned_app_ids = app_ids;
+                            shared.snapshot.phase = "ready".into();
+                            shared.snapshot.owned_count = Some(count);
+                            shared.snapshot.games = previews;
+                            shared.snapshot.error_code = None;
+                        }
+                        drop(shared);
                         pending_library = false;
                     }
                     Some(_) => {}
