@@ -69,13 +69,21 @@ La acción **Steam Lite Rust (phase 0)** de GitHub compila el motor para
 ARM64 y, **si la compilación y verificación finalizan correctamente**, publica
 el artefacto `steam-lite-arm64-v0.1.0` durante 7 días. En la pestaña
 [Actions](https://github.com/HarveyYasuo/AndroidPC/actions/workflows/steam-lite-rust.yml),
-abre una ejecución correcta de la rama `feature/steam-lite-rust`, descarga
-el artefacto y extrae `libsteam_lite.so` en:
+abre una ejecución correcta de la rama `feature/steam-lite-rust` y descarga
+el artefacto `steam-lite-arm64-v0.1.0` (ZIP). Desde PowerShell, en el
+repositorio AndroidPC, usa el instalador/verificador incluido:
 
-`app/src/main/jniLibs/arm64-v8a/libsteam_lite.so`
+```powershell
+.\scripts\install-steam-lite-artifact.ps1 -ArtifactZip "$env:USERPROFILE\Downloads\steam-lite-arm64-v0.1.0.zip" -BuildDebug
+```
 
-Entonces ejecuta `.\gradlew.bat :app:assembleDebug` sin necesidad de
-instalar `cargo` ni el NDK en el PC. No uses binarios de otras fuentes.
+Cambia el nombre o ruta del ZIP cuando la descarga tenga otro nombre.
+El script comprueba que el archivo es un ELF de 64 bits AArch64,
+coloca `libsteam_lite.so` en `app/src/main/jniLibs/arm64-v8a/`,
+compila el APK Debug e inspecciona que el ZIP APK **contenga**
+`lib/arm64-v8a/libsteam_lite.so`. Si falta, detiene el proceso.
+No necesitas instalar `cargo` ni el NDK en tu PC si usas el artefacto
+de una ejecución exitosa. No uses bibliotecas de procedencia distinta.
 
 Instala encima de la app Debug existente:
 
