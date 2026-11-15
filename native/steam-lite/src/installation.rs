@@ -698,6 +698,7 @@ fn run(
                     &installed_dir,
                     &entry_details,
                 )?;
+                check_live(cancel, lease)?;
                 install_metadata::write_record(&installed_dir, &record)?;
                 publish(state, generation, |s| {
                     s.executable_count = record.executable_count;
@@ -780,6 +781,13 @@ fn run(
         output.finish().map_err(|_| "INSTALL_FILE_SHA1_MISMATCH")?;
         publish(state, generation, |s| s.files_copied += 1);
     }
+    // Every staged file was already SHA-1 verified; check for unexpected
+    // files and build an immutable metadata index BEFORE atomic directory
+    // publication. The index moves together with the verified directory.
+    let record = install_metadata::create_record(app_id, depots, &stage, &entry_details)?;
+    install_metadata::write_record(&stage, &record)?;
+    // Re-check ALL exact manifest leases and cancellation immediately before
+    // publishing, not before potentially slow record/PE metadata writes.
     // All selected depot leases must still be valid immediately before publish.
     for (depot_id, manifest) in depots {
         let (current, lease) =
@@ -789,11 +797,6 @@ fn run(
         }
         check_live(cancel, lease)?;
     }
-    // Every staged file was already SHA-1 verified; check for unexpected
-    // files and build an immutable metadata index BEFORE atomic directory
-    // publication. The index moves together with the verified directory.
-    let record = install_metadata::create_record(app_id, depots, &stage, &entry_details)?;
-    install_metadata::write_record(&stage, &record)?;
     publish_directory_no_replace(&stage, &dest)?;
     std::mem::forget(cleanup);
     publish(state, generation, |s| {
