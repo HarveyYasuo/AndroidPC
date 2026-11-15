@@ -51,6 +51,11 @@ internal class SteamLiteBridge {
     external fun nativeInstallationCancel()
     external fun nativeDepotRecommendation(appId: Long, language: String): String
     external fun nativeInstallationCatalog(privateFilesDir: String): String
+    external fun nativeRuntimePePreflight(
+        appId: Long,
+        relativeExe: String,
+        privateFilesDir: String,
+    ): String
 }
 
 data class SteamLiteProbe(
@@ -127,6 +132,31 @@ data class SteamLiteCdnPilotState(
     val batchTotalBytes: Long = 0,
     val batchVerifiedBytes: Long = 0,
     val errorCode: String? = null,
+)
+
+data class SteamLitePePreflight(
+    val status: String = "not_checked",
+    val path: String = "",
+    val machine: String = "unknown",
+    val format: String = "unknown",
+    val subsystem: String = "unknown",
+    val importsStatus: String = "not_checked",
+    val importedDlls: List<String> = emptyList(),
+    val importsTruncated: Boolean = false,
+    val observationOnly: Boolean = true,
+)
+
+data class SteamLiteDeviceReadiness(
+    val supportedAbis: List<String>,
+    val cpuCount: Int,
+    val androidApi: Int,
+    val kernelVisibleRamBytes: Long,
+    val availableRamBytes: Long,
+    val lowMemory: Boolean,
+    val glEsMajor: Int,
+    val glEsMinor: Int,
+    val vulkanDeclaredVersion: Int?,
+    val runtimeIntegration: String = "wine_box64_not_integrated",
 )
 
 data class SteamLitePeExecutable(
@@ -594,6 +624,66 @@ object SteamLiteEngine {
         if (loadResult.isSuccess) {
             runCatching { SteamLiteBridge().nativeInstallationCancel() }
         }
+    }
+
+    /** PE header/import inspection only; requires currently verified native installation. */
+    fun runtimePePreflight(
+        context: Context,
+        appId: Long,
+        path: String,
+    ): SteamLitePePreflight {
+        if (loadResult.isFailure || appId !in 1..0xFFFF_FFFFL ||
+            !path.endsWith(".exe", ignoreCase = true)) {
+            return SteamLitePePreflight(status = "invalid_request")
+        }
+        return runCatching {
+            val report = JSONObject(
+                SteamLiteBridge().nativeRuntimePePreflight(
+                    appId = appId,
+                    relativeExe = path,
+                    privateFilesDir = context.applicationContext.filesDir.absolutePath,
+                )
+            )
+            val imports = report.optJSONArray("importedDlls")
+            SteamLitePePreflight(
+                status = report.optString("status", "error"),
+                path = report.optString("path", "").take(160),
+                machine = report.optString("machine", "unknown"),
+                format = report.optString("format", "unknown"),
+                subsystem = report.optString("subsystem", "unknown"),
+                importsStatus = report.optString("importsStatus", "not_checked"),
+                importedDlls = (0 until (imports?.length() ?: 0)).mapNotNull { index ->
+                    imports?.optString(index)?.take(128)
+                },
+                importsTruncated = report.optBoolean("importsTruncated", false),
+                observationOnly = report.optBoolean("observationOnly", true),
+            )
+        }.getOrElse { SteamLitePePreflight(status = "jni_error") }
+    }
+
+    /** Android API readings are snapshots, not proof of Wine/Box64 compatibility. */
+    fun deviceReadiness(context: Context): SteamLiteDeviceReadiness {
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE)
+            as? android.app.ActivityManager
+        val memory = android.app.ActivityManager.MemoryInfo()
+        manager?.getMemoryInfo(memory)
+        val gl = manager?.deviceConfigurationInfo?.reqGlEsVersion ?: 0
+        val vulkan = context.packageManager.systemAvailableFeatures
+            .firstOrNull { feature ->
+                feature.name ==
+                    android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_VERSION
+            }?.version
+        return SteamLiteDeviceReadiness(
+            supportedAbis = android.os.Build.SUPPORTED_ABIS.toList(),
+            cpuCount = Runtime.getRuntime().availableProcessors(),
+            androidApi = android.os.Build.VERSION.SDK_INT,
+            kernelVisibleRamBytes = memory.totalMem,
+            availableRamBytes = memory.availMem,
+            lowMemory = memory.lowMemory,
+            glEsMajor = (gl ushr 16) and 0xFFFF,
+            glEsMinor = gl and 0xFFFF,
+            vulkanDeclaredVersion = vulkan,
+        )
     }
 
     private fun parsePeExecutables(object_: JSONObject): List<SteamLitePeExecutable> {

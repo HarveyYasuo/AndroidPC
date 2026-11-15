@@ -1,6 +1,6 @@
 [package]
 name = "steam-lite-core"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
 description = "Experimental ARM64 Steam Lite with optional Android Keystore saved sessions"
 publish = false
