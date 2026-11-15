@@ -173,16 +173,15 @@ pub(crate) fn download_credential_and_lease(app_id: u32) -> Option<(DepotCredent
 /// was authenticated. The PICS result and matching session generation act as
 /// a scoped approval to attempt a NEW Steamroom login and depot-key RPC.
 /// Neither disconnected state nor library cache alone authorizes a download.
-pub(crate) fn credential_for_pics_lease(
+fn cached_credential_matches(
+    state: &SessionState,
     app_id: u32,
     generation: u64,
 ) -> Option<DepotCredential> {
     if app_id == 0 {
         return None;
     }
-    let service = lock(controller());
-    let state = lock(&service.state);
-    if lease_matches(&state, generation)
+    if lease_matches(state, generation)
         && matches!(state.snapshot.phase.as_str(), "ready" | "disconnected")
         && state.owned_app_ids.binary_search(&app_id).is_ok()
     {
@@ -190,6 +189,15 @@ pub(crate) fn credential_for_pics_lease(
     } else {
         None
     }
+}
+
+pub(crate) fn credential_for_pics_lease(
+    app_id: u32,
+    generation: u64,
+) -> Option<DepotCredential> {
+    let service = lock(controller());
+    let state = lock(&service.state);
+    cached_credential_matches(&state, app_id, generation)
 }
 
 /// Protect an ongoing transfer from continued work after explicit logout,
@@ -530,6 +538,27 @@ mod tests {
         state.generation += 1;
         state.depot_credential = None;
         assert!(!lease_matches(&state, 9));
+    }
+
+    #[test]
+    fn scoped_pics_credential_survives_cm_drop_but_requires_app_and_generation() {
+        let mut state = SessionState::default();
+        state.generation = 7;
+        state.snapshot.phase = "ready".into();
+        state.owned_app_ids = vec![12, 42];
+        state.depot_credential = Some(DepotCredential {
+            account_name: "test".into(),
+            refresh_token: "test-only-not-real".into(),
+        });
+        assert!(cached_credential_matches(&state, 42, 7).is_some());
+        state.snapshot.phase = "disconnected".into();
+        assert!(cached_credential_matches(&state, 42, 7).is_some());
+        assert!(cached_credential_matches(&state, 41, 7).is_none());
+        assert!(cached_credential_matches(&state, 42, 6).is_none());
+        state.generation += 1;
+        state.snapshot.phase = "idle".into();
+        assert!(cached_credential_matches(&state, 42, 7).is_none());
+        assert!(cached_credential_matches(&state, 42, 8).is_none());
     }
 
     #[test]
