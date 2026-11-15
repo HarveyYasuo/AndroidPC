@@ -14,6 +14,7 @@ on:
       - "app/src/main/java/com/harvey/pcruntimeparaandroid/ui/TelegramShell.kt"
       - "app/src/main/res/drawable/ic_steam.xml"
       - "app/src/test/java/com/harvey/pcruntimeparaandroid/data/steamlite/**"
+      - "app/src/test/java/com/harvey/pcruntimeparaandroid/ui/steam/**"
       - "app/build.gradle.kts"
       - ".github/workflows/steam-lite-rust.yml"
   pull_request:
@@ -28,6 +29,7 @@ on:
       - "app/src/main/java/com/harvey/pcruntimeparaandroid/ui/TelegramShell.kt"
       - "app/src/main/res/drawable/ic_steam.xml"
       - "app/src/test/java/com/harvey/pcruntimeparaandroid/data/steamlite/**"
+      - "app/src/test/java/com/harvey/pcruntimeparaandroid/ui/steam/**"
       - "app/build.gradle.kts"
       - ".github/workflows/steam-lite-rust.yml"
   workflow_dispatch:
