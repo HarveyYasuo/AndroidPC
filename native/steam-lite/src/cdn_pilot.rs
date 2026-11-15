@@ -884,6 +884,13 @@ async fn run(
             s.verified_bytes = 0;
         });
 
+        // An Android process kill can leave a .part file without running
+        // Rust Drop. Reclaim only that manifest-scoped orphan on explicit
+        // depot execution; published verified files remain immutable.
+        if mode == RequestMode::DepotDownload {
+            downloads::discard_stale_partial(&dir, &file.filename)
+                .map_err(|_| "DEPOT_PARTIAL_RECOVERY_FAILED")?;
+        }
         let mut staged =
             downloads::VerifiedStagedFile::new(&dir, &file.filename, file.size, expected_sha1)
                 .map_err(|error| match error {
