@@ -102,8 +102,12 @@ fn publish(state: &Arc<Mutex<State>>, gen: u64, update: impl FnOnce(&mut Install
     }
 }
 pub fn snapshot_json() -> String {
-    let service = lock(ctrl());
-    serde_json::to_string(&lock(&service.state).snapshot).unwrap_or_else(|_| {
+    let snapshot = {
+        let service = lock(ctrl());
+        let state = lock(&service.state);
+        state.snapshot.clone()
+    };
+    serde_json::to_string(&snapshot).unwrap_or_else(|_| {
         String::from(r#"{"phase":"error","appId":0,"selectedDepots":0,"verifiedDepots":0,"totalFiles":0,"duplicateFiles":0,"bytesTotal":0,"filesCopied":0,"bytesCopied":0,"errorCode":"SERIALIZATION_FAILED"}"#)
     })
 }
