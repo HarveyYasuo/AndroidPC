@@ -128,11 +128,21 @@ pub fn save_verified(
     let result = (|| {
         file.write_all(&bytes).map_err(|_| "RECEIPT_WRITE")?;
         file.sync_all().map_err(|_| "RECEIPT_SYNC")?;
-        // Hard-link publishes the fully flushed metadata atomically without overwrite.
-        fs::hard_link(&temp, &final_path).map_err(|_| "RECEIPT_PUBLISH")?;
+        // Reuse the publisher proven by CDN files on Android: prefer
+        // renameat2(RENAME_NOREPLACE), falling back to hard_link only if
+        // the syscall itself is unavailable. Never use fs::rename.
+        drop(file);
+        downloads::publish_no_clobber(&temp, &final_path).map_err(|error| {
+            match error.kind() {
+                std::io::ErrorKind::AlreadyExists => "RECEIPT_PUBLISH_EXISTS",
+                std::io::ErrorKind::PermissionDenied => "RECEIPT_PUBLISH_DENIED",
+                _ => "RECEIPT_PUBLISH_IO",
+            }
+        })?;
         Ok(())
     })();
-    drop(file);
+    // renameat2 already moved the .part; hard-link fallback leaves it here.
+    // Also clean up on any write, sync or publication error.
     let _ = fs::remove_file(&temp);
     result
 }
@@ -273,6 +283,38 @@ mod tests {
             validate_shape(&receipt, 3, 4, 5),
             Err("RECEIPT_PATH_COLLISION")
         ));
+    }
+
+    #[test]
+    fn receipt_publish_refuses_to_replace_changed_final_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = depot_source(dir.path(), 42, 51, 99);
+        let mut data = ManifestFile::new("one.bin".into(), 3);
+        let sha: [u8; 20] = Sha1::digest(b"abc").into();
+        data.sha_content = Some(sha);
+        let mut chunk = ManifestChunk::new(ChunkId(sha), 0, 3);
+        chunk.offset = Some(0);
+        chunk.compressed_size = Some(3);
+        data.chunks = vec![chunk];
+        let manifest = DepotManifest::new(vec![data]);
+        let mut stage =
+            downloads::VerifiedStagedFile::new(&source, "one.bin", 3, sha).unwrap();
+        stage.write_chunk(b"abc").unwrap();
+        stage.finish().unwrap();
+        save_verified(dir.path(), 42, 51, 99, &manifest).unwrap();
+        let path = receipt_path(dir.path(), 42, 51, 99);
+        let expected = fs::read(&path).unwrap();
+        // A valid receipt is idempotent, and staging is not left behind.
+        save_verified(dir.path(), 42, 51, 99, &manifest).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        assert!(!path.with_extension("json.part").exists());
+        // A modified receipt can never be replaced without explicit recovery.
+        fs::write(&path, b"modified").unwrap();
+        assert!(matches!(
+            save_verified(dir.path(), 42, 51, 99, &manifest),
+            Err("RECEIPT_CONFLICT")
+        ));
+        assert_eq!(fs::read(&path).unwrap(), b"modified");
     }
 
     #[test]
