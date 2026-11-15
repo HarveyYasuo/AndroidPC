@@ -346,9 +346,11 @@ fn combine(
             None => (String::new(), key.as_str()),
         };
         let partial = format!("{prefix}.{leaf}.steam-lite.part");
-        if paths.keys().any(|other| {
-            other == &partial || other.starts_with(&(partial.clone() + "/"))
-        }) {
+        let nested = format!("{partial}/");
+        if paths.contains_key(&partial)
+            || paths.range(nested.clone()..)
+                .next().is_some_and(|(name, _)| name.starts_with(&nested))
+        {
             return Err("INSTALL_STAGING_NAME_COLLISION");
         }
     }
