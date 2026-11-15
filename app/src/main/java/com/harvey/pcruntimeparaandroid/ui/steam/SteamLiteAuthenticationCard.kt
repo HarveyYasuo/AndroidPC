@@ -89,6 +89,8 @@ internal fun SteamLiteAuthenticationCard(
     var libraryRegisterResult by remember { mutableStateOf<String?>(null) }
     var selectedSizeBand by remember { mutableStateOf(0) }
     var sizeBandMenuExpanded by remember { mutableStateOf(false) }
+    // Diagnostic / CDN pilot controls are opt-in; do not remove them.
+    var showAdvancedTools by remember { mutableStateOf(false) }
     val sizeBandLabels = listOf(
         "Cualquier tamaño (hasta 8 MiB)",
         "64–256 KiB",
@@ -420,9 +422,8 @@ internal fun SteamLiteAuthenticationCard(
                     Text("Juegos y descargas", style = MaterialTheme.typography.titleMedium)
                 }
                 Text(
-                    "Selecciona un juego, consulta sus depots y verifica la instalación. " +
-                        "Puedes preparar el plan antes de autorizar cualquier descarga. " +
-                        "Los juegos registrados se ejecutan desde Biblioteca con el runtime de AndroidPC.",
+                    "Elige un juego, revisa el contenido recomendado y descarga sus archivos. " +
+                        "Después podrás verificarlo y añadirlo a la biblioteca.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Box {
@@ -475,15 +476,12 @@ internal fun SteamLiteAuthenticationCard(
                             }
                         }
                     },
-                ) { Text("Comprobar antes de descargar") }
+                ) { Text("1 · Comprobar espacio de descarga") }
                 downloadPlan?.let { plan ->
                     Text(
                         if (plan.status == "depot_discovery_pending") {
-                            "Precomprobación correcta para AppID ${plan.appId}. " +
-                                "Buffer de lectura previsto: ${plan.streamBufferKiB} KiB. " +
-                                "Reserva mínima exigida: ${plan.reserveStorageMiB} MiB. " +
-                                "Selecciona un depot PICS y pulsa el botón CDN de prueba. " +
-                                "La precomprobación por sí sola no descarga archivos."
+                            "Espacio preliminar comprobado. Ahora consulta el contenido del juego. " +
+                                "No se ha descargado ningún archivo."
                         } else {
                             "Descarga no preparada: ${plan.errorCode ?: "UNKNOWN"}."
                         },
@@ -507,7 +505,7 @@ internal fun SteamLiteAuthenticationCard(
                                 actionError = null
                             }
                         }
-                    }) { Text("Consultar depots Windows (Steam PICS)") }
+                    }) { Text("2 · Consultar contenido del juego") }
                 }
                 if (depotSnapshot.phase != "idle" &&
                     depotSnapshot.appId == selectedGame?.appId
@@ -516,7 +514,7 @@ internal fun SteamLiteAuthenticationCard(
                         when (depotSnapshot.phase) {
                             "connecting" -> "Conectando a Steam para consultar metadatos..."
                             "querying_pics" -> "Consultando depots de la rama pública..."
-                            "ready" -> "Depots candidatos encontrados: ${depotSnapshot.depots.size}"
+                            "ready" -> "Componentes encontrados: ${depotSnapshot.depots.size}"
                             "error" -> "La consulta falló: ${depotSnapshot.errorCode ?: "UNKNOWN"}"
                             else -> "Estado: ${depotSnapshot.phase}"
                         },
@@ -524,21 +522,8 @@ internal fun SteamLiteAuthenticationCard(
                     )
                     if (depotSnapshot.phase == "ready") {
                         Text(
-                            "Son metadatos reales de Steam, no prueba de acceso " +
-                                "ni de compatibilidad del juego. Solo se descargará un " +
-                                    "archivo si pulsas explícitamente el botón de prueba.",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Text(
-                            "Selecciona manualmente los depots para una instalación experimental. " +
-                                "La lista Windows PICS puede incluir idiomas, arquitecturas o depots " +
-                                "opcionales; seleccionar uno no significa instalar todo el juego.",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Text(
-                            "Sugerencia automática conservadora según PICS: Windows x64 e idioma. " +
-                                "Los depots genéricos también se proponen. No detecta dependencias " +
-                                "completas ni garantiza compatibilidad: revisa la lista antes de aplicarla.",
+                            "3 · Selecciona el contenido para Windows. " +
+                                "La sugerencia es orientativa; revísala antes de continuar.",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         androidx.compose.foundation.layout.Row(
@@ -571,7 +556,7 @@ internal fun SteamLiteAuthenticationCard(
                                     }
                                 }
                             },
-                        ) { Text("Proponer depots Windows x64 (sin seleccionarlos)") }
+                        ) { Text("Sugerir componentes Windows (64 bits)") }
                         if (proposedDepots.status != "idle") {
                             Text(
                                 when (proposedDepots.status) {
@@ -602,7 +587,7 @@ internal fun SteamLiteAuthenticationCard(
                                         selectedDepots = proposedDepots.candidateDepotIds.toSet()
                                         plannedDepots = emptySet()
                                     },
-                                ) { Text("Aplicar sugerencia a casillas (sin descargar)") }
+                                ) { Text("Seleccionar componentes sugeridos") }
                             }
                         }
                         depotSnapshot.depots.take(12).forEach { depot ->
@@ -624,14 +609,96 @@ internal fun SteamLiteAuthenticationCard(
                                     ),
                                 )
                                 Text(
-                                    "Depot ${depot.depotId}: ${depot.name ?: "Sin nombre"} " +
-                                        "(instalación: $size; OS: ${depot.osList.joinToString().ifBlank { "general" }}; " +
-                                        "arch: ${depot.architecture ?: "general"}; " +
-                                        "idioma: ${depot.language ?: "general"})",
+                                    if (showAdvancedTools) {
+                                        "Depot ${depot.depotId}: ${depot.name ?: "Contenido general"} " +
+                                            "($size; SO: ${depot.osList.joinToString().ifBlank { "general" }}; " +
+                                            "arquitectura: ${depot.architecture ?: "general"}; " +
+                                            "idioma: ${depot.language ?: "general"})"
+                                    } else {
+                                        "${depot.name?.takeIf { it.isNotBlank() } ?: "Contenido ${depot.depotId}"}" +
+                                            " · $size"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
                         }
+                        val installing = installation.phase in setOf(
+                            "planning", "checking", "copying"
+                        )
+                        val transferring = cdnPilot.phase in setOf(
+                            "connecting", "checking_license", "fetching_manifest",
+                            "checking_existing", "downloading",
+                        ) || installing
+                        if (selectedDepots.isEmpty()) {
+                            Text(
+                                "Selecciona al menos un componente para continuar.",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        if (!transferring && auth.phase in setOf("ready", "disconnected")) {
+                            depotSnapshot.depots.take(12)
+                                .filter { it.depotId in selectedDepots }
+                                .forEach { depot ->
+                                    val component = depot.name?.takeIf { it.isNotBlank() }
+                                        ?: "Componente ${depot.depotId}"
+                                    OutlinedButton(
+                                        onClick = {
+                                            val appId = selectedGame?.appId ?: return@OutlinedButton
+                                            actionError = null
+                                            scope.launch {
+                                                val accepted = withContext(Dispatchers.IO) {
+                                                    SteamLiteEngine.depotManagerBegin(
+                                                        context, appId, depot.depotId, execute = false
+                                                    )
+                                                }
+                                                if (!accepted) {
+                                                    actionError = "No se pudo preparar el plan del depot. " +
+                                                        "Comprueba la sesión, PICS y el espacio libre."
+                                                }
+                                            }
+                                        },
+                                    ) {
+                                        Text("Preparar descarga: $component")
+                                    }
+                                    if (cdnPilot.mode == "depot_plan" &&
+                                        cdnPilot.phase == "planned" &&
+                                        cdnPilot.appId == selectedGame?.appId &&
+                                        cdnPilot.depotId == depot.depotId &&
+                                        cdnPilot.depotTotalFiles > 0 &&
+                                        cdnPilot.depotExistingFiles < cdnPilot.depotTotalFiles
+                                    ) {
+                                        Button(onClick = {
+                                            val appId = selectedGame?.appId ?: return@Button
+                                            actionError = null
+                                            scope.launch {
+                                                val accepted = withContext(Dispatchers.IO) {
+                                                    SteamLiteEngine.depotManagerBegin(
+                                                        context, appId, depot.depotId, execute = true
+                                                    )
+                                                }
+                                                if (!accepted) {
+                                                    actionError = "La autorización o el plan ha cambiado. " +
+                                                        "Vuelve a preparar el plan."
+                                                }
+                                            }
+                                        }) {
+                                            Text(
+                                                "Descargar archivos pendientes de $component"
+                                            )
+                                        }
+                                    }
+                                }
+                        }
+                        OutlinedButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { showAdvancedTools = !showAdvancedTools },
+                        ) {
+                            Text(
+                                if (showAdvancedTools) "Ocultar herramientas avanzadas"
+                                else "Herramientas avanzadas y diagnóstico"
+                            )
+                        }
+                        if (showAdvancedTools) {
                         Text(
                             "Prueba real de Steam CDN: un archivo de hasta 8 MiB, " +
                                 "o lote explícito de hasta 5 archivos y 16 MiB. " +
@@ -641,13 +708,6 @@ internal fun SteamLiteAuthenticationCard(
                                 "la autorización con la conexión independiente. No instala el juego.",
                             style = MaterialTheme.typography.bodySmall,
                         )
-                        val installing = installation.phase in setOf(
-                            "planning", "checking", "copying"
-                        )
-                        val transferring = cdnPilot.phase in setOf(
-                            "connecting", "checking_license", "fetching_manifest",
-                            "checking_existing", "downloading",
-                        ) || installing
                         Text(
                             "Selecciona un rango. Los límites superiores de 256 KiB y 1 MiB " +
                                 "son exclusivos; 8 MiB está incluido. Si no hay archivos " +
@@ -726,59 +786,14 @@ internal fun SteamLiteAuthenticationCard(
                                         )
                                     }
                                 }
-                                OutlinedButton(
-                                    onClick = {
-                                        val appId = selectedGame?.appId ?: return@OutlinedButton
-                                        actionError = null
-                                        scope.launch {
-                                            val accepted = withContext(Dispatchers.IO) {
-                                                SteamLiteEngine.depotManagerBegin(
-                                                    context, appId, depot.depotId, execute = false
-                                                )
-                                            }
-                                            if (!accepted) {
-                                                actionError = "No se pudo preparar el plan del depot. " +
-                                                    "Comprueba la sesión, PICS y el espacio libre."
-                                            }
-                                        }
-                                    },
-                                ) {
-                                    Text("Preparar plan del depot ${depot.depotId} (sin descargar)")
-                                }
-                                if (cdnPilot.mode == "depot_plan" &&
-                                    cdnPilot.phase == "planned" &&
-                                    cdnPilot.appId == selectedGame?.appId &&
-                                    cdnPilot.depotId == depot.depotId &&
-                                    cdnPilot.depotTotalFiles > 0 &&
-                                    cdnPilot.depotExistingFiles < cdnPilot.depotTotalFiles
-                                ) {
-                                    Button(onClick = {
-                                        val appId = selectedGame?.appId ?: return@Button
-                                        actionError = null
-                                        scope.launch {
-                                            val accepted = withContext(Dispatchers.IO) {
-                                                SteamLiteEngine.depotManagerBegin(
-                                                    context, appId, depot.depotId, execute = true
-                                                )
-                                            }
-                                            if (!accepted) {
-                                                actionError = "La autorización o el plan ha cambiado. " +
-                                                    "Vuelve a preparar el plan."
-                                            }
-                                        }
-                                    }) {
-                                        Text(
-                                            "Autorizar descarga del depot: " +
-                                                "${cdnPilot.depotPendingBytes / (1024 * 1024)} MiB pendientes"
-                                        )
-                                    }
-                                }
                             }
                         }
-                        if (auth.phase in setOf("ready", "disconnected")) {
+                        }
+                        if (auth.phase in setOf("ready", "disconnected") &&
+                            selectedDepots.isNotEmpty()
+                        ) {
                             OutlinedButton(
-                                enabled = selectedDepots.isNotEmpty() && !transferring &&
-                                    !depotSnapshot.truncated,
+                                enabled = !transferring && !depotSnapshot.truncated,
                                 onClick = {
                                     val appId = selectedGame?.appId ?: return@OutlinedButton
                                     val chosen = selectedDepots.toList().sorted()
@@ -798,7 +813,7 @@ internal fun SteamLiteAuthenticationCard(
                                     }
                                 },
                             ) {
-                                Text("Verificar instalación de ${selectedDepots.size} depot(s), sin copiar")
+                                Text("4 · Verificar instalación seleccionada")
                             }
                             if (installation.phase == "planned" &&
                                 installation.appId == selectedGame?.appId &&
@@ -825,7 +840,7 @@ internal fun SteamLiteAuthenticationCard(
                                     },
                                 ) {
                                     Text(
-                                        "Crear copia de instalación: " +
+                                        "Preparar instalación: " +
                                             "${installation.bytesTotal / (1024 * 1024)} MiB"
                                     )
                                 }
@@ -902,7 +917,7 @@ internal fun SteamLiteAuthenticationCard(
                                             }
                                         }
                                     },
-                                ) { Text("Añadir juego verificado a la biblioteca AndroidPC") }
+                                ) { Text("5 · Añadir a la biblioteca AndroidPC") }
                                 Text(
                                     "El registro no descarga ni copia archivos. " +
                                         "Para iniciar desde la biblioteca se exigirá una " +
@@ -913,7 +928,7 @@ internal fun SteamLiteAuthenticationCard(
                                     Text(result, style = MaterialTheme.typography.bodySmall)
                                 }
                             }
-                            if (installation.executableCount > 0) {
+                            if (showAdvancedTools && installation.executableCount > 0) {
                                 Text(
                                     "Diagnóstico PE sin ejecutar: ${installation.executableCount} archivos .exe. " +
                                         "Esto no verifica Wine, Box64, GPU, DRM ni compatibilidad.",
@@ -978,7 +993,9 @@ internal fun SteamLiteAuthenticationCard(
                                     )
                                 }
                             }
-                            if (installation.phase in setOf("existing_verified", "assembled")) {
+                            if (showAdvancedTools &&
+                                installation.phase in setOf("existing_verified", "assembled")
+                            ) {
                                 OutlinedButton(
                                     onClick = {
                                         deviceReadiness = SteamLiteEngine.deviceReadiness(context)
@@ -1044,14 +1061,14 @@ internal fun SteamLiteAuthenticationCard(
                         }
                         if (currentRecord != null) {
                             Text(
-                                "Biblioteca local (registro histórico, no prueba vigente): " +
-                                    "AppID ${currentRecord.appId}; ${currentRecord.depots.size} depots; " +
-                                    "${currentRecord.files} archivos; ${currentRecord.bytes} bytes.",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            Text(
-                                "Para confirmar integridad tras reiniciar, vuelve a usar " +
-                                    "Verificar instalación de depots, sin copiar.",
+                                if (showAdvancedTools) {
+                                    "Registro local: AppID ${currentRecord.appId}; " +
+                                        "${currentRecord.depots.size} depots; " +
+                                        "${currentRecord.files} archivos; ${currentRecord.bytes} bytes."
+                                } else {
+                                    "Instalación guardada. Verifícala antes de jugar " +
+                                        "si has reiniciado AndroidPC."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
@@ -1079,14 +1096,14 @@ internal fun SteamLiteAuthenticationCard(
                                 else -> "Estado: ${cdnPilot.phase}"
                             }
                             Text(description, style = MaterialTheme.typography.bodySmall)
-                            if (cdnPilot.mode == "pilot") {
+                            if (showAdvancedTools && cdnPilot.mode == "pilot") {
                                 Text(
                                     "Rango de esta prueba: ${sizeBandLabels.getOrElse(cdnPilot.sizeBand) { "Desconocido" }}.",
                                     style = MaterialTheme.typography.bodySmall,
                                 )
-                            } else {
+                            } else if (cdnPilot.mode != "pilot") {
                                 Text(
-                                    "Depot: ${cdnPilot.depotExistingFiles + cdnPilot.depotDownloadedFiles} / " +
+                                    "Archivos completos: ${cdnPilot.depotExistingFiles + cdnPilot.depotDownloadedFiles} / " +
                                         "${cdnPilot.depotTotalFiles} archivos completos. " +
                                         "Tamaño total: ${cdnPilot.depotTotalBytes} bytes.",
                                     style = MaterialTheme.typography.bodySmall,
@@ -1112,7 +1129,7 @@ internal fun SteamLiteAuthenticationCard(
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
-                            if (cdnPilot.mode == "pilot" && cdnPilot.maxFiles > 1) {
+                            if (showAdvancedTools && cdnPilot.mode == "pilot" && cdnPilot.maxFiles > 1) {
                                 Text(
                                     "Lote: ${cdnPilot.completedFiles} / ${cdnPilot.plannedFiles} archivos completados. " +
                                         "${cdnPilot.batchVerifiedBytes} / ${cdnPilot.batchTotalBytes} bytes procesados " +
@@ -1120,13 +1137,13 @@ internal fun SteamLiteAuthenticationCard(
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
-                            if (cdnPilot.mode == "pilot" && cdnPilot.skippedVerifiedFiles > 0) {
+                            if (showAdvancedTools && cdnPilot.mode == "pilot" && cdnPilot.skippedVerifiedFiles > 0) {
                                 Text(
                                     "Archivos existentes verificados: ${cdnPilot.skippedVerifiedFiles} (SHA-1 y tamaño).",
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
-                            if (cdnPilot.fileName != null) {
+                            if (showAdvancedTools && cdnPilot.fileName != null) {
                                 Text(
                                     "Archivo: ${cdnPilot.fileName} · " +
                                         "${cdnPilot.verifiedBytes} / ${cdnPilot.totalBytes} bytes verificados",
@@ -1139,7 +1156,7 @@ internal fun SteamLiteAuthenticationCard(
                                         SteamLiteEngine.pauseDepotManager()
                                         cdnPilot = cdnPilot.copy(phase = "paused")
                                     }) {
-                                        Text("Pausar gestor del depot (conservar archivos)")
+                                        Text("Pausar descarga")
                                     }
                                 } else {
                                     OutlinedButton(onClick = {
