@@ -596,7 +596,13 @@ async fn run(
     finish_diag("finalize_begin", "NONE", written_bytes, file.size, -1);
     if let Err(error) = staged.finish() {
         let code = finish_error_code(&error);
-        finish_diag("finalize_error", code, written_bytes, file.size, finish_errno(&error));
+        finish_diag(
+            "finalize_error",
+            code,
+            written_bytes,
+            file.size,
+            finish_errno(&error),
+        );
         return Err(code);
     }
     finish_diag("finalize_ok", "NONE", written_bytes, file.size, -1);
@@ -643,7 +649,9 @@ mod tests {
             "FILE_FINALIZE_PUBLISH_EXISTS"
         );
         assert_eq!(
-            finish_errno(&StageError::FinalizePublish(io::Error::from_raw_os_error(13))),
+            finish_errno(&StageError::FinalizePublish(io::Error::from_raw_os_error(
+                13
+            ))),
             13
         );
         assert_eq!(
