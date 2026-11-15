@@ -147,13 +147,11 @@ pub fn begin(app_id: u32, depot_id: u32, root: PathBuf, available_bytes: u64) ->
     // authorization. Never issue a new unscoped operation from cached data.
     let scoped_candidate = depot::public_manifest_lease(app_id, depot_id);
     let scoped_credential = scoped_candidate.and_then(|(_, auth_gen)| {
-        auth::credential_for_pics_lease(app_id, auth_gen)
-            .map(|credential| (credential, auth_gen))
+        auth::credential_for_pics_lease(app_id, auth_gen).map(|credential| (credential, auth_gen))
     });
-    let supported =
-        downloads::preflight(app_id, available_bytes, scoped_credential.is_some())
-            .error_code
-            .is_none();
+    let supported = downloads::preflight(app_id, available_bytes, scoped_credential.is_some())
+        .error_code
+        .is_none();
     let candidate = scoped_candidate.map(|(manifest, _)| manifest);
 
     let generation = {
