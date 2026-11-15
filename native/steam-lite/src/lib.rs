@@ -4,7 +4,9 @@ pub mod auth;
 pub mod cdn_pilot;
 pub mod depot;
 mod depot_manager;
+mod depot_resolution;
 pub mod downloads;
+mod install_metadata;
 mod installation;
 mod installation_receipt;
 pub mod memory;
@@ -389,6 +391,61 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
     _this: JObject,
 ) {
     installation::cancel();
+}
+
+/// Propose Windows x64 depots for a requested Steam language. The
+/// proposal is metadata-only and ALWAYS requires explicit user approval.
+#[no_mangle]
+pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativeDepotRecommendation(
+    mut env: JNIEnv,
+    _this: JObject,
+    app_id: jlong,
+    language: JString,
+) -> jstring {
+    if app_id <= 0 || app_id > u32::MAX as jlong {
+        return std::ptr::null_mut();
+    }
+    let language: String = match env.get_string(&language) {
+        Ok(value) => value.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let payload = match depot::authorized_depot_candidates(app_id as u32) {
+        Some((candidates, truncated)) => {
+            let proposal = depot_resolution::suggest(
+                app_id as u32, &candidates, truncated, &language,
+            );
+            serde_json::to_string(&proposal).unwrap_or_default()
+        }
+        None => String::from(
+            r#"{"status":"pics_not_ready","appId":0,"target":"windows-x64","language":"","candidateDepotIds":[],"excludedDepotIds":[],"requiresManualReview":true,"note":"PICS_AUTH_REQUIRED"}"#,
+        ),
+    };
+    match env.new_string(payload) {
+        Ok(value) => value.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// Offline installation library index. Records are historical and need a
+/// fresh authorized revalidation before any installation is considered ready.
+#[no_mangle]
+pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativeInstallationCatalog(
+    mut env: JNIEnv,
+    _this: JObject,
+    private_root: JString,
+) -> jstring {
+    let root: String = match env.get_string(&private_root) {
+        Ok(value) => value.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if root.is_empty() || root.len() > 1024 || !std::path::Path::new(&root).is_absolute() {
+        return std::ptr::null_mut();
+    }
+    let payload = install_metadata::catalog_json(std::path::Path::new(&root));
+    match env.new_string(payload) {
+        Ok(value) => value.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
 }
 
 #[cfg(test)]

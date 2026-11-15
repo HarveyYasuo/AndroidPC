@@ -171,6 +171,29 @@ pub fn public_manifest_id(app_id: u32, depot_id: u32) -> Option<u64> {
     public_manifest_lease(app_id, depot_id).map(|(manifest, _)| manifest)
 }
 
+/// A UI selection suggestion may use only the currently authenticated,
+/// non-stale PICS snapshot. Metadata does not grant download permission.
+pub fn authorized_depot_candidates(app_id: u32) -> Option<(Vec<DepotInfo>, bool)> {
+    let (depots, truncated, lease) = {
+        let service = lock(controller());
+        let state = lock(&service.state);
+        if state.snapshot.phase != "ready" || state.snapshot.app_id != app_id {
+            return None;
+        }
+        (
+            state.snapshot.depots.clone(),
+            state.snapshot.truncated,
+            state.auth_lease?,
+        )
+    };
+    if !auth::download_lease_valid(lease)
+        || auth::credential_for_pics_lease(app_id, lease).is_none()
+    {
+        return None;
+    }
+    Some((depots, truncated))
+}
+
 /// Used only to defer automatic reconnect while a PICS network request
 /// legitimately holds its pre-disconnect auth lease.
 pub fn is_running() -> bool {
