@@ -518,6 +518,11 @@ async fn run(
                 .min(s.total_bytes);
         });
     }
+    // Recheck immediately before publishing the verified file. Explicit
+    // sign-out/account switch must never publish a staged transfer.
+    if !auth::download_lease_valid(auth_lease) {
+        return Err("SESSION_CLOSED");
+    }
     staged.finish().map_err(|_| "FILE_SHA1_OR_SIZE_MISMATCH")?;
     Ok(())
 }
