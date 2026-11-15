@@ -569,7 +569,10 @@ fn pick_next_file<'a>(
     size_band: SizeBand,
 ) -> Result<(Option<&'a ManifestFile>, u32), &'static str> {
     let selection = pick_batch(manifest, private_root, size_band, 1)?;
-    Ok((selection.files.into_iter().next(), selection.skipped_verified))
+    Ok((
+        selection.files.into_iter().next(),
+        selection.skipped_verified,
+    ))
 }
 
 async fn run(
@@ -1030,8 +1033,7 @@ mod tests {
             let mut file = ManifestFile::new(format!("f{i}.bin"), 4 * 1024 * 1024);
             file.sha_content = Some([7; 20]);
             for offset in [0u64, 2 * 1024 * 1024] {
-                let mut chunk =
-                    ManifestChunk::new(ChunkId([3; 20]), 0, (2 * 1024 * 1024) as u32);
+                let mut chunk = ManifestChunk::new(ChunkId([3; 20]), 0, (2 * 1024 * 1024) as u32);
                 chunk.offset = Some(offset);
                 chunk.compressed_size = Some(128);
                 file.chunks.push(chunk);
@@ -1107,7 +1109,13 @@ mod tests {
         drop(staged);
         assert!(!dir.path().join("file5.bin").exists());
         assert_eq!(std::fs::read(dir.path().join("file0.bin")).unwrap(), [1; 8]);
-        assert_eq!(pick_batch(&manifest, dir.path(), SizeBand::Any, 5).unwrap().files.len(), 1);
+        assert_eq!(
+            pick_batch(&manifest, dir.path(), SizeBand::Any, 5)
+                .unwrap()
+                .files
+                .len(),
+            1
+        );
     }
 
     #[test]
