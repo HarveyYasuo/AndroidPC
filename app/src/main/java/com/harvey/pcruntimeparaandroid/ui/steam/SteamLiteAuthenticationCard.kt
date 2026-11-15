@@ -81,10 +81,12 @@ internal fun SteamLiteAuthenticationCard() {
             val cdnRunning = cdnPhase in setOf(
                 "connecting", "checking_license", "fetching_manifest", "downloading",
             )
+            val picsPhase = SteamLiteEngine.depotSnapshot().phase
+            val picsInUse = picsPhase in setOf("connecting", "querying_pics", "ready")
             val resumable = phase in setOf("idle", "disconnected", "error")
-            // Do not trigger a new auth generation while an independent CDN
-            // transfer is still using the previously issued session lease.
-            val resumed = if (configured && saved && resumable && !cdnRunning) {
+            // Do not create another primary CM generation while PICS/CDN
+            // operates under a previously-approved Steam session lease.
+            val resumed = if (configured && saved && resumable && !cdnRunning && !picsInUse) {
                 SteamLiteEngine.resumeSavedSession(context)
             } else false
             Triple(configured, saved, resumed)
@@ -101,6 +103,9 @@ internal fun SteamLiteAuthenticationCard() {
             SteamLiteEngine.authSnapshot().phase in setOf("idle", "disconnected", "error") &&
             SteamLiteEngine.cdnPilotSnapshot().phase !in setOf(
                 "connecting", "checking_license", "fetching_manifest", "downloading",
+            ) &&
+            SteamLiteEngine.depotSnapshot().phase !in setOf(
+                "connecting", "querying_pics", "ready",
             )
         ) {
             actionError = "No se pudo recuperar la sesión cifrada. " +
@@ -194,7 +199,8 @@ internal fun SteamLiteAuthenticationCard() {
                 if (auth.phase == "disconnected" && storedSessionAvailable &&
                     cdnPilot.phase !in setOf(
                         "connecting", "checking_license", "fetching_manifest", "downloading",
-                    )
+                    ) &&
+                    depotSnapshot.phase !in setOf("connecting", "querying_pics", "ready")
                 ) {
                     OutlinedButton(onClick = {
                         actionError = null
@@ -295,7 +301,8 @@ internal fun SteamLiteAuthenticationCard() {
             }
             if ((auth.phase == "ready" || auth.phase == "disconnected") &&
                 auth.games.isNotEmpty() &&
-                (auth.phase == "ready" || cdnPilot.appId != 0L)
+                (auth.phase == "ready" || depotSnapshot.appId != 0L ||
+                    cdnPilot.appId != 0L)
             ) {
                 Text("Steam Lite Downloads — prueba CDN (fase 2B.2)",
                     style = MaterialTheme.typography.titleMedium)
@@ -414,13 +421,19 @@ internal fun SteamLiteAuthenticationCard() {
                             "Prueba real de Steam CDN: máximo un archivo de 8 MiB, " +
                                 "una transferencia simultánea, con SHA-1 y tamaño verificados. " +
                                 "Se guarda solo en el almacenamiento privado de AndroidPC. " +
-                                "No instala el juego.",
+                                "Si el CM principal se desconectó, Rust verificará " +
+                                "la autorización con la conexión independiente. No instala el juego.",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         val transferring = cdnPilot.phase in setOf(
                             "connecting", "checking_license", "fetching_manifest", "downloading",
                         )
-                        if (!transferring && auth.phase == "ready") {
+                        // A PICS result is scoped to an authenticated
+                        // generation. Rust will reject stale generations and
+                        // demand a fresh Steamroom login + depot permission.
+                        if (!transferring &&
+                            auth.phase in setOf("ready", "disconnected")
+                        ) {
                             depotSnapshot.depots.take(4).forEach { depot ->
                                 OutlinedButton(onClick = {
                                     val appId = selectedGame?.appId ?: return@OutlinedButton
