@@ -132,12 +132,10 @@ pub fn save_verified(
         // renameat2(RENAME_NOREPLACE), falling back to hard_link only if
         // the syscall itself is unavailable. Never use fs::rename.
         drop(file);
-        downloads::publish_no_clobber(&temp, &final_path).map_err(|error| {
-            match error.kind() {
-                std::io::ErrorKind::AlreadyExists => "RECEIPT_PUBLISH_EXISTS",
-                std::io::ErrorKind::PermissionDenied => "RECEIPT_PUBLISH_DENIED",
-                _ => "RECEIPT_PUBLISH_IO",
-            }
+        downloads::publish_no_clobber(&temp, &final_path).map_err(|error| match error.kind() {
+            std::io::ErrorKind::AlreadyExists => "RECEIPT_PUBLISH_EXISTS",
+            std::io::ErrorKind::PermissionDenied => "RECEIPT_PUBLISH_DENIED",
+            _ => "RECEIPT_PUBLISH_IO",
         })?;
         Ok(())
     })();
@@ -297,8 +295,7 @@ mod tests {
         chunk.compressed_size = Some(3);
         data.chunks = vec![chunk];
         let manifest = DepotManifest::new(vec![data]);
-        let mut stage =
-            downloads::VerifiedStagedFile::new(&source, "one.bin", 3, sha).unwrap();
+        let mut stage = downloads::VerifiedStagedFile::new(&source, "one.bin", 3, sha).unwrap();
         stage.write_chunk(b"abc").unwrap();
         stage.finish().unwrap();
         save_verified(dir.path(), 42, 51, 99, &manifest).unwrap();
