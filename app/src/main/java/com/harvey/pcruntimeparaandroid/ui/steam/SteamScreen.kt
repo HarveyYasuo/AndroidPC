@@ -118,13 +118,18 @@ fun SteamScreen(
             Column(modifier = Modifier.weight(1f)) {
                 Text("Steam", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "Integrado con AndroidPC",
+                    "Steam Lite · integración no oficial",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            IconButton(onClick = { refresh() }) {
-                Icon(Icons.Filled.Refresh, contentDescription = "Actualizar cliente Steam")
+            if (showClassicTools) {
+                IconButton(onClick = { refresh() }) {
+                    Icon(
+                        Icons.Filled.Refresh,
+                        contentDescription = "Buscar cliente Steam para Windows",
+                    )
+                }
             }
         }
 
