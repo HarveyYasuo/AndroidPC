@@ -193,6 +193,19 @@ pub fn load_verified(
     depot_id: u32,
     manifest_id: u64,
 ) -> Result<DepotReceipt, &'static str> {
+    load_verified_with_abort(root, app_id, depot_id, manifest_id, &|| false)
+}
+
+/// Abortable variant for long full-depot integrity checks. Cancellation
+/// never publishes or removes depot content.
+pub fn load_verified_with_abort(
+    root: &Path,
+    app_id: u32,
+    depot_id: u32,
+    manifest_id: u64,
+    should_abort: &dyn Fn() -> bool,
+) -> Result<DepotReceipt, &'static str> {
+    if should_abort() { return Err("RECEIPT_VERIFICATION_INTERRUPTED"); }
     let path = receipt_path(root, app_id, depot_id, manifest_id);
     let metadata = fs::symlink_metadata(&path).map_err(|_| "RECEIPT_MISSING")?;
     if !metadata.file_type().is_file() || metadata.len() > MAX_RECEIPT_SIZE {
@@ -217,9 +230,15 @@ pub fn load_verified(
     validate_shape(&receipt, app_id, depot_id, manifest_id)?;
     let depot_dir = depot_source(root, app_id, depot_id, manifest_id);
     for entry in &receipt.files {
+        if should_abort() { return Err("RECEIPT_VERIFICATION_INTERRUPTED"); }
         let hash = decode_digest(&entry.sha1)?;
-        match downloads::inspect_existing(&depot_dir, &entry.path, entry.size, hash) {
+        match downloads::inspect_existing_with_abort(
+            &depot_dir, &entry.path, entry.size, hash, should_abort,
+        ) {
             Ok(ExistingFile::Verified) => {}
+            Err(downloads::StageError::Aborted) => {
+                return Err("RECEIPT_VERIFICATION_INTERRUPTED");
+            }
             _ => return Err("RECEIPT_FILE_NOT_VERIFIED"),
         }
     }
@@ -258,6 +277,40 @@ mod tests {
             load_verified(dir.path(), 42, 51, 99),
             Err("RECEIPT_FILE_NOT_VERIFIED")
         ));
+    }
+
+    #[test]
+    fn aborted_depot_verification_preserves_receipt_and_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = depot_source(dir.path(), 42, 51, 99);
+        let content = vec![7u8; 64 * 1024 * 3];
+        let sha: [u8; 20] = Sha1::digest(&content).into();
+        let mut file = ManifestFile::new("game.bin".into(), content.len() as u64);
+        file.sha_content = Some(sha);
+        let mut chunk = ManifestChunk::new(ChunkId(sha), 0, content.len() as u32);
+        chunk.offset = Some(0);
+        chunk.compressed_size = Some(content.len() as u32);
+        file.chunks = vec![chunk];
+        let manifest = DepotManifest::new(vec![file]);
+        let mut staged = downloads::VerifiedStagedFile::new(
+            &source, "game.bin", content.len() as u64, sha,
+        ).unwrap();
+        staged.write_chunk(&content[..64 * 1024]).unwrap();
+        staged.write_chunk(&content[64 * 1024..128 * 1024]).unwrap();
+        staged.write_chunk(&content[128 * 1024..]).unwrap();
+        staged.finish().unwrap();
+        save_verified(dir.path(), 42, 51, 99, &manifest).unwrap();
+        let control = std::cell::Cell::new(0usize);
+        let abort = || {
+            control.set(control.get() + 1);
+            control.get() > 3
+        };
+        assert!(matches!(
+            load_verified_with_abort(dir.path(), 42, 51, 99, &abort),
+            Err("RECEIPT_VERIFICATION_INTERRUPTED")
+        ));
+        assert!(receipt_path(dir.path(), 42, 51, 99).is_file());
+        assert_eq!(fs::read(source.join("game.bin")).unwrap(), content);
     }
 
     #[test]
