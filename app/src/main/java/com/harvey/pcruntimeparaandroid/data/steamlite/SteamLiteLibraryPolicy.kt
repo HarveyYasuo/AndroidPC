@@ -91,9 +91,12 @@ internal object SteamLiteLibraryPolicy {
     fun isManagedStorageFile(filesDir: File, file: File): Boolean =
         runCatching {
             val original = File(filesDir, "steam-lite-installations")
-            if (Files.isSymbolicLink(original.toPath())) return false
-            val base = original.canonicalFile.toPath()
-            base.startsWith(filesDir.canonicalFile.toPath()) &&
-                file.canonicalFile.toPath().startsWith(base)
+            if (Files.isSymbolicLink(original.toPath())) {
+                false
+            } else {
+                val base = original.canonicalFile.toPath()
+                base.startsWith(filesDir.canonicalFile.toPath()) &&
+                    file.canonicalFile.toPath().startsWith(base)
+            }
         }.getOrDefault(false)
 }
