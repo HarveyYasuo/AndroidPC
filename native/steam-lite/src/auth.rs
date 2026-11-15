@@ -174,11 +174,15 @@ pub(crate) fn download_credential_and_lease(app_id: u32) -> Option<(DepotCredent
 /// primary CM disconnect does not by itself invalidate a previously issued
 /// download lease; the SECOND CM session and depot key must be authorized by
 /// Steam before any content is accepted.
+fn lease_matches(state: &SessionState, generation: u64) -> bool {
+    state.generation == generation
+        && !matches!(state.snapshot.phase.as_str(), "idle" | "error")
+}
+
 pub(crate) fn download_lease_valid(generation: u64) -> bool {
     let service = lock(controller());
     let state = lock(&service.state);
-    state.generation == generation
-        && !matches!(state.snapshot.phase.as_str(), "idle" | "error")
+    lease_matches(&state, generation)
 }
 
 pub fn snapshot_json() -> String {
@@ -484,6 +488,27 @@ mod tests {
         assert!(json.contains("ownedCount"));
         assert!(!json.contains("refresh_token"));
         assert!(!json.contains("password"));
+    }
+
+    #[test]
+    fn lease_survives_transient_cm_disconnect_but_not_logout() {
+        let mut state = SessionState::default();
+        state.generation = 12;
+        state.snapshot.phase = "ready".into();
+        assert!(lease_matches(&state, 12));
+
+        // Losing the primary CM does not revoke the authorized independent
+        // worker. The worker still needs a fresh Steam login and depot key.
+        state.snapshot.phase = "disconnected".into();
+        assert!(lease_matches(&state, 12));
+
+        // Explicit logout, account change and failed auth MUST revoke it.
+        state.generation = 13;
+        state.snapshot.phase = "idle".into();
+        assert!(!lease_matches(&state, 12));
+        assert!(!lease_matches(&state, 13));
+        state.snapshot.phase = "error".into();
+        assert!(!lease_matches(&state, 13));
     }
 
     #[test]
