@@ -311,7 +311,9 @@ fn combine(
             let relative = normalized.to_string_lossy().replace('\\', "/");
             let key = relative.to_lowercase();
             let sha = digest_from_hex(&file.sha1)?;
-            if key == install_metadata::RECORD_NAME {
+            if key == install_metadata::RECORD_NAME
+                || key == ".steam-lite-install-record.json.part"
+            {
                 return Err("INSTALL_RESERVED_METADATA_PATH");
             }
             if let Some(existing) = paths.get(&key) {
@@ -333,6 +335,21 @@ fn combine(
                     source: source.join(normalized),
                 },
             );
+        }
+    }
+    // Prevent collisions against names used by the atomic staging writer.
+    // A manifest filename may otherwise be mistaken for another file's
+    // temporary artifact, causing data loss or a blocked publication.
+    for key in paths.keys() {
+        let (prefix, leaf) = match key.rsplit_once('/') {
+            Some((parent, leaf)) => (format!("{parent}/"), leaf),
+            None => (String::new(), key.as_str()),
+        };
+        let partial = format!("{prefix}.{leaf}.steam-lite.part");
+        if paths.keys().any(|other| {
+            other == &partial || other.starts_with(&(partial.clone() + "/"))
+        }) {
+            return Err("INSTALL_STAGING_NAME_COLLISION");
         }
     }
     // Check EVERY ancestor, not only adjacent sorted entries: "a!",
@@ -906,6 +923,28 @@ mod tests {
         assert!(matches!(
             verify_existing_assembly(&installed, &plan, &|| false),
             Err("INSTALL_EXISTING_FILE_MISMATCH")
+        ));
+    }
+
+    #[test]
+    fn rejects_manifest_names_colliding_with_internal_stage_files() {
+        let root = tempfile::tempdir().unwrap();
+        let a = r(42, 1, 100, &[("a.bin", b"abc")]);
+        let b = r(42, 2, 101, &[(".a.bin.steam-lite.part", b"abc")]);
+        assert!(matches!(
+            combine(root.path(), 42, &[a, b]),
+            Err("INSTALL_STAGING_NAME_COLLISION")
+        ));
+        let a = r(42, 1, 100, &[("a.bin", b"abc")]);
+        let b = r(42, 2, 101, &[(".a.bin.steam-lite.part/child", b"abc")]);
+        assert!(matches!(
+            combine(root.path(), 42, &[a, b]),
+            Err("INSTALL_STAGING_NAME_COLLISION")
+        ));
+        let a = r(42, 1, 100, &[(".steam-lite-install-record.json.part", b"abc")]);
+        assert!(matches!(
+            combine(root.path(), 42, &[a]),
+            Err("INSTALL_RESERVED_METADATA_PATH")
         ));
     }
 
