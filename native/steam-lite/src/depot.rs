@@ -246,7 +246,9 @@ pub fn begin(app_id: u32) -> bool {
                     .enable_all()
                     .build();
                 match runtime {
-                    Ok(rt) => rt.block_on(discover(state, generation, app_id, credential, auth_lease, stop_rx)),
+                    Ok(rt) => rt.block_on(discover(
+                        state, generation, app_id, credential, auth_lease, stop_rx,
+                    )),
                     Err(_) => fail(&state, generation, "RUNTIME_INIT"),
                 }
             }));
