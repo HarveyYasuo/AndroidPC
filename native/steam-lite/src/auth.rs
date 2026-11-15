@@ -175,8 +175,7 @@ pub(crate) fn download_credential_and_lease(app_id: u32) -> Option<(DepotCredent
 /// download lease; the SECOND CM session and depot key must be authorized by
 /// Steam before any content is accepted.
 fn lease_matches(state: &SessionState, generation: u64) -> bool {
-    state.generation == generation
-        && !matches!(state.snapshot.phase.as_str(), "idle" | "error")
+    state.generation == generation && !matches!(state.snapshot.phase.as_str(), "idle" | "error")
 }
 
 pub(crate) fn download_lease_valid(generation: u64) -> bool {
