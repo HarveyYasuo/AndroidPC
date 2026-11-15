@@ -240,7 +240,22 @@ class GameScanner(private val context: Context) {
             exes = exes,
             gameIdOverride = "steam-lite-$appId",
         )
-        built.copy(location = "Steam Lite", folderPath = "Steam Lite/$appId")
+        val primary = runCatching { File(Uri.parse(built.uri).path ?: "") }
+            .getOrNull()?.canonicalFile ?: return@withContext null
+        val index = exes.indexOfFirst { it == primary }
+        if (index < 0) return@withContext null
+        // Trust the architecture recorded by the native PE parser rather
+        // than the UI icon extractor's previous "false on parse error".
+        val is64 = when (snapshot.executables[index].machine) {
+            "x86_64" -> true
+            "x86" -> false
+            else -> return@withContext null
+        }
+        built.copy(
+            is64Bit = is64,
+            location = "Steam Lite",
+            folderPath = "Steam Lite/$appId",
+        )
     }
 
     /** Analiza los candidatos internos (lectura directa, sin copias). */
