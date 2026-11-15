@@ -247,8 +247,9 @@ internal fun SteamLiteAuthenticationCard(
                 style = MaterialTheme.typography.bodySmall,
             )
             Text(
-                "Es un cliente no oficial; antes de distribuirlo públicamente " +
-                    "debemos revisar los términos de Valve. Tu estado podría aparecer en línea.",
+                "Esta conexión es no oficial y no está afiliada con Valve. " +
+                    "Revisa los términos oficiales mostrados arriba antes de iniciar sesión. " +
+                    "Tu estado podría aparecer en línea mientras la sesión esté conectada.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
