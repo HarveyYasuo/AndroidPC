@@ -1,5 +1,31 @@
 # Publicación en Google Play — AndroidPC
 
+> **ATENCIÓN · DOCUMENTO HISTÓRICO, NO PUBLICAR LA FICHA SIN REVISIÓN (2026-11-15).**
+> Los textos inferiores son de una versión anterior de AndroidPC; **NO son
+> declaraciones de privacidad ni de cumplimiento verificadas** para Steam
+> Lite 0.7.6. En el código actual se observan integración con Steam Guard y
+> almacenamiento de tokens cifrados, además de Google Mobile Ads/AdMob.
+> Por tanto, afirmaciones como «sin anuncios», «sin cuentas» y «no se recopilan
+> datos personales» no pueden reutilizarse sin una auditoría de dependencias,
+> red, SDK publicitarios, consentimiento y tratamiento de datos.
+>
+> **BLOQUEO DE PRODUCCIÓN:** antes de entregar un AAB, publicar una política
+> de privacidad propia de AndroidPC, mundialmente accesible y vinculada
+> dentro de la app y en Play Console; completar Data Safety y declaración
+> de anuncios según los SDK realmente incluidos; revisar restricciones de
+> Valve sobre cliente Steam CM/PICS/CDN, marca y contenido. La política de
+> privacidad de Valve no reemplaza la de AndroidPC.
+>
+> Fuentes:
+> https://support.google.com/googleplay/android-developer/answer/10144311
+> https://support.google.com/googleplay/android-developer/answer/9859455
+> https://store.steampowered.com/subscriber_agreement/
+> https://partner.steamgames.com/doc/marketing/branding
+>
+> Investigación técnica y asuntos pendientes:
+> [STEAM_LITE_LEGAL_REVIEW_076.md](STEAM_LITE_LEGAL_REVIEW_076.md).
+
+
 Guía completa: **ficha de tienda lista para copiar/pegar** y **pasos en Play Console**.
 Todo lo de abajo está pensado para subirlo tal cual.
 
