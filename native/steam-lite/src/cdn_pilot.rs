@@ -42,6 +42,11 @@ fn finish_error_code(error: &downloads::StageError) -> &'static str {
         downloads::StageError::Incomplete => "FILE_SIZE_MISMATCH",
         downloads::StageError::DigestMismatch => "FILE_SHA1_MISMATCH",
         downloads::StageError::FinalizeSync(_) => "FILE_FINALIZE_SYNC_IO",
+        downloads::StageError::FinalizePublish(error)
+            if error.kind() == std::io::ErrorKind::AlreadyExists =>
+        {
+            "FILE_FINALIZE_PUBLISH_EXISTS"
+        }
         downloads::StageError::FinalizePublish(_) => "FILE_FINALIZE_PUBLISH_IO",
         _ => "FILE_FINALIZE_IO",
     }
@@ -57,11 +62,21 @@ extern "C" {
     ) -> i32;
 }
 
+fn finish_errno(error: &downloads::StageError) -> i32 {
+    match error {
+        downloads::StageError::FinalizeSync(io_error)
+        | downloads::StageError::FinalizePublish(io_error)
+        | downloads::StageError::Io(io_error) => io_error.raw_os_error().unwrap_or(-1),
+        _ => -1,
+    }
+}
+
 #[cfg(target_os = "android")]
-fn finish_diag(phase: &'static str, class: &'static str, written: u64, expected: u64) {
-    // All strings are fixed code-owned literals and all counters are numeric.
-    let detail =
-        format!("phase={phase} class={class} written_bytes={written} expected_bytes={expected}");
+fn finish_diag(phase: &'static str, class: &'static str, written: u64, expected: u64, errno: i32) {
+    // Fixed code-owned markers and numeric values only. No credentials or paths.
+    let detail = format!(
+        "phase={phase} class={class} written_bytes={written} expected_bytes={expected} errno={errno}"
+    );
     if let Ok(message) = std::ffi::CString::new(detail) {
         unsafe {
             __android_log_write(4, b"SteamLiteCDN\0".as_ptr().cast(), message.as_ptr());
@@ -70,7 +85,14 @@ fn finish_diag(phase: &'static str, class: &'static str, written: u64, expected:
 }
 
 #[cfg(not(target_os = "android"))]
-fn finish_diag(_phase: &'static str, _class: &'static str, _written: u64, _expected: u64) {}
+fn finish_diag(
+    _phase: &'static str,
+    _class: &'static str,
+    _written: u64,
+    _expected: u64,
+    _errno: i32,
+) {
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -571,13 +593,19 @@ async fn run(
     if !auth::download_lease_valid(auth_lease) {
         return Err("SESSION_CLOSED");
     }
-    finish_diag("finalize_begin", "NONE", written_bytes, file.size);
+    finish_diag("finalize_begin", "NONE", written_bytes, file.size, -1);
     if let Err(error) = staged.finish() {
         let code = finish_error_code(&error);
-        finish_diag("finalize_error", code, written_bytes, file.size);
+        finish_diag(
+            "finalize_error",
+            code,
+            written_bytes,
+            file.size,
+            finish_errno(&error),
+        );
         return Err(code);
     }
-    finish_diag("finalize_ok", "NONE", written_bytes, file.size);
+    finish_diag("finalize_ok", "NONE", written_bytes, file.size, -1);
     Ok(())
 }
 
@@ -613,6 +641,18 @@ mod tests {
         assert_eq!(
             finish_error_code(&StageError::FinalizePublish(io::Error::other("publish"))),
             "FILE_FINALIZE_PUBLISH_IO"
+        );
+        assert_eq!(
+            finish_error_code(&StageError::FinalizePublish(io::Error::from(
+                io::ErrorKind::AlreadyExists
+            ))),
+            "FILE_FINALIZE_PUBLISH_EXISTS"
+        );
+        assert_eq!(
+            finish_errno(&StageError::FinalizePublish(io::Error::from_raw_os_error(
+                13
+            ))),
+            13
         );
         assert_eq!(
             finish_error_code(&StageError::Io(io::Error::other("other"))),

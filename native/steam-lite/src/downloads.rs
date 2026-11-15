@@ -67,6 +67,53 @@ pub enum StageError {
     Io(io::Error),
 }
 
+// Publish an already-verified temporary file with a no-overwrite guarantee.
+// On Android and Linux, renameat2(RENAME_NOREPLACE) moves it atomically on
+// the same filesystem. If unsupported or blocked, hard-link remains an
+// atomic no-clobber fallback. Ordinary fs::rename is deliberately forbidden.
+fn publish_no_clobber(part_path: &Path, final_path: &Path) -> io::Result<bool> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let source = CString::new(part_path.as_os_str().as_bytes())
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let dest = CString::new(final_path.as_os_str().as_bytes())
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        // A direct syscall also works with Android API levels where the
+        // renameat2 C library wrapper may not be available.
+        let status = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                libc::AT_FDCWD,
+                source.as_ptr(),
+                libc::AT_FDCWD,
+                dest.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if status == 0 {
+            return Ok(true);
+        }
+        let error = io::Error::last_os_error();
+        // Trying hard_link is safe: it cannot overwrite an existing target.
+        if matches!(
+            error.raw_os_error(),
+            Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP | libc::EPERM)
+        ) {
+            fs::hard_link(part_path, final_path)?;
+            return Ok(false);
+        }
+        Err(error)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        fs::hard_link(part_path, final_path)?;
+        Ok(false)
+    }
+}
+
 impl From<io::Error> for StageError {
     fn from(value: io::Error) -> Self {
         Self::Io(value)
@@ -201,10 +248,14 @@ impl VerifiedStagedFile {
             file.flush().map_err(StageError::FinalizeSync)?;
             file.sync_all().map_err(StageError::FinalizeSync)?;
         }
-        // An atomic no-clobber operation on app-private internal filesystem.
-        fs::hard_link(&self.part_path, &self.final_path).map_err(StageError::FinalizePublish)?;
+        // Both mechanisms are atomic and never replace an existing file.
+        let moved = publish_no_clobber(&self.part_path, &self.final_path)
+            .map_err(StageError::FinalizePublish)?;
         self.committed = true;
-        let _ = fs::remove_file(&self.part_path);
+        if !moved {
+            // hard_link keeps the original path; renameat2 has moved it.
+            let _ = fs::remove_file(&self.part_path);
+        }
         Ok(self.final_path.clone())
     }
 }
@@ -293,6 +344,19 @@ mod tests {
         assert!(matches!(file.finish(), Err(StageError::FinalizePublish(_))));
         assert_eq!(fs::read(&final_path).unwrap(), b"do not replace");
         assert!(!dir.path().join("game/.guard.bin.steam-lite.part").exists());
+    }
+
+    #[test]
+    fn published_file_has_no_leftover_staging_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = b"verified content";
+        let mut file =
+            VerifiedStagedFile::new(dir.path(), "done.bin", data.len() as u64, digest(data))
+                .unwrap();
+        file.write_chunk(data).unwrap();
+        let published = file.finish().unwrap();
+        assert_eq!(fs::read(published).unwrap(), data);
+        assert!(!dir.path().join(".done.bin.steam-lite.part").exists());
     }
 
     #[test]
