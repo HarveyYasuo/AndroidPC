@@ -191,10 +191,7 @@ fn cached_credential_matches(
     }
 }
 
-pub(crate) fn credential_for_pics_lease(
-    app_id: u32,
-    generation: u64,
-) -> Option<DepotCredential> {
+pub(crate) fn credential_for_pics_lease(app_id: u32, generation: u64) -> Option<DepotCredential> {
     let service = lock(controller());
     let state = lock(&service.state);
     cached_credential_matches(&state, app_id, generation)
@@ -518,7 +515,6 @@ mod tests {
         assert!(!json.contains("refresh_token"));
         assert!(!json.contains("password"));
     }
-
 
     #[test]
     fn saved_credential_remains_scoped_to_generation_after_cm_drop() {
