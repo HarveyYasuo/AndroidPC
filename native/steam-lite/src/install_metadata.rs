@@ -203,9 +203,7 @@ pub fn catalog_json(root: &Path) -> String {
                 continue;
             }
             let dir = installation_dir(root, id);
-            if !fs::symlink_metadata(&dir)
-                .is_ok_and(|meta| meta.file_type().is_dir())
-            {
+            if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.file_type().is_dir()) {
                 continue;
             }
             let path = dir.join(RECORD_NAME);
