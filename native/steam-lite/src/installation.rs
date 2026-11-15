@@ -44,6 +44,9 @@ pub struct InstallSnapshot {
     pub bytes_total: u64,
     pub files_copied: u32,
     pub bytes_copied: u64,
+    /// Complete staged files reused from an interrupted previous assembly.
+    pub files_reused: u32,
+    pub bytes_reused: u64,
     pub executable_count: u32,
     pub executables: Vec<install_metadata::PeReport>,
     pub error_code: Option<&'static str>,
@@ -61,6 +64,8 @@ impl Default for InstallSnapshot {
             bytes_total: 0,
             files_copied: 0,
             bytes_copied: 0,
+            files_reused: 0,
+            bytes_reused: 0,
             executable_count: 0,
             executables: Vec::new(),
             error_code: None,
@@ -401,6 +406,119 @@ fn verify_existing_assembly(dir: &Path, plan: &InstallPlan) -> Result<(), &'stat
     Ok(())
 }
 
+/// Restore a crash-interrupted installation in the app-private staging
+/// directory. No unknown file, directory, or symlink is ever deleted or
+/// followed. Only exact manifest-named regular files are reused after SHA-1
+/// revalidation. Interrupted .part files are discarded and copied anew.
+fn prepare_stage(stage: &Path, plan: &InstallPlan) -> Result<HashSet<String>, &'static str> {
+    match fs::symlink_metadata(stage) {
+        Ok(meta) if !meta.file_type().is_dir() => return Err("INSTALL_STAGE_NOT_DIRECTORY"),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(stage).map_err(|_| "INSTALL_STAGE_CREATE")?;
+        }
+        Err(_) => return Err("INSTALL_STAGE_INSPECT"),
+    }
+    let mut expected_files = HashSet::<String>::new();
+    let mut expected_partials = HashSet::<String>::new();
+    let mut expected_directories = HashSet::<String>::new();
+    for entry in &plan.entries {
+        let relative = downloads::normalized_path(&entry.relative)
+            .map_err(|_| "INSTALL_STAGE_UNSAFE_PATH")?;
+        let relative = relative.to_str().ok_or("INSTALL_STAGE_UNSAFE_PATH")?.to_owned();
+        expected_files.insert(relative.clone());
+        let leaf = relative.rsplit('/').next().ok_or("INSTALL_STAGE_UNSAFE_PATH")?;
+        let partial = match relative.rsplit_once('/') {
+            Some((parent, _)) => format!("{parent}/.{leaf}.steam-lite.part"),
+            None => format!(".{leaf}.steam-lite.part"),
+        };
+        expected_partials.insert(partial);
+        let mut prefix = String::new();
+        let components: Vec<&str> = relative.split('/').collect();
+        for component in &components[..components.len() - 1] {
+            if !prefix.is_empty() { prefix.push('/'); }
+            prefix.push_str(component);
+            expected_directories.insert(prefix.clone());
+        }
+    }
+    const RECORD_PART: &str = ".steam-lite-install-record.json.part";
+    let mut stack = vec![stage.to_path_buf()];
+    let mut visited = 0usize;
+    while let Some(parent) = stack.pop() {
+        for item in fs::read_dir(&parent).map_err(|_| "INSTALL_STAGE_SCAN")? {
+            let item = item.map_err(|_| "INSTALL_STAGE_SCAN")?;
+            visited += 1;
+            if visited > 100_000 {
+                return Err("INSTALL_STAGE_TOO_MANY_ENTRIES");
+            }
+            let path = item.path();
+            let relative = path.strip_prefix(stage)
+                .map_err(|_| "INSTALL_STAGE_UNSAFE_PATH")?
+                .to_str().ok_or("INSTALL_STAGE_UNSAFE_PATH")?
+                .replace('\\', "/");
+            let kind = item.file_type().map_err(|_| "INSTALL_STAGE_SCAN")?;
+            if kind.is_dir() && expected_directories.contains(&relative) {
+                stack.push(path);
+            } else if kind.is_file() && (expected_files.contains(&relative)
+                || expected_partials.contains(&relative)
+                || relative == install_metadata::RECORD_NAME
+                || relative == RECORD_PART)
+            {
+                // Accepted known name; hashes and sizes are checked below.
+            } else {
+                return Err("INSTALL_STAGE_UNEXPECTED_ENTRY");
+            }
+        }
+    }
+    let mut reused = HashSet::<String>::new();
+    for entry in &plan.entries {
+        match downloads::inspect_existing(stage, &entry.relative, entry.size, entry.sha) {
+            Ok(downloads::ExistingFile::Verified) => {
+                reused.insert(entry.relative.clone());
+                // A partial alongside a published file is ambiguous; preserve it
+                // for inspection rather than deleting unknown content.
+                let relative = downloads::normalized_path(&entry.relative)
+                    .map_err(|_| "INSTALL_STAGE_UNSAFE_PATH")?;
+                let parent = stage.join(relative).parent()
+                    .ok_or("INSTALL_STAGE_UNSAFE_PATH")?.to_path_buf();
+                let leaf = entry.relative.rsplit('/').next().ok_or("INSTALL_STAGE_UNSAFE_PATH")?;
+                let partial = parent.join(format!(".{leaf}.steam-lite.part"));
+                if fs::symlink_metadata(partial).is_ok() {
+                    return Err("INSTALL_STAGE_PARTIAL_CONFLICT");
+                }
+            }
+            Ok(downloads::ExistingFile::Missing) => {}
+            Err(_) => return Err("INSTALL_STAGE_FILE_MISMATCH"),
+        }
+    }
+    // The scan and all staged content verification succeeded. Remove only
+    // previously written temporary files with paths derived from the plan.
+    for entry in &plan.entries {
+        if !reused.contains(&entry.relative) {
+            downloads::discard_stale_partial(stage, &entry.relative)
+                .map_err(|_| "INSTALL_STAGE_PARTIAL_CLEANUP")?;
+        }
+    }
+    let record_part = stage.join(RECORD_PART);
+    match fs::symlink_metadata(&record_part) {
+        Ok(meta) if meta.file_type().is_file() => {
+            fs::remove_file(record_part).map_err(|_| "INSTALL_STAGE_RECORD_CLEANUP")?;
+        }
+        Ok(_) => return Err("INSTALL_STAGE_UNEXPECTED_ENTRY"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err("INSTALL_STAGE_SCAN"),
+    }
+    Ok(reused)
+}
+
+fn required_copy_bytes(plan: &InstallPlan, reused: &HashSet<String>)
+    -> Result<u64, &'static str>
+{
+    plan.entries.iter().filter(|entry| !reused.contains(&entry.relative))
+        .try_fold(RESERVE_BYTES, |sum, entry|
+            sum.checked_add(entry.size).ok_or("INSTALL_SIZE_OVERFLOW"))
+}
+
 struct StageCleanup(PathBuf);
 impl Drop for StageCleanup {
     fn drop(&mut self) {
@@ -494,13 +612,6 @@ fn run(
         }
         return Ok(RunOutcome::Planned);
     }
-    let needed = plan
-        .total_bytes
-        .checked_add(RESERVE_BYTES)
-        .ok_or("INSTALL_SIZE_OVERFLOW")?;
-    if available_bytes < needed {
-        return Err("INSTALL_LOW_STORAGE");
-    }
     let output_parent = root
         .join("steam-lite-installations")
         .join(app_id.to_string());
@@ -512,11 +623,22 @@ fn run(
         Err(_) => return Err("INSTALL_OUTPUT_INSPECT"),
     }
     let stage = output_parent.join(".public-windows.stage");
-    fs::create_dir(&stage).map_err(|_| "INSTALL_STAGE_EXISTS")?;
+    let reused = prepare_stage(&stage, &plan)?;
     let cleanup = StageCleanup(stage.clone());
+    let needed = required_copy_bytes(&plan, &reused)?;
+    if available_bytes < needed {
+        return Err("INSTALL_LOW_STORAGE");
+    }
     publish(state, generation, |s| s.phase = "copying");
     let mut buffer = [0u8; BUFFER_BYTES];
     for entry in plan.entries {
+        if reused.contains(&entry.relative) {
+            publish(state, generation, |s| {
+                s.files_reused += 1;
+                s.bytes_reused = s.bytes_reused.saturating_add(entry.size);
+            });
+            continue;
+        }
         let (_, lease) =
             depot::public_manifest_lease(app_id, depots[0].0).ok_or("INSTALL_DEPOT_LEASE_LOST")?;
         check_live(cancel, lease)?;
@@ -696,6 +818,64 @@ mod tests {
             verify_existing_assembly(&installed, &plan),
             Err("INSTALL_EXISTING_FILE_MISMATCH")
         ));
+    }
+
+    #[test]
+    fn interrupted_multidepot_assembly_reuses_only_verified_staged_files() {
+        let root = tempfile::tempdir().unwrap();
+        let plan = combine(
+            root.path(), 42,
+            &[
+                r(42, 1, 100, &[("data/first.bin", b"abc"), ("shared.bin", b"same")]),
+                r(42, 2, 101, &[("shared.bin", b"same"), ("data/second.bin", b"second")]),
+            ],
+        ).unwrap();
+        assert_eq!(plan.entries.len(), 3);
+        assert_eq!(plan.duplicate_files, 1);
+        let stage = root.path().join("stage");
+        fs::create_dir(&stage).unwrap();
+        let sha: [u8; 20] = Sha1::digest(b"abc").into();
+        let mut first = downloads::VerifiedStagedFile::new(
+            &stage, "data/first.bin", 3, sha,
+        ).unwrap();
+        first.write_chunk(b"abc").unwrap();
+        first.finish().unwrap();
+        let partial = stage.join("data/.second.bin.steam-lite.part");
+        fs::write(&partial, b"interrupted").unwrap();
+        let recovered = prepare_stage(&stage, &plan).unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert!(recovered.contains("data/first.bin"));
+        assert!(!partial.exists());
+        assert_eq!(required_copy_bytes(&plan, &recovered).unwrap(),
+            RESERVE_BYTES + 4 + 6);
+        assert_eq!(fs::read(stage.join("data/first.bin")).unwrap(), b"abc");
+        // The verified file can be reused in a second pass too.
+        assert_eq!(prepare_stage(&stage, &plan).unwrap(), recovered);
+    }
+
+    #[test]
+    fn interrupted_stage_rejects_corruption_and_symlinks_without_deleting() {
+        let root = tempfile::tempdir().unwrap();
+        let plan = combine(root.path(), 42, &[r(42, 1, 100, &[("ok.bin", b"abc")])]).unwrap();
+        let stage = root.path().join("stage");
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join("ok.bin"), b"tampered").unwrap();
+        assert!(matches!(prepare_stage(&stage, &plan),
+            Err("INSTALL_STAGE_FILE_MISMATCH")));
+        assert_eq!(fs::read(stage.join("ok.bin")).unwrap(), b"tampered");
+        fs::remove_file(stage.join("ok.bin")).unwrap();
+        fs::write(stage.join("unrelated.bin"), b"do not delete").unwrap();
+        assert!(matches!(prepare_stage(&stage, &plan),
+            Err("INSTALL_STAGE_UNEXPECTED_ENTRY")));
+        assert_eq!(fs::read(stage.join("unrelated.bin")).unwrap(), b"do not delete");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            fs::remove_file(stage.join("unrelated.bin")).unwrap();
+            symlink("/tmp", stage.join("bad-link")).unwrap();
+            assert!(matches!(prepare_stage(&stage, &plan),
+                Err("INSTALL_STAGE_UNEXPECTED_ENTRY")));
+        }
     }
 
     #[test]
