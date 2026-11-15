@@ -863,7 +863,11 @@ async fn run(
         });
         if plan.pending.is_empty() {
             installation_receipt::save_verified(
-                &root, app_id, depot_id, expected_manifest, &manifest,
+                &root,
+                app_id,
+                depot_id,
+                expected_manifest,
+                &manifest,
             )?;
         }
         if mode == RequestMode::DepotPlan {
@@ -990,9 +994,7 @@ async fn run(
         if !final_plan.pending.is_empty() {
             return Err("DEPOT_FINAL_RECHECK_INCOMPLETE");
         }
-        installation_receipt::save_verified(
-            &root, app_id, depot_id, expected_manifest, &manifest,
-        )?;
+        installation_receipt::save_verified(&root, app_id, depot_id, expected_manifest, &manifest)?;
     }
     Ok(outcome)
 }

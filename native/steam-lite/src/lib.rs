@@ -4,9 +4,9 @@ pub mod auth;
 pub mod cdn_pilot;
 pub mod depot;
 mod depot_manager;
+pub mod downloads;
 mod installation;
 mod installation_receipt;
-pub mod downloads;
 pub mod memory;
 pub mod transfer_budget;
 pub mod vault;
@@ -344,8 +344,12 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
         if part.is_empty() || part.starts_with('0') || part.len() > 10 {
             return JNI_FALSE;
         }
-        let Ok(id) = part.parse::<u32>() else { return JNI_FALSE; };
-        if id == 0 { return JNI_FALSE; }
+        let Ok(id) = part.parse::<u32>() else {
+            return JNI_FALSE;
+        };
+        if id == 0 {
+            return JNI_FALSE;
+        }
         depots.push(id);
     }
     let root: String = match env.get_string(&private_root) {
@@ -356,14 +360,22 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
         return JNI_FALSE;
     }
     if installation::begin(
-        app_id as u32, depots, std::path::PathBuf::from(root),
-        available_bytes as u64, execute == JNI_TRUE,
-    ) { JNI_TRUE } else { JNI_FALSE }
+        app_id as u32,
+        depots,
+        std::path::PathBuf::from(root),
+        available_bytes as u64,
+        execute == JNI_TRUE,
+    ) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
 }
 
 #[no_mangle]
 pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativeInstallationSnapshot(
-    mut env: JNIEnv, _this: JObject,
+    mut env: JNIEnv,
+    _this: JObject,
 ) -> jstring {
     match env.new_string(installation::snapshot_json()) {
         Ok(data) => data.into_raw(),
@@ -373,7 +385,8 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
 
 #[no_mangle]
 pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativeInstallationCancel(
-    _env: JNIEnv, _this: JObject,
+    _env: JNIEnv,
+    _this: JObject,
 ) {
     installation::cancel();
 }

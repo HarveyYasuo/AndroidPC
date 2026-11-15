@@ -3,6 +3,7 @@
 //! The caller must possess a current same-generation PICS lease for EACH
 //! selected depot. Does NOT claim selection includes every needed depot.
 use crate::{auth, depot, downloads, installation_receipt};
+use installation_receipt::DepotReceipt;
 use serde::Serialize;
 use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, HashSet};
@@ -12,7 +13,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-use installation_receipt::DepotReceipt;
 
 const MAX_SELECTED_DEPOTS: usize = 12;
 const RESERVE_BYTES: u64 = 256 * 1024 * 1024;
@@ -129,7 +129,11 @@ pub fn begin(
         return false;
     }
     let mut service = lock(ctrl());
-    if service.worker.as_ref().is_some_and(|worker| !worker.is_finished()) {
+    if service
+        .worker
+        .as_ref()
+        .is_some_and(|worker| !worker.is_finished())
+    {
         return false;
     }
     // Every selection is explicitly supplied by the user. We do not guess
@@ -181,7 +185,16 @@ pub fn begin(
         .name("steam-lite-install".into())
         .spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                run(&state, &cancel, generation, app_id, &resolved, &root, available_bytes, execute)
+                run(
+                    &state,
+                    &cancel,
+                    generation,
+                    app_id,
+                    &resolved,
+                    &root,
+                    available_bytes,
+                    execute,
+                )
             }));
             let outcome = result.unwrap_or(Err("INSTALL_WORKER_PANIC"));
             match outcome {
@@ -198,8 +211,16 @@ pub fn begin(
                     }
                 }
                 Err(code) => publish(&state, generation, |s| {
-                    s.phase = if code == "INSTALL_CANCELLED" { "cancelled" } else { "error" };
-                    s.error_code = if code == "INSTALL_CANCELLED" { None } else { Some(code) };
+                    s.phase = if code == "INSTALL_CANCELLED" {
+                        "cancelled"
+                    } else {
+                        "error"
+                    };
+                    s.error_code = if code == "INSTALL_CANCELLED" {
+                        None
+                    } else {
+                        Some(code)
+                    };
                 }),
             }
         });
@@ -233,7 +254,7 @@ fn check_live(cancel: &AtomicBool, lease: u64) -> Result<(), &'static str> {
 }
 
 fn digest_from_hex(value: &str) -> Result<[u8; 20], &'static str> {
-    if value.len() != 40 {
+    if value.len() != 40 || !value.is_ascii() {
         return Err("INSTALL_DIGEST_INVALID");
     }
     let mut digest = [0u8; 20];
@@ -245,15 +266,19 @@ fn digest_from_hex(value: &str) -> Result<[u8; 20], &'static str> {
 }
 
 /// Reject conflicting paths between depots; allow exact-identical payloads.
-fn combine(root: &Path, app_id: u32, receipts: &[(u32, u64, DepotReceipt)]) -> Result<InstallPlan, &'static str> {
+fn combine(
+    root: &Path,
+    app_id: u32,
+    receipts: &[(u32, u64, DepotReceipt)],
+) -> Result<InstallPlan, &'static str> {
     let mut paths = BTreeMap::<String, InstallEntry>::new();
     let mut duplicates = 0u32;
     let mut bytes = 0u64;
     for (depot_id, manifest_id, receipt) in receipts {
         let source = installation_receipt::depot_source(root, app_id, *depot_id, *manifest_id);
         for file in &receipt.files {
-            let normalized = downloads::normalized_path(&file.path)
-                .map_err(|_| "INSTALL_UNSAFE_PATH")?;
+            let normalized =
+                downloads::normalized_path(&file.path).map_err(|_| "INSTALL_UNSAFE_PATH")?;
             let relative = normalized.to_string_lossy().replace('\\', "/");
             let key = relative.to_lowercase();
             let sha = digest_from_hex(&file.sha1)?;
@@ -264,13 +289,18 @@ fn combine(root: &Path, app_id: u32, receipts: &[(u32, u64, DepotReceipt)]) -> R
                 duplicates += 1;
                 continue;
             }
-            bytes = bytes.checked_add(file.size).ok_or("INSTALL_SIZE_OVERFLOW")?;
-            paths.insert(key, InstallEntry {
-                relative,
-                size: file.size,
-                sha,
-                source: source.join(normalized),
-            });
+            bytes = bytes
+                .checked_add(file.size)
+                .ok_or("INSTALL_SIZE_OVERFLOW")?;
+            paths.insert(
+                key,
+                InstallEntry {
+                    relative,
+                    size: file.size,
+                    sha,
+                    source: source.join(normalized),
+                },
+            );
         }
     }
     let keys: Vec<_> = paths.keys().cloned().collect();
@@ -299,17 +329,23 @@ fn publish_directory_no_replace(source: &Path, destination: &Path) -> Result<(),
     {
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt;
-        let src = CString::new(source.as_os_str().as_bytes())
-            .map_err(|_| "INSTALL_PUBLISH_PATH")?;
-        let dst = CString::new(destination.as_os_str().as_bytes())
-            .map_err(|_| "INSTALL_PUBLISH_PATH")?;
+        let src =
+            CString::new(source.as_os_str().as_bytes()).map_err(|_| "INSTALL_PUBLISH_PATH")?;
+        let dst =
+            CString::new(destination.as_os_str().as_bytes()).map_err(|_| "INSTALL_PUBLISH_PATH")?;
         let result = unsafe {
             libc::syscall(
-                libc::SYS_renameat2, libc::AT_FDCWD, src.as_ptr(),
-                libc::AT_FDCWD, dst.as_ptr(), libc::RENAME_NOREPLACE,
+                libc::SYS_renameat2,
+                libc::AT_FDCWD,
+                src.as_ptr(),
+                libc::AT_FDCWD,
+                dst.as_ptr(),
+                libc::RENAME_NOREPLACE,
             )
         };
-        if result == 0 { return Ok(()); }
+        if result == 0 {
+            return Ok(());
+        }
         Err("INSTALL_PUBLISH_FAILED")
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -331,8 +367,8 @@ fn run(
 ) -> Result<(), &'static str> {
     let mut receipts = Vec::new();
     for (depot_id, manifest_id) in depots {
-        let (_, lease) = depot::public_manifest_lease(app_id, *depot_id)
-            .ok_or("INSTALL_DEPOT_LEASE_LOST")?;
+        let (_, lease) =
+            depot::public_manifest_lease(app_id, *depot_id).ok_or("INSTALL_DEPOT_LEASE_LOST")?;
         check_live(cancel, lease)?;
         let receipt = installation_receipt::load_verified(root, app_id, *depot_id, *manifest_id)?;
         receipts.push((*depot_id, *manifest_id, receipt));
@@ -344,11 +380,19 @@ fn run(
         s.duplicate_files = plan.duplicate_files;
         s.bytes_total = plan.total_bytes;
     });
-    if !execute { return Ok(()); }
-    let needed = plan.total_bytes.checked_add(RESERVE_BYTES)
+    if !execute {
+        return Ok(());
+    }
+    let needed = plan
+        .total_bytes
+        .checked_add(RESERVE_BYTES)
         .ok_or("INSTALL_SIZE_OVERFLOW")?;
-    if available_bytes < needed { return Err("INSTALL_LOW_STORAGE"); }
-    let output_parent = root.join("steam-lite-installations").join(app_id.to_string());
+    if available_bytes < needed {
+        return Err("INSTALL_LOW_STORAGE");
+    }
+    let output_parent = root
+        .join("steam-lite-installations")
+        .join(app_id.to_string());
     fs::create_dir_all(&output_parent).map_err(|_| "INSTALL_CREATE_ROOT")?;
     let dest = output_parent.join("public-windows");
     match fs::symlink_metadata(&dest) {
@@ -362,8 +406,8 @@ fn run(
     publish(state, generation, |s| s.phase = "copying");
     let mut buffer = [0u8; BUFFER_BYTES];
     for entry in plan.entries {
-        let (_, lease) = depot::public_manifest_lease(app_id, depots[0].0)
-            .ok_or("INSTALL_DEPOT_LEASE_LOST")?;
+        let (_, lease) =
+            depot::public_manifest_lease(app_id, depots[0].0).ok_or("INSTALL_DEPOT_LEASE_LOST")?;
         check_live(cancel, lease)?;
         let mut options = OpenOptions::new();
         options.read(true);
@@ -372,15 +416,21 @@ fn run(
             use std::os::unix::fs::OpenOptionsExt;
             options.custom_flags(libc::O_NOFOLLOW);
         }
-        let mut src = options.open(&entry.source).map_err(|_| "INSTALL_SOURCE_OPEN")?;
-        let mut output = downloads::VerifiedStagedFile::new(
-            &stage, &entry.relative, entry.size, entry.sha,
-        ).map_err(|_| "INSTALL_TARGET_STAGE")?;
+        let mut src = options
+            .open(&entry.source)
+            .map_err(|_| "INSTALL_SOURCE_OPEN")?;
+        let mut output =
+            downloads::VerifiedStagedFile::new(&stage, &entry.relative, entry.size, entry.sha)
+                .map_err(|_| "INSTALL_TARGET_STAGE")?;
         loop {
             check_live(cancel, lease)?;
             let n = src.read(&mut buffer).map_err(|_| "INSTALL_SOURCE_READ")?;
-            if n == 0 { break; }
-            output.write_chunk(&buffer[..n]).map_err(|_| "INSTALL_TARGET_WRITE")?;
+            if n == 0 {
+                break;
+            }
+            output
+                .write_chunk(&buffer[..n])
+                .map_err(|_| "INSTALL_TARGET_WRITE")?;
             publish(state, generation, |s| {
                 s.bytes_copied = s.bytes_copied.saturating_add(n as u64);
             });
@@ -390,9 +440,11 @@ fn run(
     }
     // All selected depot leases must still be valid immediately before publish.
     for (depot_id, manifest) in depots {
-        let (current, lease) = depot::public_manifest_lease(app_id, *depot_id)
-            .ok_or("INSTALL_DEPOT_LEASE_LOST")?;
-        if current != *manifest { return Err("INSTALL_MANIFEST_CHANGED"); }
+        let (current, lease) =
+            depot::public_manifest_lease(app_id, *depot_id).ok_or("INSTALL_DEPOT_LEASE_LOST")?;
+        if current != *manifest {
+            return Err("INSTALL_MANIFEST_CHANGED");
+        }
         check_live(cancel, lease)?;
     }
     publish_directory_no_replace(&stage, &dest)?;
@@ -406,14 +458,28 @@ mod tests {
     use installation_receipt::ReceiptFile;
     use std::fs;
 
-    fn r(app: u32, depot: u32, manifest: u64, pairs: &[(&str, &[u8])]) -> (u32,u64,DepotReceipt) {
-        (depot, manifest, DepotReceipt {
-            schema: 1, app_id: app, depot_id: depot, manifest_id: manifest.to_string(),
-            files: pairs.iter().map(|(path, data)| ReceiptFile {
-                path: path.to_string(), size: data.len() as u64,
-                sha1: Sha1::digest(data).iter().map(|b| format!("{b:02x}")).collect(),
-            }).collect(),
-        })
+    fn r(app: u32, depot: u32, manifest: u64, pairs: &[(&str, &[u8])]) -> (u32, u64, DepotReceipt) {
+        (
+            depot,
+            manifest,
+            DepotReceipt {
+                schema: 1,
+                app_id: app,
+                depot_id: depot,
+                manifest_id: manifest.to_string(),
+                files: pairs
+                    .iter()
+                    .map(|(path, data)| ReceiptFile {
+                        path: path.to_string(),
+                        size: data.len() as u64,
+                        sha1: Sha1::digest(data)
+                            .iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect(),
+                    })
+                    .collect(),
+            },
+        )
     }
 
     #[test]
@@ -436,10 +502,11 @@ mod tests {
     fn file_as_directory_and_traversal_are_rejected() {
         let root = tempfile::tempdir().unwrap();
         assert!(matches!(
-            combine(root.path(), 2, &[
-                r(2, 1, 10, &[("a", b"x")]),
-                r(2, 2, 11, &[("a/b", b"x")]),
-            ]),
+            combine(
+                root.path(),
+                2,
+                &[r(2, 1, 10, &[("a", b"x")]), r(2, 2, 11, &[("a/b", b"x")]),]
+            ),
             Err("INSTALL_FILE_DIRECTORY_COLLISION")
         ));
         assert!(matches!(

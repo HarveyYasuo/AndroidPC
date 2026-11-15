@@ -39,13 +39,13 @@ fn digest_hex(digest: &[u8; 20]) -> String {
 }
 
 fn decode_digest(value: &str) -> Result<[u8; 20], &'static str> {
-    if value.len() != 40 {
+    if value.len() != 40 || !value.is_ascii() {
         return Err("RECEIPT_HASH_INVALID");
     }
     let mut out = [0u8; 20];
     for (i, slot) in out.iter_mut().enumerate() {
-        *slot = u8::from_str_radix(&value[i * 2..i * 2 + 2], 16)
-            .map_err(|_| "RECEIPT_HASH_INVALID")?;
+        *slot =
+            u8::from_str_radix(&value[i * 2..i * 2 + 2], 16).map_err(|_| "RECEIPT_HASH_INVALID")?;
     }
     Ok(out)
 }
@@ -109,7 +109,11 @@ pub fn save_verified(
     match fs::symlink_metadata(&final_path) {
         Ok(metadata) if metadata.file_type().is_file() => {
             let old = fs::read(&final_path).map_err(|_| "RECEIPT_READ")?;
-            return if old == bytes { Ok(()) } else { Err("RECEIPT_CONFLICT") };
+            return if old == bytes {
+                Ok(())
+            } else {
+                Err("RECEIPT_CONFLICT")
+            };
         }
         Ok(_) => return Err("RECEIPT_NOT_REGULAR"),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -151,8 +155,7 @@ fn validate_shape(
     let mut seen = HashSet::new();
     let mut paths = Vec::<PathBuf>::new();
     for file in &receipt.files {
-        let path = downloads::normalized_path(&file.path)
-            .map_err(|_| "RECEIPT_PATH_INVALID")?;
+        let path = downloads::normalized_path(&file.path).map_err(|_| "RECEIPT_PATH_INVALID")?;
         if path.to_string_lossy().replace('\\', "/") != file.path {
             return Err("RECEIPT_PATH_INVALID");
         }
@@ -199,8 +202,7 @@ pub fn load_verified(
     if bytes.len() as u64 > MAX_RECEIPT_SIZE {
         return Err("RECEIPT_TOO_LARGE");
     }
-    let receipt: DepotReceipt =
-        serde_json::from_slice(&bytes).map_err(|_| "RECEIPT_PARSE")?;
+    let receipt: DepotReceipt = serde_json::from_slice(&bytes).map_err(|_| "RECEIPT_PARSE")?;
     validate_shape(&receipt, app_id, depot_id, manifest_id)?;
     let depot_dir = depot_source(root, app_id, depot_id, manifest_id);
     for entry in &receipt.files {
