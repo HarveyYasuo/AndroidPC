@@ -1,3 +1,9 @@
+> **DOCUMENTO HISTÓRICO (0.7.4).** El icono de marca Steam descrito aquí
+> fue retirado en la versión 0.7.6 durante la revisión de los términos de
+> Valve. En la rama de cumplimiento se usa iconografía neutral para evitar
+> aparentar afiliación. Consultar [la revisión 0.7.6](STEAM_LITE_LEGAL_REVIEW_076.md)
+> antes de distribuir cualquier APK/AAB.
+
 # Steam Lite 0.7.4 — interfaz y acceso rápido
 
 ## Alcance
