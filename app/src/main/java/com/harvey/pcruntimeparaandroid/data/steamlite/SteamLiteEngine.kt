@@ -32,6 +32,14 @@ internal class SteamLiteBridge {
     ): Boolean
     external fun nativeCdnPilotSnapshot(): String
     external fun nativeCdnPilotCancel()
+    external fun nativeDepotManagerBegin(
+        appId: Long,
+        depotId: Long,
+        privateFilesDir: String,
+        availableBytes: Long,
+        execute: Boolean,
+    ): Boolean
+    external fun nativeDepotManagerPause()
 }
 
 data class SteamLiteProbe(
@@ -94,6 +102,14 @@ data class SteamLiteCdnPilotState(
     val totalBytes: Long = 0,
     val verifiedBytes: Long = 0,
     val skippedVerifiedFiles: Int = 0,
+    val mode: String = "pilot",
+    val depotTotalFiles: Int = 0,
+    val depotExistingFiles: Int = 0,
+    val depotDownloadedFiles: Int = 0,
+    val depotTotalBytes: Long = 0,
+    val depotExistingBytes: Long = 0,
+    val depotPendingBytes: Long = 0,
+    val depotDownloadedBytes: Long = 0,
     val maxFiles: Int = 1,
     val plannedFiles: Int = 0,
     val completedFiles: Int = 0,
@@ -414,6 +430,14 @@ object SteamLiteEngine {
                 totalBytes = root.optLong("totalBytes", 0),
                 verifiedBytes = root.optLong("verifiedBytes", 0),
                 skippedVerifiedFiles = root.optInt("skippedVerifiedFiles", 0),
+                mode = root.optString("mode", "pilot"),
+                depotTotalFiles = root.optInt("depotTotalFiles", 0),
+                depotExistingFiles = root.optInt("depotExistingFiles", 0),
+                depotDownloadedFiles = root.optInt("depotDownloadedFiles", 0),
+                depotTotalBytes = root.optLong("depotTotalBytes", 0),
+                depotExistingBytes = root.optLong("depotExistingBytes", 0),
+                depotPendingBytes = root.optLong("depotPendingBytes", 0),
+                depotDownloadedBytes = root.optLong("depotDownloadedBytes", 0),
                 maxFiles = root.optInt("maxFiles", 1),
                 plannedFiles = root.optInt("plannedFiles", 0),
                 completedFiles = root.optInt("completedFiles", 0),
@@ -431,6 +455,33 @@ object SteamLiteEngine {
     fun cancelCdnPilot() {
         if (loadResult.isSuccess) {
             runCatching { SteamLiteBridge().nativeCdnPilotCancel() }
+        }
+    }
+
+    /** Read-only plan must succeed before an explicitly authorized full download. */
+    fun depotManagerBegin(context: Context, appId: Long, depotId: Long, execute: Boolean): Boolean {
+        if (loadResult.isFailure) return false
+        val bridge = SteamLiteBridge()
+        val tlsReady = runCatching {
+            bridge.nativePICSVerifierInit(context.applicationContext)
+        }.getOrDefault(false)
+        if (!tlsReady) return false
+        val root = context.applicationContext.filesDir
+        return runCatching {
+            bridge.nativeDepotManagerBegin(
+                appId = appId,
+                depotId = depotId,
+                privateFilesDir = root.absolutePath,
+                availableBytes = root.usableSpace,
+                execute = execute,
+            )
+        }.getOrDefault(false)
+    }
+
+    /** Pause at file granularity: verified published files remain intact. */
+    fun pauseDepotManager() {
+        if (loadResult.isSuccess) {
+            runCatching { SteamLiteBridge().nativeDepotManagerPause() }
         }
     }
 }
