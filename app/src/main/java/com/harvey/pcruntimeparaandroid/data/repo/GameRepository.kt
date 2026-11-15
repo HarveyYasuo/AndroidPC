@@ -54,6 +54,12 @@ class GameRepository(
             .toSet()
         if (detectedFolders.isEmpty()) return
         allGamesOnce().forEach { game ->
+            // Steam Lite owns these installations independently of games/.
+            // A missing file during a Steam update must not cascade-delete
+            // the user's existing Room profiles and control layouts.
+            if (game.location == "Steam Lite" && game.id.startsWith("steam-lite-")) {
+                return@forEach
+            }
             if (game.isContentUri || game.id in detectedIds) return@forEach
             val path = runCatching { android.net.Uri.parse(game.uri).path }.getOrNull() ?: return@forEach
             val file = java.io.File(path)
