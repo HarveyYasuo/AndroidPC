@@ -35,6 +35,37 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(45);
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(35);
 
+// Size ranges are disjoint; 8 MiB remains the hard cap for every mode.
+// Range selection never bypasses manifest validation or depot authorization.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeBand {
+    Any = 0,
+    KiB64To256 = 1,
+    KiB256ToMiB1 = 2,
+    MiB1To8 = 3,
+}
+
+impl SizeBand {
+    pub fn from_i32(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Any),
+            1 => Some(Self::KiB64To256),
+            2 => Some(Self::KiB256ToMiB1),
+            3 => Some(Self::MiB1To8),
+            _ => None,
+        }
+    }
+
+    fn includes(self, bytes: u64) -> bool {
+        match self {
+            Self::Any => (1..=MAX_FILE_BYTES).contains(&bytes),
+            Self::KiB64To256 => (64 * 1024..256 * 1024).contains(&bytes),
+            Self::KiB256ToMiB1 => (256 * 1024..1024 * 1024).contains(&bytes),
+            Self::MiB1To8 => (1024 * 1024..=MAX_FILE_BYTES).contains(&bytes),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum PilotOutcome {
     Downloaded,
@@ -106,6 +137,7 @@ pub struct PilotSnapshot {
     pub phase: &'static str,
     pub app_id: u32,
     pub depot_id: u32,
+    pub size_band: u8,
     pub file_name: Option<String>,
     pub total_bytes: u64,
     pub verified_bytes: u64,
@@ -119,6 +151,7 @@ impl Default for PilotSnapshot {
             phase: "idle",
             app_id: 0,
             depot_id: 0,
+            size_band: 0,
             file_name: None,
             total_bytes: 0,
             verified_bytes: 0,
@@ -192,13 +225,19 @@ pub fn snapshot_json() -> String {
         state.snapshot.clone()
     };
     serde_json::to_string(&snapshot).unwrap_or_else(|_| {
-        String::from(r#"{"phase":"error","appId":0,"depotId":0,"fileName":null,"totalBytes":0,"verifiedBytes":0,"skippedVerifiedFiles":0,"errorCode":"SERIALIZATION_FAILED"}"#)
+        String::from(r#"{"phase":"error","appId":0,"depotId":0,"sizeBand":0,"fileName":null,"totalBytes":0,"verifiedBytes":0,"skippedVerifiedFiles":0,"errorCode":"SERIALIZATION_FAILED"}"#)
     })
 }
 
 /// JNI request. Root must be the app-specific internal files directory
 /// supplied by Kotlin, never an external path or a user-selected directory.
-pub fn begin(app_id: u32, depot_id: u32, root: PathBuf, available_bytes: u64) -> bool {
+pub fn begin(
+    app_id: u32,
+    depot_id: u32,
+    root: PathBuf,
+    available_bytes: u64,
+    size_band: SizeBand,
+) -> bool {
     let mut service = lock(controller());
     if service
         .worker
@@ -232,6 +271,7 @@ pub fn begin(app_id: u32, depot_id: u32, root: PathBuf, available_bytes: u64) ->
             },
             app_id,
             depot_id,
+            size_band: size_band as u8,
             error_code: if !supported {
                 Some("PREFLIGHT_FAILED")
             } else if candidate.is_none() {
@@ -293,6 +333,7 @@ pub fn begin(app_id: u32, depot_id: u32, root: PathBuf, available_bytes: u64) ->
                             root,
                             credential,
                             auth_lease,
+                            size_band,
                         )) => {
                             match result {
                                 Ok(Ok(PilotOutcome::Downloaded)) => publish(&state, generation, |s| {
@@ -427,14 +468,15 @@ fn pick_file(manifest: &DepotManifest) -> Result<&ManifestFile, &'static str> {
 fn pick_next_file<'a>(
     manifest: &'a DepotManifest,
     private_root: &Path,
+    size_band: SizeBand,
 ) -> Result<(Option<&'a ManifestFile>, u32), &'static str> {
     let mut candidates: Vec<_> = manifest
         .files
         .iter()
-        .filter(|file| is_safe_file(file))
+        .filter(|file| is_safe_file(file) && size_band.includes(file.size))
         .collect();
     if candidates.is_empty() {
-        return Err("NO_SMALL_SAFE_FILE");
+        return Err("NO_ELIGIBLE_FILE_IN_RANGE");
     }
     candidates.sort_unstable_by(|a, b| {
         a.size
@@ -472,6 +514,7 @@ async fn run(
     root: PathBuf,
     credential: auth::DepotCredential,
     auth_lease: u64,
+    size_band: SizeBand,
 ) -> Result<PilotOutcome, &'static str> {
     let client = tokio::time::timeout(
         LOGIN_TIMEOUT,
@@ -599,7 +642,7 @@ async fn run(
     if !auth::download_lease_valid(auth_lease) {
         return Err("SESSION_CLOSED");
     }
-    let (next, skipped) = pick_next_file(&manifest, &dir)?;
+    let (next, skipped) = pick_next_file(&manifest, &dir, size_band)?;
     publish(&state, generation, |s| s.skipped_verified_files = skipped);
     if !auth::download_lease_valid(auth_lease) {
         return Err("SESSION_CLOSED");
@@ -769,7 +812,7 @@ mod tests {
         let manifest = DepotManifest::new(vec![large, small]);
         let dir = tempfile::tempdir().unwrap();
 
-        let (next, verified) = pick_next_file(&manifest, dir.path()).unwrap();
+        let (next, verified) = pick_next_file(&manifest, dir.path(), SizeBand::Any).unwrap();
         assert_eq!(verified, 0);
         assert_eq!(next.unwrap().filename, "game/first.bin");
 
@@ -783,7 +826,7 @@ mod tests {
         first.write_chunk(b"abc").unwrap();
         first.finish().unwrap();
 
-        let (next, verified) = pick_next_file(&manifest, dir.path()).unwrap();
+        let (next, verified) = pick_next_file(&manifest, dir.path(), SizeBand::Any).unwrap();
         assert_eq!(verified, 1);
         assert_eq!(next.unwrap().filename, "game/second.bin");
 
@@ -797,19 +840,99 @@ mod tests {
         second.write_chunk(b"abcdef").unwrap();
         second.finish().unwrap();
 
-        let (next, verified) = pick_next_file(&manifest, dir.path()).unwrap();
+        let (next, verified) = pick_next_file(&manifest, dir.path(), SizeBand::Any).unwrap();
         assert_eq!(verified, 2);
         assert!(next.is_none());
 
         std::fs::write(dir.path().join("game/first.bin"), b"xyz").unwrap();
         assert!(matches!(
-            pick_next_file(&manifest, dir.path()),
+            pick_next_file(&manifest, dir.path(), SizeBand::Any),
             Err("EXISTING_FILE_SHA1_MISMATCH")
         ));
         assert_eq!(
             std::fs::read(dir.path().join("game/first.bin")).unwrap(),
             b"xyz"
         );
+    }
+
+    // These tests assert exact range boundaries (lower inclusive, upper
+    // exclusive except 8 MiB) and reject invalid JNI band identifiers.
+    #[test]
+    fn size_bands_are_disjoint_and_bound_by_eight_mib() {
+        let k = 1024u64;
+        assert_eq!(SizeBand::from_i32(0), Some(SizeBand::Any));
+        assert_eq!(SizeBand::from_i32(3), Some(SizeBand::MiB1To8));
+        assert_eq!(SizeBand::from_i32(-1), None);
+        assert_eq!(SizeBand::from_i32(4), None);
+        assert!(SizeBand::Any.includes(17));
+        assert!(SizeBand::Any.includes(8 * k * k));
+        assert!(!SizeBand::Any.includes(8 * k * k + 1));
+        assert!(!SizeBand::KiB64To256.includes(64 * k - 1));
+        assert!(SizeBand::KiB64To256.includes(64 * k));
+        assert!(SizeBand::KiB64To256.includes(256 * k - 1));
+        assert!(!SizeBand::KiB64To256.includes(256 * k));
+        assert!(SizeBand::KiB256ToMiB1.includes(256 * k));
+        assert!(SizeBand::KiB256ToMiB1.includes(k * k - 1));
+        assert!(!SizeBand::KiB256ToMiB1.includes(k * k));
+        assert!(SizeBand::MiB1To8.includes(k * k));
+        assert!(SizeBand::MiB1To8.includes(8 * k * k));
+        assert!(!SizeBand::MiB1To8.includes(8 * k * k + 1));
+    }
+
+    #[test]
+    fn selected_band_does_not_fall_back_to_small_files() {
+        let mut only_small = ManifestFile::new("small.bin".into(), 3);
+        only_small.sha_content = Some(Sha1::digest(b"abc").into());
+        let mut chunk = ManifestChunk::new(ChunkId(Sha1::digest(b"abc").into()), 0, 3);
+        chunk.offset = Some(0);
+        chunk.compressed_size = Some(30);
+        only_small.chunks = vec![chunk];
+        let manifest = DepotManifest::new(vec![only_small]);
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            pick_next_file(&manifest, dir.path(), SizeBand::KiB64To256),
+            Err("NO_ELIGIBLE_FILE_IN_RANGE")
+        ));
+        assert!(matches!(
+            pick_next_file(&manifest, dir.path(), SizeBand::MiB1To8),
+            Err("NO_ELIGIBLE_FILE_IN_RANGE")
+        ));
+        let (next, skipped) = pick_next_file(&manifest, dir.path(), SizeBand::Any).unwrap();
+        assert_eq!(skipped, 0);
+        assert_eq!(next.unwrap().filename, "small.bin");
+    }
+
+    #[test]
+    fn selected_band_skips_verified_matching_file() {
+        let payload = vec![19u8; 64 * 1024];
+        let hash: [u8; 20] = Sha1::digest(&payload).into();
+        let mut file = ManifestFile::new("medium.bin".into(), payload.len() as u64);
+        file.sha_content = Some(hash);
+        let mut chunk = ManifestChunk::new(ChunkId(hash), 0, payload.len() as u32);
+        chunk.offset = Some(0);
+        chunk.compressed_size = Some(payload.len() as u32);
+        file.chunks = vec![chunk];
+        let manifest = DepotManifest::new(vec![file]);
+        let dir = tempfile::tempdir().unwrap();
+        let (next, skipped) = pick_next_file(&manifest, dir.path(), SizeBand::KiB64To256).unwrap();
+        assert!(next.is_some());
+        assert_eq!(skipped, 0);
+        let mut staged = downloads::VerifiedStagedFile::new(
+            dir.path(),
+            "medium.bin",
+            payload.len() as u64,
+            hash,
+        )
+        .unwrap();
+        staged.write_chunk(&payload).unwrap();
+        staged.finish().unwrap();
+        let (next, skipped) = pick_next_file(&manifest, dir.path(), SizeBand::KiB64To256).unwrap();
+        assert!(next.is_none());
+        assert_eq!(skipped, 1);
+        assert!(matches!(
+            pick_next_file(&manifest, dir.path(), SizeBand::KiB256ToMiB1),
+            Err("NO_ELIGIBLE_FILE_IN_RANGE")
+        ));
     }
 
     #[test]

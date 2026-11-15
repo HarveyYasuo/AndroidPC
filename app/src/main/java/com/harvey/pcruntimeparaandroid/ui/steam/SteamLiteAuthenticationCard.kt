@@ -57,6 +57,14 @@ internal fun SteamLiteAuthenticationCard() {
     var downloadPlan by remember { mutableStateOf<SteamLiteDownloadPlan?>(null) }
     var depotSnapshot by remember { mutableStateOf(SteamLiteDepotSnapshot()) }
     var cdnPilot by remember { mutableStateOf(SteamLiteCdnPilotState()) }
+    var selectedSizeBand by remember { mutableStateOf(0) }
+    var sizeBandMenuExpanded by remember { mutableStateOf(false) }
+    val sizeBandLabels = listOf(
+        "Cualquier tamaño (hasta 8 MiB)",
+        "64–256 KiB",
+        "256 KiB–1 MiB",
+        "1–8 MiB",
+    )
 
     LaunchedEffect(auth.phase) {
         // A primary CM disconnect must not wipe a running or finished CDN
@@ -337,6 +345,8 @@ internal fun SteamLiteAuthenticationCard() {
                                 text = { Text(game.name) },
                                 onClick = {
                                     selectedGame = game
+                                    selectedSizeBand = 0
+                                    sizeBandMenuExpanded = false
                                     downloadPlan = null
                                     SteamLiteEngine.cancelDepotDiscovery()
                                     SteamLiteEngine.cancelCdnPilot()
@@ -437,6 +447,34 @@ internal fun SteamLiteAuthenticationCard() {
                             "connecting", "checking_license", "fetching_manifest",
                             "checking_existing", "downloading",
                         )
+                        Text(
+                            "Selecciona un rango. Los límites superiores de 256 KiB y 1 MiB " +
+                                "son exclusivos; 8 MiB está incluido. Si no hay archivos " +
+                                "elegibles, no se descargará ninguno.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Box {
+                            OutlinedButton(
+                                enabled = !transferring,
+                                onClick = { sizeBandMenuExpanded = true },
+                            ) {
+                                Text("Tamaño: ${sizeBandLabels[selectedSizeBand]}")
+                            }
+                            DropdownMenu(
+                                expanded = sizeBandMenuExpanded,
+                                onDismissRequest = { sizeBandMenuExpanded = false },
+                            ) {
+                                sizeBandLabels.forEachIndexed { index, label ->
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        onClick = {
+                                            selectedSizeBand = index
+                                            sizeBandMenuExpanded = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
                         // A PICS result is scoped to an authenticated
                         // generation. Rust will reject stale generations and
                         // demand a fresh Steamroom login + depot permission.
@@ -446,7 +484,8 @@ internal fun SteamLiteAuthenticationCard() {
                             depotSnapshot.depots.take(4).forEach { depot ->
                                 val noPending = cdnPilot.phase == "all_verified" &&
                                     cdnPilot.appId == selectedGame?.appId &&
-                                    cdnPilot.depotId == depot.depotId
+                                    cdnPilot.depotId == depot.depotId &&
+                                    cdnPilot.sizeBand == selectedSizeBand
                                 OutlinedButton(
                                     enabled = !noPending,
                                     onClick = {
@@ -454,7 +493,9 @@ internal fun SteamLiteAuthenticationCard() {
                                         actionError = null
                                         scope.launch {
                                             val accepted = withContext(Dispatchers.IO) {
-                                                SteamLiteEngine.startCdnPilot(context, appId, depot.depotId)
+                                                SteamLiteEngine.startCdnPilot(
+                                                    context, appId, depot.depotId, selectedSizeBand
+                                                )
                                             }
                                             if (!accepted) {
                                                 actionError = "No se pudo iniciar la prueba CDN. " +
@@ -478,7 +519,7 @@ internal fun SteamLiteAuthenticationCard() {
                                 "checking_license" -> "Verificando autorización del depot..."
                                 "fetching_manifest" -> "Obteniendo manifiesto autorizado..."
                                 "checking_existing" -> "Comprobando integridad de archivos anteriores..."
-                                "all_verified" -> "No quedan archivos pendientes elegibles de hasta 8 MiB en este manifiesto."
+                                "all_verified" -> "Todos los archivos elegibles de este rango ya están verificados."
                                 "downloading" -> "Transfiriendo y verificando fragmentos..."
                                 "completed" -> "Archivo real descargado y verificado correctamente."
                                 "cancelled" -> "Transferencia cancelada."
@@ -486,6 +527,17 @@ internal fun SteamLiteAuthenticationCard() {
                                 else -> "Estado: ${cdnPilot.phase}"
                             }
                             Text(description, style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                "Rango de esta prueba: ${sizeBandLabels.getOrElse(cdnPilot.sizeBand) { "Desconocido" }}.",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            if (cdnPilot.errorCode == "NO_ELIGIBLE_FILE_IN_RANGE") {
+                                Text(
+                                    "El manifiesto no contiene archivos seguros dentro del rango seleccionado. " +
+                                        "Puedes elegir otro rango, sin descargar nada.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
                             if (cdnPilot.skippedVerifiedFiles > 0) {
                                 Text(
                                     "Archivos existentes verificados: ${cdnPilot.skippedVerifiedFiles} (SHA-1 y tamaño).",
