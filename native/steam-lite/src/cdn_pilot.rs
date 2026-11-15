@@ -141,10 +141,18 @@ pub fn begin(app_id: u32, depot_id: u32, root: PathBuf, available_bytes: u64) ->
         return false;
     }
 
-    let supported = downloads::preflight(app_id, available_bytes, auth::library_contains(app_id))
+    // A PICS lookup may finish after the PRIMARY CM disconnects.
+    // Only a previously issued, same-generation PICS lease allows the user
+    // to attempt one independent Steamroom login and *server-side* depot
+    // authorization. Never issue a new unscoped operation from cached data.
+    let scoped_candidate = depot::public_manifest_lease(app_id, depot_id);
+    let scoped_credential = scoped_candidate.and_then(|(_, auth_gen)| {
+        auth::credential_for_pics_lease(app_id, auth_gen).map(|credential| (credential, auth_gen))
+    });
+    let supported = downloads::preflight(app_id, available_bytes, scoped_credential.is_some())
         .error_code
         .is_none();
-    let candidate = depot::public_manifest_id(app_id, depot_id);
+    let candidate = scoped_candidate.map(|(manifest, _)| manifest);
 
     let generation = {
         let mut state = lock(&service.state);
@@ -171,9 +179,10 @@ pub fn begin(app_id: u32, depot_id: u32, root: PathBuf, available_bytes: u64) ->
     if !supported || candidate.is_none() {
         return false;
     }
-    // Authentication is checked again immediately before the background
-    // login, so no JNI client supplies a credential.
-    let Some((credential, auth_lease)) = auth::download_credential_and_lease(app_id) else {
+    // The selected PICS result remains scoped to the original account
+    // generation, even if its PRIMARY CM disconnected. Steamroom must still
+    // authenticate this refresh token and obtain authorized depot keys.
+    let Some((credential, auth_lease)) = scoped_credential else {
         fail(&service.state, generation, "AUTHENTICATED_LIBRARY_REQUIRED");
         return false;
     };

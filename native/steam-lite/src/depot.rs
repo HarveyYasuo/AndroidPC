@@ -95,6 +95,9 @@ impl Default for DepotSnapshot {
 struct State {
     generation: u64,
     snapshot: DepotSnapshot,
+    // In-memory only, never included in the JNI snapshot.
+    // Issued while the primary CM session was authenticated.
+    auth_lease: Option<u64>,
 }
 
 struct Controller {
@@ -142,18 +145,40 @@ fn fail(state: &Arc<Mutex<State>>, generation: u64, code: &'static str) {
 
 /// Manifest candidate previously obtained by an explicit, successful PICS lookup.
 /// It is checked again against Steam on each CDN pilot request.
-pub fn public_manifest_id(app_id: u32, depot_id: u32) -> Option<u64> {
-    let service = lock(controller());
-    let state = lock(&service.state);
+fn scoped_public_manifest(state: &State, app_id: u32, depot_id: u32) -> Option<(u64, u64)> {
     if state.snapshot.phase != "ready" || state.snapshot.app_id != app_id {
         return None;
     }
-    state
+    let generation = state.auth_lease?;
+    let manifest = state
         .snapshot
         .depots
         .iter()
-        .find(|d| d.depot_id == depot_id)
-        .and_then(|d| d.manifest_id.parse::<u64>().ok())
+        .find(|d| d.depot_id == depot_id)?
+        .manifest_id
+        .parse::<u64>()
+        .ok()?;
+    Some((manifest, generation))
+}
+
+pub fn public_manifest_lease(app_id: u32, depot_id: u32) -> Option<(u64, u64)> {
+    let service = lock(controller());
+    let state = lock(&service.state);
+    scoped_public_manifest(&state, app_id, depot_id)
+}
+
+pub fn public_manifest_id(app_id: u32, depot_id: u32) -> Option<u64> {
+    public_manifest_lease(app_id, depot_id).map(|(manifest, _)| manifest)
+}
+
+/// Used only to defer automatic reconnect while a PICS network request
+/// legitimately holds its pre-disconnect auth lease.
+pub fn is_running() -> bool {
+    let service = lock(controller());
+    service
+        .worker
+        .as_ref()
+        .is_some_and(|worker| !worker.is_finished())
 }
 
 pub fn snapshot_json() -> String {
@@ -171,7 +196,7 @@ pub fn snapshot_json() -> String {
 /// Failure does not expose whether the account possesses any specific token.
 pub fn begin(app_id: u32) -> bool {
     diag(b"PICS_START_REQUESTED\0");
-    let credential = match auth::active_depot_credential(app_id) {
+    let (credential, auth_lease) = match auth::download_credential_and_lease(app_id) {
         Some(value) => value,
         None => {
             let service = lock(controller());
@@ -209,6 +234,7 @@ pub fn begin(app_id: u32) -> bool {
             app_id,
             ..DepotSnapshot::default()
         };
+        state.auth_lease = Some(auth_lease);
         state.generation
     };
 
@@ -224,7 +250,9 @@ pub fn begin(app_id: u32) -> bool {
                     .enable_all()
                     .build();
                 match runtime {
-                    Ok(rt) => rt.block_on(discover(state, generation, app_id, credential, stop_rx)),
+                    Ok(rt) => rt.block_on(discover(
+                        state, generation, app_id, credential, auth_lease, stop_rx,
+                    )),
                     Err(_) => fail(&state, generation, "RUNTIME_INIT"),
                 }
             }));
@@ -256,6 +284,7 @@ pub fn cancel() {
         let mut state = lock(&service.state);
         state.generation = state.generation.wrapping_add(1);
         state.snapshot = DepotSnapshot::default();
+        state.auth_lease = None;
     }
     if let Some(tx) = service.stop.take() {
         let _ = tx.send(());
@@ -307,6 +336,7 @@ async fn discover(
     generation: u64,
     app_id: u32,
     credential: auth::DepotCredential,
+    auth_lease: u64,
     mut stop: oneshot::Receiver<()>,
 ) {
     diag(b"PICS_TOKEN_LOGIN_BEGIN\0");
@@ -335,8 +365,9 @@ async fn discover(
         }
     };
     diag(b"PICS_TOKEN_LOGIN_OK\0");
-    if !auth::library_contains(app_id) {
+    if !auth::download_lease_valid(auth_lease) {
         diag(b"PICS_SESSION_ENDED\0");
+        fail(&state, generation, "SESSION_CHANGED");
         return;
     }
     diag(b"PICS_METADATA_BEGIN\0");
@@ -361,7 +392,8 @@ async fn discover(
             }
         }
     };
-    if !auth::library_contains(app_id) {
+    if !auth::download_lease_valid(auth_lease) {
+        fail(&state, generation, "SESSION_CHANGED");
         return;
     }
     diag(b"PICS_METADATA_OK\0");
@@ -383,6 +415,29 @@ mod tests {
     use steamroom::apps::AppDetails;
     use steamroom::depot::AppId;
     use steamroom::types::key_value::parse_text_kv;
+
+    #[test]
+    fn public_depot_candidate_requires_ready_pics_and_original_auth_lease() {
+        let mut state = State::default();
+        state.snapshot.app_id = 3165680;
+        state.snapshot.phase = "ready";
+        state.snapshot.depots = vec![DepotInfo {
+            depot_id: 3165681,
+            manifest_id: "18446744073709550001".into(),
+            ..DepotInfo::default()
+        }];
+        // A cached PICS document alone cannot grant a CDN attempt.
+        assert_eq!(scoped_public_manifest(&state, 3165680, 3165681), None);
+        state.auth_lease = Some(7);
+        assert_eq!(
+            scoped_public_manifest(&state, 3165680, 3165681),
+            Some((18446744073709550001, 7)),
+        );
+        assert_eq!(scoped_public_manifest(&state, 3165680, 1), None);
+        assert_eq!(scoped_public_manifest(&state, 42, 3165681), None);
+        state.snapshot.phase = "error";
+        assert_eq!(scoped_public_manifest(&state, 3165680, 3165681), None);
+    }
 
     #[test]
     fn filters_macos_only_and_preserves_decimal_manifest_id() {

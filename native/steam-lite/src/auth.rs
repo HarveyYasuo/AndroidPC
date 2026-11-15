@@ -169,6 +169,34 @@ pub(crate) fn download_credential_and_lease(app_id: u32) -> Option<(DepotCredent
     }
 }
 
+/// Retained *in memory only* for a PICS lookup that started while Steam CM
+/// was authenticated. The PICS result and matching session generation act as
+/// a scoped approval to attempt a NEW Steamroom login and depot-key RPC.
+/// Neither disconnected state nor library cache alone authorizes a download.
+fn cached_credential_matches(
+    state: &SessionState,
+    app_id: u32,
+    generation: u64,
+) -> Option<DepotCredential> {
+    if app_id == 0 {
+        return None;
+    }
+    if lease_matches(state, generation)
+        && matches!(state.snapshot.phase.as_str(), "ready" | "disconnected")
+        && state.owned_app_ids.binary_search(&app_id).is_ok()
+    {
+        state.depot_credential.clone()
+    } else {
+        None
+    }
+}
+
+pub(crate) fn credential_for_pics_lease(app_id: u32, generation: u64) -> Option<DepotCredential> {
+    let service = lock(controller());
+    let state = lock(&service.state);
+    cached_credential_matches(&state, app_id, generation)
+}
+
 /// Protect an ongoing transfer from continued work after explicit logout,
 /// switch of Steam account or a failed authorization session. An unexpected
 /// primary CM disconnect does not by itself invalidate a previously issued
@@ -400,8 +428,11 @@ async fn authenticate(
                 let mut current = lock(&state);
                 let matched = current.generation == generation;
                 if matched {
-                    current.owned_app_ids.clear();
-                    current.depot_credential = None;
+                    // Preserve the existing account's in-memory library
+                    // and credential for *already-approved* PICS/CDN work.
+                    // No new unrestricted PICS request can begin from a
+                    // disconnected session; a scoped prior PICS lease may
+                    // attempt an independent Steamroom login/depot RPC.
                     current.snapshot.phase = "disconnected".into();
                     current.snapshot.qr_url = None;
                     current.snapshot.error_code = if result.is_err() {
@@ -411,14 +442,10 @@ async fn authenticate(
                     };
                 }
                 drop(current);
-                if matched && !crate::cdn_pilot::is_running() {
-                    // No CDN work is in progress: clear stale PICS metadata.
-                    crate::depot::cancel();
-                }
-                // If a CDN pilot is active, the worker owns a generation-
-                // scoped lease and independent Steamroom login. Do NOT cancel
-                // it just because the primary Steam CM dropped. Explicit
-                // logout still invalidates the lease and cancels the worker.
+                // A transient drop must neither cancel an in-flight
+                // Steamroom PICS query nor discard already-retrieved PICS
+                // metadata. Explicit logout/new auth generation calls
+                // depot::cancel(), revoking PICS and CDN together.
                 return;
             }
             event = event_rx.recv() => {
@@ -487,6 +514,47 @@ mod tests {
         assert!(json.contains("ownedCount"));
         assert!(!json.contains("refresh_token"));
         assert!(!json.contains("password"));
+    }
+
+    #[test]
+    fn saved_credential_remains_scoped_to_generation_after_cm_drop() {
+        let mut state = SessionState::default();
+        state.generation = 9;
+        state.snapshot.phase = "ready".into();
+        state.owned_app_ids = vec![42];
+        state.depot_credential = Some(DepotCredential {
+            account_name: "example".into(),
+            refresh_token: "fake-test-token".into(),
+        });
+        assert!(lease_matches(&state, 9));
+        state.snapshot.phase = "disconnected".into();
+        assert!(lease_matches(&state, 9));
+        assert!(state.owned_app_ids.binary_search(&42).is_ok());
+        assert!(state.depot_credential.is_some());
+        state.generation += 1;
+        state.depot_credential = None;
+        assert!(!lease_matches(&state, 9));
+    }
+
+    #[test]
+    fn scoped_pics_credential_survives_cm_drop_but_requires_app_and_generation() {
+        let mut state = SessionState::default();
+        state.generation = 7;
+        state.snapshot.phase = "ready".into();
+        state.owned_app_ids = vec![12, 42];
+        state.depot_credential = Some(DepotCredential {
+            account_name: "test".into(),
+            refresh_token: "test-only-not-real".into(),
+        });
+        assert!(cached_credential_matches(&state, 42, 7).is_some());
+        state.snapshot.phase = "disconnected".into();
+        assert!(cached_credential_matches(&state, 42, 7).is_some());
+        assert!(cached_credential_matches(&state, 41, 7).is_none());
+        assert!(cached_credential_matches(&state, 42, 6).is_none());
+        state.generation += 1;
+        state.snapshot.phase = "idle".into();
+        assert!(cached_credential_matches(&state, 42, 7).is_none());
+        assert!(cached_credential_matches(&state, 42, 8).is_none());
     }
 
     #[test]
