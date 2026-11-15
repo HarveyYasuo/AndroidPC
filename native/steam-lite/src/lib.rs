@@ -9,7 +9,7 @@ pub mod transfer_budget;
 pub mod vault;
 
 use jni::objects::{JObject, JString};
-use jni::sys::{jboolean, jlong, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
 const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -208,6 +208,7 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
     depot_id: jlong,
     private_root: JString,
     available_bytes: jlong,
+    size_band: jint,
 ) -> jboolean {
     if app_id <= 0
         || app_id > u32::MAX as jlong
@@ -217,6 +218,9 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
     {
         return JNI_FALSE;
     }
+    let Some(size_band) = cdn_pilot::SizeBand::from_i32(size_band) else {
+        return JNI_FALSE;
+    };
     let root: String = match env.get_string(&private_root) {
         Ok(value) => value.into(),
         Err(_) => return JNI_FALSE,
@@ -229,6 +233,7 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
         depot_id as u32,
         std::path::PathBuf::from(root),
         available_bytes as u64,
+        size_band,
     ) {
         JNI_TRUE
     } else {

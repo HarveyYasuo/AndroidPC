@@ -27,6 +27,7 @@ internal class SteamLiteBridge {
         depotId: Long,
         privateFilesDir: String,
         availableBytes: Long,
+        sizeBand: Int,
     ): Boolean
     external fun nativeCdnPilotSnapshot(): String
     external fun nativeCdnPilotCancel()
@@ -87,6 +88,7 @@ data class SteamLiteCdnPilotState(
     val phase: String = "idle",
     val appId: Long = 0,
     val depotId: Long = 0,
+    val sizeBand: Int = 0,
     val fileName: String? = null,
     val totalBytes: Long = 0,
     val verifiedBytes: Long = 0,
@@ -362,7 +364,8 @@ object SteamLiteEngine {
     }
 
     /** App-private, explicit one-file CDN pilot; never accesses Wine prefixes. */
-    fun startCdnPilot(context: Context, appId: Long, depotId: Long): Boolean {
+    fun startCdnPilot(context: Context, appId: Long, depotId: Long, sizeBand: Int): Boolean {
+        if (sizeBand !in 0..3) return false
         if (loadResult.isFailure) return false
         val bridge = SteamLiteBridge()
         val tlsReady = runCatching {
@@ -376,6 +379,7 @@ object SteamLiteEngine {
                 depotId = depotId,
                 privateFilesDir = root.absolutePath,
                 availableBytes = root.usableSpace,
+                sizeBand = sizeBand,
             )
         }.getOrDefault(false)
     }
@@ -390,6 +394,7 @@ object SteamLiteEngine {
                 phase = root.optString("phase", "error"),
                 appId = root.optLong("appId", 0),
                 depotId = root.optLong("depotId", 0),
+                sizeBand = root.optInt("sizeBand", 0),
                 fileName = root.optString("fileName").takeIf {
                     !root.isNull("fileName") && it.isNotBlank()
                 },
