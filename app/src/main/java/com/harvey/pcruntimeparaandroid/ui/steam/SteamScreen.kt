@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -42,10 +43,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.harvey.pcruntimeparaandroid.R
 import com.harvey.pcruntimeparaandroid.data.steam.SteamClientManager
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteEngine
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteProbe
@@ -104,24 +103,24 @@ fun SteamScreen(
             Surface(
                 modifier = Modifier.size(48.dp),
                 shape = RoundedCornerShape(14.dp),
-                color = Color(0xFF1B2838),
+                color = MaterialTheme.colorScheme.secondaryContainer,
             ) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        painter = painterResource(id = R.drawable.ic_steam),
+                        imageVector = Icons.Filled.CloudDownload,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.size(30.dp),
                     )
                 }
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text("Steam", style = MaterialTheme.typography.headlineSmall)
+                Text("Conectar con Steam", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "Steam Lite · integración no oficial",
+                    "Función independiente de AndroidPC",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -150,7 +149,7 @@ fun SteamScreen(
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                     )
-                    Text("Steam Lite", style = MaterialTheme.typography.titleLarge)
+                    Text("Juegos desde Steam", style = MaterialTheme.typography.titleLarge)
                 }
                 Text(
                     "Accede a tus juegos, consulta depots y administra instalaciones " +
@@ -173,6 +172,7 @@ fun SteamScreen(
             }
         }
 
+        SteamLegalNotice()
         SteamLiteAuthenticationCard(onRegisterSteamGame = onRegisterSteamGame)
 
         OutlinedButton(

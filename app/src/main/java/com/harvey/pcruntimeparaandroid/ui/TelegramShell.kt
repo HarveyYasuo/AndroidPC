@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
@@ -167,8 +168,8 @@ fun TgTopBar(
             modifier = Modifier.size(44.dp),
         ) {
             Icon(
-                painter = painterResource(R.drawable.ic_steam),
-                contentDescription = "Abrir Steam Lite",
+                imageVector = Icons.Filled.CloudDownload,
+                contentDescription = "Abrir integración no oficial con Steam",
                 modifier = Modifier.size(24.dp),
                 tint = if (steamSelected) TgColors.Accent else Color.White,
             )
