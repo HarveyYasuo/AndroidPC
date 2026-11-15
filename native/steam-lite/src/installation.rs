@@ -261,7 +261,11 @@ pub fn current_verified_executable(app_id: u32, relative: &str) -> bool {
     let state = lock(&service.state);
     state.snapshot.app_id == app_id
         && matches!(state.snapshot.phase, "existing_verified" | "assembled")
-        && state.snapshot.executables.iter().any(|entry| entry.path == relative)
+        && state
+            .snapshot
+            .executables
+            .iter()
+            .any(|entry| entry.path == relative)
 }
 fn check_live(cancel: &AtomicBool, lease: u64) -> Result<(), &'static str> {
     if cancel.load(Ordering::SeqCst) {

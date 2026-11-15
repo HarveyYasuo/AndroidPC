@@ -50,13 +50,19 @@ struct Section {
 }
 
 fn little_u16(data: &[u8], offset: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(data.get(offset..offset + 2)?.try_into().ok()?))
+    Some(u16::from_le_bytes(
+        data.get(offset..offset + 2)?.try_into().ok()?,
+    ))
 }
 fn little_u32(data: &[u8], offset: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(data.get(offset..offset + 4)?.try_into().ok()?))
+    Some(u32::from_le_bytes(
+        data.get(offset..offset + 4)?.try_into().ok()?,
+    ))
 }
 fn read_at(file: &mut File, len: u64, offset: u64, into: &mut [u8]) -> bool {
-    offset.checked_add(into.len() as u64).is_some_and(|end| end <= len)
+    offset
+        .checked_add(into.len() as u64)
+        .is_some_and(|end| end <= len)
         && file.seek(SeekFrom::Start(offset)).is_ok()
         && file.read_exact(into).is_ok()
 }
@@ -77,11 +83,7 @@ fn rva_to_offset(rva: u32, headers_size: u32, sections: &[Section], len: u64) ->
     }
     None
 }
-fn dll_name(
-    file: &mut File,
-    len: u64,
-    offset: u64,
-) -> Option<String> {
+fn dll_name(file: &mut File, len: u64, offset: u64) -> Option<String> {
     let mut name = Vec::new();
     for position in 0..MAX_DLL_NAME_BYTES {
         let mut next = [0u8; 1];
@@ -148,8 +150,10 @@ pub fn analyze_file(path: &Path, display: &str) -> PePreflight {
     };
     let count_sections = little_u16(&coff, 6).unwrap_or(0) as usize;
     let optional_size = little_u16(&coff, 20).unwrap_or(0) as usize;
-    if count_sections == 0 || count_sections > MAX_SECTIONS
-        || optional_size > MAX_OPTIONAL_HEADER || optional_size < 96
+    if count_sections == 0
+        || count_sections > MAX_SECTIONS
+        || optional_size > MAX_OPTIONAL_HEADER
+        || optional_size < 96
     {
         report.status = "malformed_pe";
         return report;
@@ -269,7 +273,11 @@ pub fn analyze_file(path: &Path, display: &str) -> PePreflight {
         }
     }
     report.imports_status = if found_terminator {
-        if report.imports_truncated { "truncated" } else { "parsed" }
+        if report.imports_truncated {
+            "truncated"
+        } else {
+            "parsed"
+        }
     } else {
         "incomplete"
     };
@@ -304,9 +312,8 @@ mod tests {
         bytes[section + 16..section + 20].copy_from_slice(&0x400u32.to_le_bytes());
         bytes[section + 20..section + 24].copy_from_slice(&0x200u32.to_le_bytes());
         if import_rva == 0x1000 {
-            bytes[0x200 + 12..0x200 + 16].copy_from_slice(
-                &(if bad_name { 0xfffffff0u32 } else { 0x1060u32 }).to_le_bytes()
-            );
+            bytes[0x200 + 12..0x200 + 16]
+                .copy_from_slice(&(if bad_name { 0xfffffff0u32 } else { 0x1060u32 }).to_le_bytes());
             bytes[0x260..0x26c].copy_from_slice(b"KERNEL32.dll");
         }
         bytes
@@ -331,7 +338,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("example.exe");
         fs::write(&file, sample_pe(0x1000, true)).unwrap();
-        assert_eq!(analyze_file(&file, "example.exe").imports_status, "malformed");
+        assert_eq!(
+            analyze_file(&file, "example.exe").imports_status,
+            "malformed"
+        );
         fs::write(&file, b"not an EXE").unwrap();
         assert_eq!(analyze_file(&file, "example.exe").status, "not_pe");
     }

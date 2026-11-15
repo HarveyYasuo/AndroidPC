@@ -9,8 +9,8 @@ pub mod downloads;
 mod install_metadata;
 mod installation;
 mod installation_receipt;
-mod pe_preflight;
 pub mod memory;
+mod pe_preflight;
 pub mod transfer_budget;
 pub mod vault;
 
@@ -477,16 +477,19 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
         || !path.to_ascii_lowercase().ends_with(".exe")
         || !installation::current_verified_executable(app_id as u32, &path)
     {
-        String::from(r#"{"status":"revalidation_required","path":"","machine":"unknown","format":"unknown","subsystem":"unknown","importsStatus":"not_checked","importedDlls":[],"importsTruncated":false,"observationOnly":true}"#)
+        String::from(
+            r#"{"status":"revalidation_required","path":"","machine":"unknown","format":"unknown","subsystem":"unknown","importsStatus":"not_checked","importedDlls":[],"importsTruncated":false,"observationOnly":true}"#,
+        )
     } else {
         match downloads::normalized_path(&path) {
             Ok(relative) => {
-                let parent = install_metadata::installation_dir(
-                    std::path::Path::new(&root), app_id as u32,
-                );
+                let parent =
+                    install_metadata::installation_dir(std::path::Path::new(&root), app_id as u32);
                 pe_preflight::report_json(&parent.join(relative), &path)
             }
-            Err(_) => String::from(r#"{"status":"invalid_path","path":"","machine":"unknown","format":"unknown","subsystem":"unknown","importsStatus":"not_checked","importedDlls":[],"importsTruncated":false,"observationOnly":true}"#),
+            Err(_) => String::from(
+                r#"{"status":"invalid_path","path":"","machine":"unknown","format":"unknown","subsystem":"unknown","importsStatus":"not_checked","importedDlls":[],"importsTruncated":false,"observationOnly":true}"#,
+            ),
         }
     };
     match env.new_string(payload) {
