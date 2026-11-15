@@ -59,7 +59,9 @@ internal fun SteamLiteAuthenticationCard() {
     var cdnPilot by remember { mutableStateOf(SteamLiteCdnPilotState()) }
 
     LaunchedEffect(auth.phase) {
-        if (auth.phase != "ready") {
+        // A primary CM disconnect must not wipe a running or finished CDN
+        // pilot from Compose. The independent worker may still be authorized.
+        if (auth.phase !in setOf("ready", "disconnected")) {
             selectedGame = null
             downloadPlan = null
             depotSnapshot = SteamLiteDepotSnapshot()
@@ -75,8 +77,14 @@ internal fun SteamLiteAuthenticationCard() {
             val configured = SteamLiteEngine.configureVault(context)
             val saved = SteamLiteEngine.hasSavedSession(context)
             val phase = SteamLiteEngine.authSnapshot().phase
+            val cdnPhase = SteamLiteEngine.cdnPilotSnapshot().phase
+            val cdnRunning = cdnPhase in setOf(
+                "connecting", "checking_license", "fetching_manifest", "downloading",
+            )
             val resumable = phase in setOf("idle", "disconnected", "error")
-            val resumed = if (configured && saved && resumable) {
+            // Do not trigger a new auth generation while an independent CDN
+            // transfer is still using the previously issued session lease.
+            val resumed = if (configured && saved && resumable && !cdnRunning) {
                 SteamLiteEngine.resumeSavedSession(context)
             } else false
             Triple(configured, saved, resumed)
@@ -90,7 +98,10 @@ internal fun SteamLiteAuthenticationCard() {
             actionError = "No se pudo preparar Android Keystore. " +
                 "El QR puede funcionar, pero la sesión no quedará guardada."
         } else if (initial.second && !initial.third &&
-            SteamLiteEngine.authSnapshot().phase in setOf("idle", "disconnected", "error")
+            SteamLiteEngine.authSnapshot().phase in setOf("idle", "disconnected", "error") &&
+            SteamLiteEngine.cdnPilotSnapshot().phase !in setOf(
+                "connecting", "checking_license", "fetching_manifest", "downloading",
+            )
         ) {
             actionError = "No se pudo recuperar la sesión cifrada. " +
                 "Puedes iniciar Steam Guard nuevamente o borrar la sesión anterior."
@@ -180,7 +191,11 @@ internal fun SteamLiteAuthenticationCard() {
                     }) { Text("Borrar credencial guardada") }
                 }
             } else {
-                if (auth.phase == "disconnected" && storedSessionAvailable) {
+                if (auth.phase == "disconnected" && storedSessionAvailable &&
+                    cdnPilot.phase !in setOf(
+                        "connecting", "checking_license", "fetching_manifest", "downloading",
+                    )
+                ) {
                     OutlinedButton(onClick = {
                         actionError = null
                         scope.launch {
@@ -278,7 +293,10 @@ internal fun SteamLiteAuthenticationCard() {
                     Text("Se muestran 15 juegos; paginación pendiente.", style = MaterialTheme.typography.bodySmall)
                 }
             }
-            if (auth.phase == "ready" && auth.games.isNotEmpty()) {
+            if ((auth.phase == "ready" || auth.phase == "disconnected") &&
+                auth.games.isNotEmpty() &&
+                (auth.phase == "ready" || cdnPilot.appId != 0L)
+            ) {
                 Text("Steam Lite Downloads — prueba CDN (fase 2B.2)",
                     style = MaterialTheme.typography.titleMedium)
                 Text(
@@ -289,7 +307,10 @@ internal fun SteamLiteAuthenticationCard() {
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Box {
-                    OutlinedButton(onClick = { menuExpanded = true }) {
+                    OutlinedButton(
+                        enabled = auth.phase == "ready",
+                        onClick = { menuExpanded = true },
+                    ) {
                         Text(selectedGame?.name ?: "Elegir un juego")
                     }
                     DropdownMenu(
@@ -313,7 +334,7 @@ internal fun SteamLiteAuthenticationCard() {
                     }
                 }
                 Button(
-                    enabled = selectedGame != null,
+                    enabled = auth.phase == "ready" && selectedGame != null,
                     onClick = {
                         val appId = selectedGame?.appId ?: return@Button
                         scope.launch {
@@ -340,7 +361,8 @@ internal fun SteamLiteAuthenticationCard() {
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                if (downloadPlan?.status == "depot_discovery_pending" &&
+                if (auth.phase == "ready" &&
+                    downloadPlan?.status == "depot_discovery_pending" &&
                     downloadPlan?.appId == selectedGame?.appId
                 ) {
                     OutlinedButton(onClick = {
@@ -398,7 +420,7 @@ internal fun SteamLiteAuthenticationCard() {
                         val transferring = cdnPilot.phase in setOf(
                             "connecting", "checking_license", "fetching_manifest", "downloading",
                         )
-                        if (!transferring) {
+                        if (!transferring && auth.phase == "ready") {
                             depotSnapshot.depots.take(4).forEach { depot ->
                                 OutlinedButton(onClick = {
                                     val appId = selectedGame?.appId ?: return@OutlinedButton
@@ -456,9 +478,20 @@ internal fun SteamLiteAuthenticationCard() {
                 }
             }
             auth.errorCode?.let { code ->
+                val cdnActive = cdnPilot.phase in setOf(
+                    "connecting", "checking_license", "fetching_manifest", "downloading",
+                )
                 Text(
-                    "Diagnóstico: $code (sin credenciales en registros).",
-                    color = MaterialTheme.colorScheme.error,
+                    if (code == "CM_DISCONNECTED" && cdnActive) {
+                        "Aviso: se desconectó la conexión Steam CM principal. " +
+                            "El intento CDN continúa por su conexión autorizada " +
+                            "independiente; consulta el estado CDN debajo."
+                    } else {
+                        "Diagnóstico de conexión Steam CM: $code. " +
+                            "No equivale necesariamente a un fallo de descarga CDN."
+                    },
+                    color = if (cdnActive) MaterialTheme.colorScheme.onSurfaceVariant
+                        else MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
