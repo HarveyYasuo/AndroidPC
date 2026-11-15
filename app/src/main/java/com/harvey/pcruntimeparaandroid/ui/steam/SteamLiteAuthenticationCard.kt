@@ -310,12 +310,12 @@ internal fun SteamLiteAuthenticationCard() {
                 (auth.phase == "ready" || depotSnapshot.appId != 0L ||
                     cdnPilot.appId != 0L)
             ) {
-                Text("Steam Lite Downloads — prueba CDN (fase 2B.2)",
+                Text("Steam Lite Downloads — siguiente archivo CDN (fase 2B.3)",
                     style = MaterialTheme.typography.titleMedium)
                 Text(
                     "Selecciona un juego de tu biblioteca para comprobar " +
                         "el espacio libre y preparar el descubrimiento de depots. " +
-                        "Después podrás descargar un archivo pequeño de prueba, " +
+                        "Después podrás descargar un archivo elegible por pulsación, " +
                         "no el juego completo.",
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -432,7 +432,8 @@ internal fun SteamLiteAuthenticationCard() {
                             style = MaterialTheme.typography.bodySmall,
                         )
                         val transferring = cdnPilot.phase in setOf(
-                            "connecting", "checking_license", "fetching_manifest", "downloading",
+                            "connecting", "checking_license", "fetching_manifest",
+                            "checking_existing", "downloading",
                         )
                         // A PICS result is scoped to an authenticated
                         // generation. Rust will reject stale generations and
@@ -441,7 +442,12 @@ internal fun SteamLiteAuthenticationCard() {
                             auth.phase in setOf("ready", "disconnected")
                         ) {
                             depotSnapshot.depots.take(4).forEach { depot ->
-                                OutlinedButton(onClick = {
+                                val noPending = cdnPilot.phase == "all_verified" &&
+                                    cdnPilot.appId == selectedGame?.appId &&
+                                    cdnPilot.depotId == depot.depotId
+                                OutlinedButton(
+                                    enabled = !noPending,
+                                    onClick = {
                                     val appId = selectedGame?.appId ?: return@OutlinedButton
                                     actionError = null
                                     scope.launch {
@@ -453,8 +459,12 @@ internal fun SteamLiteAuthenticationCard() {
                                                 "Verifica la sesión, PICS y el espacio libre."
                                         }
                                     }
-                                }) {
-                                    Text("Descargar archivo de prueba del depot ${depot.depotId}")
+                                    },
+                                ) {
+                                    Text(
+                                        if (noPending) "Sin más archivos elegibles en depot ${depot.depotId}"
+                                        else "Descargar siguiente archivo de prueba del depot ${depot.depotId}"
+                                    )
                                 }
                             }
                         }
@@ -465,6 +475,8 @@ internal fun SteamLiteAuthenticationCard() {
                                 "connecting" -> "Conectando con Steam CDN..."
                                 "checking_license" -> "Verificando autorización del depot..."
                                 "fetching_manifest" -> "Obteniendo manifiesto autorizado..."
+                                "checking_existing" -> "Comprobando integridad de archivos anteriores..."
+                                "all_verified" -> "No quedan archivos pendientes elegibles de hasta 8 MiB en este manifiesto."
                                 "downloading" -> "Transfiriendo y verificando fragmentos..."
                                 "completed" -> "Archivo real descargado y verificado correctamente."
                                 "cancelled" -> "Transferencia cancelada."
@@ -472,6 +484,12 @@ internal fun SteamLiteAuthenticationCard() {
                                 else -> "Estado: ${cdnPilot.phase}"
                             }
                             Text(description, style = MaterialTheme.typography.bodySmall)
+                            if (cdnPilot.skippedVerifiedFiles > 0) {
+                                Text(
+                                    "Archivos existentes verificados: ${cdnPilot.skippedVerifiedFiles} (SHA-1 y tamaño).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
                             if (cdnPilot.fileName != null) {
                                 Text(
                                     "Archivo: ${cdnPilot.fileName} · " +
@@ -497,7 +515,8 @@ internal fun SteamLiteAuthenticationCard() {
             }
             auth.errorCode?.let { code ->
                 val cdnActive = cdnPilot.phase in setOf(
-                    "connecting", "checking_license", "fetching_manifest", "downloading",
+                    "connecting", "checking_license", "fetching_manifest",
+                    "checking_existing", "downloading",
                 )
                 Text(
                     if (code == "CM_DISCONNECTED" && cdnActive) {
