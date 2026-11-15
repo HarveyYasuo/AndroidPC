@@ -214,12 +214,19 @@ fun LauncherApp(container: AppContainer) {
                     }
                 },
                 onConfigure = { enginesViewModel.configureRuntimeAutomatically() },
+                onSteamOpen = {
+                    // Search should not compete with the Steam sub-screen.
+                    searchActive = false
+                    query = ""
+                    libraryViewModel.setQuery("")
+                    steamOpen = true
+                },
+                steamSelected = steamOpen,
                 menuItems = listOf(
                     "Controles" to {
                         tab = TgTab.BIBLIOTECA
                         controlsOpen = true
                     },
-                    "Steam (experimental)" to { steamOpen = true },
                     "Archivos y almacenamiento" to { filesOpen = true },
                     "Repositorio en GitHub" to {
                         openExternal(context, "https://github.com/HarveyYasuo/AndroidPC")
