@@ -3,6 +3,7 @@ package com.harvey.pcruntimeparaandroid.ui.steam
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,11 +11,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
@@ -23,6 +30,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -30,9 +39,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.harvey.pcruntimeparaandroid.R
 import com.harvey.pcruntimeparaandroid.data.steam.SteamClientManager
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteEngine
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteProbe
@@ -41,8 +54,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
- * Primera fase: usa el instalador/cliente REAL de Steam dentro de Wine.
- * No integra login Web API, no solicita credenciales y no simula la biblioteca.
+ * Steam Lite is the primary installation flow. The original Windows Steam
+ * client stays available under optional advanced tools, using AndroidPC's
+ * existing Wine/Box64 runtime. This layout does not change native workers.
  */
 @Composable
 fun SteamScreen(
@@ -65,6 +79,8 @@ fun SteamScreen(
     var repairingHttps by remember { mutableStateOf(false) }
     var repairLog by remember { mutableStateOf<String?>(null) }
     var rustProbe by remember { mutableStateOf<SteamLiteProbe?>(null) }
+    var showNativeDiagnostics by remember { mutableStateOf(false) }
+    var showClassicTools by remember { mutableStateOf(false) }
 
     fun refresh() {
         downloaded = manager.hasDownloadedInstaller()
@@ -78,51 +94,131 @@ fun SteamScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
             }
-            Text(
-                "Steam en AndroidPC",
-                style = MaterialTheme.typography.headlineSmall,
-                modifier = Modifier.padding(top = 8.dp),
-            )
-            Spacer(Modifier.weight(1f))
+            Surface(
+                modifier = Modifier.size(48.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFF1B2838),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_steam),
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Steam", style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    "Integrado con AndroidPC",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             IconButton(onClick = { refresh() }) {
-                Icon(Icons.Filled.Refresh, contentDescription = "Buscar Steam instalado")
+                Icon(Icons.Filled.Refresh, contentDescription = "Actualizar cliente Steam")
             }
         }
-        Text(
-            "Experimento: ejecuta el cliente original de Steam para Windows " +
-                "sobre Wine y Box64. Steam gestiona tu sesión, Steam Guard, " +
-                "biblioteca y descargas. La compatibilidad no está garantizada.",
-            style = MaterialTheme.typography.bodyMedium,
-        )
 
         Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Steam Lite — gestión experimental de instalaciones", style = MaterialTheme.typography.titleMedium)
+            Column(
+                Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.Download,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Text("Steam Lite", style = MaterialTheme.typography.titleLarge)
+                }
                 Text(
-                    "Motor nativo independiente para consultar Steam, descargar depots autorizados " +
-                        "y ensamblar instalaciones verificadas. Su registro en la biblioteca " +
-                        "es opcional; AndroidPC mantiene el motor Wine/Box64.",
-                    style = MaterialTheme.typography.bodySmall,
+                    "Accede a tus juegos, consulta depots y administra instalaciones " +
+                        "verificadas. Para jugar, utiliza la biblioteca y el runtime " +
+                        "que ya tiene AndroidPC.",
+                    style = MaterialTheme.typography.bodyMedium,
                 )
-                OutlinedButton(
-                    onClick = { rustProbe = SteamLiteEngine.probe() },
-                ) { Text("Verificar motor Rust nativo") }
-                rustProbe?.let { result ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                ) {
                     Text(
-                        result.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (result.available) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.error,
+                        if (runtimeReady) "Runtime Windows de AndroidPC: listo"
+                        else "Runtime Windows no preparado; las descargas Steam Lite siguen disponibles",
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
         }
 
         SteamLiteAuthenticationCard(onRegisterSteamGame = onRegisterSteamGame)
+
+        OutlinedButton(
+            modifier = Modifier.fillMaxWidth(),
+            onClick = { showNativeDiagnostics = !showNativeDiagnostics },
+        ) {
+            Icon(Icons.Filled.Tune, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text(if (showNativeDiagnostics) "Ocultar diagnóstico de Steam Lite"
+                 else "Diagnóstico del motor Steam Lite")
+        }
+        if (showNativeDiagnostics) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Diagnóstico nativo", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Comprueba la biblioteca Rust integrada sin iniciar descargas " +
+                            "ni ejecutar juegos.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedButton(onClick = { rustProbe = SteamLiteEngine.probe() }) {
+                        Text("Verificar motor nativo")
+                    }
+                    rustProbe?.let { result ->
+                        Text(
+                            result.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (result.available) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
+        }
+
+        OutlinedButton(
+            modifier = Modifier.fillMaxWidth(),
+            onClick = { showClassicTools = !showClassicTools },
+        ) {
+            Icon(Icons.Filled.Computer, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text(if (showClassicTools) "Ocultar cliente Steam para Windows"
+                 else "Cliente Steam para Windows y herramientas")
+        }
+        if (showClassicTools) {
+            Text(
+                "Ruta alternativa: instalador y cliente oficial de Steam para Windows " +
+                    "sobre Wine/Box64. No es necesario para las descargas de Steam Lite.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
         if (!runtimeReady) {
             Card(Modifier.fillMaxWidth()) {
@@ -294,5 +390,6 @@ fun SteamScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(8.dp))
+        }
     }
 }
