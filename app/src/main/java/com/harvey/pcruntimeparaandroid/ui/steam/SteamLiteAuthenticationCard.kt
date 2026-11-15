@@ -436,8 +436,9 @@ internal fun SteamLiteAuthenticationCard() {
                             )
                         }
                         Text(
-                            "Prueba real de Steam CDN: máximo un archivo de 8 MiB, " +
-                                "una transferencia simultánea, con SHA-1 y tamaño verificados. " +
+                            "Prueba real de Steam CDN: un archivo de hasta 8 MiB, " +
+                                "o lote explícito de hasta 5 archivos y 16 MiB. " +
+                                "Una transferencia simultánea, con SHA-1 y tamaño verificados. " +
                                 "Se guarda solo en el almacenamiento privado de AndroidPC. " +
                                 "Si el CM principal se desconectó, Rust verificará " +
                                 "la autorización con la conexión independiente. No instala el juego.",
@@ -486,28 +487,37 @@ internal fun SteamLiteAuthenticationCard() {
                                     cdnPilot.appId == selectedGame?.appId &&
                                     cdnPilot.depotId == depot.depotId &&
                                     cdnPilot.sizeBand == selectedSizeBand
-                                OutlinedButton(
-                                    enabled = !noPending,
-                                    onClick = {
-                                        val appId = selectedGame?.appId ?: return@OutlinedButton
-                                        actionError = null
-                                        scope.launch {
-                                            val accepted = withContext(Dispatchers.IO) {
-                                                SteamLiteEngine.startCdnPilot(
-                                                    context, appId, depot.depotId, selectedSizeBand
-                                                )
+                                listOf(1, 5).forEach { fileLimit ->
+                                    OutlinedButton(
+                                        enabled = !noPending,
+                                        onClick = {
+                                            val appId = selectedGame?.appId ?: return@OutlinedButton
+                                            actionError = null
+                                            scope.launch {
+                                                val accepted = withContext(Dispatchers.IO) {
+                                                    SteamLiteEngine.startCdnPilot(
+                                                        context, appId, depot.depotId,
+                                                        selectedSizeBand, fileLimit,
+                                                    )
+                                                }
+                                                if (!accepted) {
+                                                    actionError = "No se pudo iniciar la prueba CDN. " +
+                                                        "Comprueba la sesión, PICS y el espacio libre. " +
+                                                        "Para lotes se requieren al menos 272 MiB libres."
+                                                }
                                             }
-                                            if (!accepted) {
-                                                actionError = "No se pudo iniciar la prueba CDN. " +
-                                                    "Verifica la sesión, PICS y el espacio libre."
+                                        },
+                                    ) {
+                                        Text(
+                                            when {
+                                                noPending -> "Sin más archivos elegibles en depot ${depot.depotId}"
+                                                fileLimit == 1 ->
+                                                    "Descargar siguiente archivo de prueba del depot ${depot.depotId}"
+                                                else ->
+                                                    "Descargar lote de prueba: hasta 5 archivos / 16 MiB"
                                             }
-                                        }
-                                    },
-                                ) {
-                                    Text(
-                                        if (noPending) "Sin más archivos elegibles en depot ${depot.depotId}"
-                                        else "Descargar siguiente archivo de prueba del depot ${depot.depotId}"
-                                    )
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -521,7 +531,9 @@ internal fun SteamLiteAuthenticationCard() {
                                 "checking_existing" -> "Comprobando integridad de archivos anteriores..."
                                 "all_verified" -> "Todos los archivos elegibles de este rango ya están verificados."
                                 "downloading" -> "Transfiriendo y verificando fragmentos..."
-                                "completed" -> "Archivo real descargado y verificado correctamente."
+                                "completed" -> if (cdnPilot.maxFiles > 1)
+                                    "Lote CDN completado; cada archivo publicado se verificó individualmente."
+                                else "Archivo real descargado y verificado correctamente."
                                 "cancelled" -> "Transferencia cancelada."
                                 "error" -> "Fallo controlado: ${cdnPilot.errorCode ?: "UNKNOWN"}"
                                 else -> "Estado: ${cdnPilot.phase}"
@@ -535,6 +547,14 @@ internal fun SteamLiteAuthenticationCard() {
                                 Text(
                                     "El manifiesto no contiene archivos seguros dentro del rango seleccionado. " +
                                         "Puedes elegir otro rango, sin descargar nada.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            if (cdnPilot.maxFiles > 1) {
+                                Text(
+                                    "Lote: ${cdnPilot.completedFiles} / ${cdnPilot.plannedFiles} archivos completados. " +
+                                        "${cdnPilot.batchVerifiedBytes} / ${cdnPilot.batchTotalBytes} bytes procesados " +
+                                        "y comprobados por fragmento.",
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
@@ -555,7 +575,12 @@ internal fun SteamLiteAuthenticationCard() {
                                 OutlinedButton(onClick = {
                                     SteamLiteEngine.cancelCdnPilot()
                                     cdnPilot = SteamLiteCdnPilotState()
-                                }) { Text("Cancelar descarga de prueba") }
+                                }) {
+                                    Text(
+                                        if (cdnPilot.maxFiles > 1) "Cancelar lote de prueba"
+                                        else "Cancelar descarga de prueba"
+                                    )
+                                }
                             }
                         }
                         if (depotSnapshot.truncated || depotSnapshot.depots.size > 12) {

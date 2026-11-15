@@ -28,6 +28,7 @@ internal class SteamLiteBridge {
         privateFilesDir: String,
         availableBytes: Long,
         sizeBand: Int,
+        maxFiles: Int,
     ): Boolean
     external fun nativeCdnPilotSnapshot(): String
     external fun nativeCdnPilotCancel()
@@ -93,6 +94,11 @@ data class SteamLiteCdnPilotState(
     val totalBytes: Long = 0,
     val verifiedBytes: Long = 0,
     val skippedVerifiedFiles: Int = 0,
+    val maxFiles: Int = 1,
+    val plannedFiles: Int = 0,
+    val completedFiles: Int = 0,
+    val batchTotalBytes: Long = 0,
+    val batchVerifiedBytes: Long = 0,
     val errorCode: String? = null,
 )
 
@@ -363,9 +369,15 @@ object SteamLiteEngine {
         }
     }
 
-    /** App-private, explicit one-file CDN pilot; never accesses Wine prefixes. */
-    fun startCdnPilot(context: Context, appId: Long, depotId: Long, sizeBand: Int): Boolean {
-        if (sizeBand !in 0..3) return false
+    /** Explicit bounded CDN pilot; one file or at most five sequential files. */
+    fun startCdnPilot(
+        context: Context,
+        appId: Long,
+        depotId: Long,
+        sizeBand: Int,
+        maxFiles: Int,
+    ): Boolean {
+        if (sizeBand !in 0..3 || maxFiles !in 1..5) return false
         if (loadResult.isFailure) return false
         val bridge = SteamLiteBridge()
         val tlsReady = runCatching {
@@ -380,6 +392,7 @@ object SteamLiteEngine {
                 privateFilesDir = root.absolutePath,
                 availableBytes = root.usableSpace,
                 sizeBand = sizeBand,
+                maxFiles = maxFiles,
             )
         }.getOrDefault(false)
     }
@@ -401,6 +414,11 @@ object SteamLiteEngine {
                 totalBytes = root.optLong("totalBytes", 0),
                 verifiedBytes = root.optLong("verifiedBytes", 0),
                 skippedVerifiedFiles = root.optInt("skippedVerifiedFiles", 0),
+                maxFiles = root.optInt("maxFiles", 1),
+                plannedFiles = root.optInt("plannedFiles", 0),
+                completedFiles = root.optInt("completedFiles", 0),
+                batchTotalBytes = root.optLong("batchTotalBytes", 0),
+                batchVerifiedBytes = root.optLong("batchVerifiedBytes", 0),
                 errorCode = root.optString("errorCode").takeIf {
                     !root.isNull("errorCode") && it.isNotBlank()
                 },
