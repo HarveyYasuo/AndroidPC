@@ -789,8 +789,12 @@ internal fun SteamLiteAuthenticationCard() {
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             Text(
-                                "Copia: ${installation.filesCopied} archivos, " +
-                                    "${installation.bytesCopied} / ${installation.bytesTotal} bytes procesados.",
+                                "Copia nueva: ${installation.filesCopied} archivos, " +
+                                    "${installation.bytesCopied} bytes. Recuperados del staging: " +
+                                    "${installation.filesReused} archivos, " +
+                                    "${installation.bytesReused} bytes. Total: " +
+                                    "${installation.bytesCopied + installation.bytesReused} / " +
+                                    "${installation.bytesTotal} bytes.",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             if (installation.executableCount > 0) {

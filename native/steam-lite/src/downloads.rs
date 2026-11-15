@@ -57,6 +57,8 @@ pub fn preflight(app_id: u32, available_bytes: u64, in_library: bool) -> Downloa
 #[derive(Debug)]
 pub enum StageError {
     InvalidPath,
+    /// A caller requested to interrupt a potentially long SHA-1 verification.
+    Aborted,
     InvalidSize,
     ChunkTooLarge,
     TooManyBytes,
@@ -161,6 +163,27 @@ pub fn inspect_existing(
     expected_len: u64,
     expected_hash: [u8; 20],
 ) -> Result<ExistingFile, StageError> {
+    inspect_existing_with_abort(
+        private_root,
+        manifest_path,
+        expected_len,
+        expected_hash,
+        &|| false,
+    )
+}
+
+/// Same bounded-memory verification, but polls the caller's cancellation
+/// condition before every 64-KiB read (including the very first read).
+pub fn inspect_existing_with_abort(
+    private_root: &Path,
+    manifest_path: &str,
+    expected_len: u64,
+    expected_hash: [u8; 20],
+    should_abort: &dyn Fn() -> bool,
+) -> Result<ExistingFile, StageError> {
+    if should_abort() {
+        return Err(StageError::Aborted);
+    }
     let relative = normalized_path(manifest_path)?;
     let final_path = private_root.join(relative);
     let meta = match fs::symlink_metadata(&final_path) {
@@ -197,6 +220,9 @@ pub fn inspect_existing(
     let mut hash = Sha1::new();
     let mut read_bytes = 0u64;
     loop {
+        if should_abort() {
+            return Err(StageError::Aborted);
+        }
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;
@@ -497,6 +523,30 @@ mod tests {
             Err(StageError::ExistingDigestMismatch)
         ));
         assert_eq!(fs::read(dir.path().join(path)).unwrap(), b"xyz");
+    }
+
+    #[test]
+    fn large_existing_file_hash_can_be_cancelled_between_blocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = vec![0x5a; STREAM_BUFFER_BYTES * 4];
+        fs::write(dir.path().join("large.bin"), &data).unwrap();
+        let checks = std::cell::Cell::new(0u32);
+        let should_abort = || {
+            checks.set(checks.get() + 1);
+            checks.get() > 2
+        };
+        assert!(matches!(
+            inspect_existing_with_abort(
+                dir.path(),
+                "large.bin",
+                data.len() as u64,
+                digest(&data),
+                &should_abort,
+            ),
+            Err(StageError::Aborted)
+        ));
+        assert!(checks.get() >= 3);
+        assert_eq!(fs::read(dir.path().join("large.bin")).unwrap(), data);
     }
 
     #[cfg(unix)]
