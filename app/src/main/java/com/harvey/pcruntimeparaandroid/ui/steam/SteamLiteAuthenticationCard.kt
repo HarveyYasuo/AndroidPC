@@ -830,7 +830,8 @@ internal fun SteamLiteAuthenticationCard() {
                                     }
                                 }
                                 if (pePreflight.status != "not_checked" &&
-                                    pePreflightAppId == selectedGame?.appId
+                                    pePreflightAppId == selectedGame?.appId &&
+                                    installation.phase in setOf("existing_verified", "assembled")
                                 ) {
                                     Text(
                                         "Inspección PE: ${pePreflight.path}; estado: " +
