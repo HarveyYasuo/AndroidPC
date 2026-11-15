@@ -550,7 +550,7 @@ internal fun SteamLiteAuthenticationCard() {
                                     cdnPilot.appId == selectedGame?.appId &&
                                     cdnPilot.depotId == depot.depotId &&
                                     cdnPilot.depotTotalFiles > 0 &&
-                                    cdnPilot.depotPendingBytes > 0L
+                                    cdnPilot.depotExistingFiles < cdnPilot.depotTotalFiles
                                 ) {
                                     Button(onClick = {
                                         val appId = selectedGame?.appId ?: return@Button
@@ -583,7 +583,10 @@ internal fun SteamLiteAuthenticationCard() {
                                 "checking_license" -> "Verificando autorización del depot..."
                                 "fetching_manifest" -> "Obteniendo manifiesto autorizado..."
                                 "checking_existing" -> "Comprobando integridad de archivos anteriores..."
-                                "planned" -> "Plan del depot preparado. No se ha descargado ningún archivo nuevo."
+                                "planned" -> if (cdnPilot.depotExistingFiles == cdnPilot.depotTotalFiles &&
+                                    cdnPilot.depotTotalFiles > 0)
+                                    "Todos los archivos regulares del plan ya están verificados."
+                                else "Plan del depot preparado. No se ha descargado ningún archivo nuevo."
                                 "paused" -> "Gestor pausado. Los archivos verificados permanecen guardados."
                                 "depot_files_complete" -> "Todos los archivos regulares compatibles están verificados. Esto no demuestra que el juego pueda ejecutarse."
                                 "all_verified" -> "Todos los archivos elegibles de este rango ya están verificados."
