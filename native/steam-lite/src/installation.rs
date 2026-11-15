@@ -311,8 +311,7 @@ fn combine(
             let relative = normalized.to_string_lossy().replace('\\', "/");
             let key = relative.to_lowercase();
             let sha = digest_from_hex(&file.sha1)?;
-            if key == install_metadata::RECORD_NAME
-                || key == ".steam-lite-install-record.json.part"
+            if key == install_metadata::RECORD_NAME || key == ".steam-lite-install-record.json.part"
             {
                 return Err("INSTALL_RESERVED_METADATA_PATH");
             }
@@ -348,8 +347,10 @@ fn combine(
         let partial = format!("{prefix}.{leaf}.steam-lite.part");
         let nested = format!("{partial}/");
         if paths.contains_key(&partial)
-            || paths.range(nested.clone()..)
-                .next().is_some_and(|(name, _)| name.starts_with(&nested))
+            || paths
+                .range(nested.clone()..)
+                .next()
+                .is_some_and(|(name, _)| name.starts_with(&nested))
         {
             return Err("INSTALL_STAGING_NAME_COLLISION");
         }
@@ -943,7 +944,12 @@ mod tests {
             combine(root.path(), 42, &[a, b]),
             Err("INSTALL_STAGING_NAME_COLLISION")
         ));
-        let a = r(42, 1, 100, &[(".steam-lite-install-record.json.part", b"abc")]);
+        let a = r(
+            42,
+            1,
+            100,
+            &[(".steam-lite-install-record.json.part", b"abc")],
+        );
         assert!(matches!(
             combine(root.path(), 42, &[a]),
             Err("INSTALL_RESERVED_METADATA_PATH")
