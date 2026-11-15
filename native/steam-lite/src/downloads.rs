@@ -241,9 +241,8 @@ impl VerifiedStagedFile {
         expected_hash: [u8; 20],
     ) -> Result<Self, StageError> {
         let relative = normalized_path(manifest_path)?;
-        if expected_len == 0 {
-            return Err(StageError::InvalidSize);
-        }
+        // A zero-byte regular file is valid only if its manifest SHA-1
+        // matches the SHA-1 of empty content at finish().
         fs::create_dir_all(private_root)?;
         let final_path = private_root.join(relative);
         if final_path.exists() {
@@ -472,6 +471,17 @@ mod tests {
             inspect_existing(dir.path(), "link.bin", 3, digest(b"abc")),
             Err(StageError::InvalidPath)
         ));
+    }
+
+    #[test]
+    fn empty_files_are_published_only_with_correct_sha1() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = Sha1::digest(b"").into();
+        let staged = VerifiedStagedFile::new(dir.path(), "empty.txt", 0, good).unwrap();
+        assert_eq!(fs::read(staged.finish().unwrap()).unwrap(), b"");
+        let bad = VerifiedStagedFile::new(dir.path(), "bad.txt", 0, digest(b"wrong")).unwrap();
+        assert!(matches!(bad.finish(), Err(StageError::DigestMismatch)));
+        assert!(!dir.path().join("bad.txt").exists());
     }
 
     #[test]
