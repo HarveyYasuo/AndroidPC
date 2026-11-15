@@ -260,7 +260,8 @@ mod tests {
             chunk.compressed_size = Some(1024 * 1024);
             file.chunks.push(chunk);
         }
-        let plan = build_plan(&DepotManifest::new(vec![file]), dir.path()).unwrap();
+        let manifest = DepotManifest::new(vec![file]);
+        let plan = build_plan(&manifest, dir.path()).unwrap();
         assert_eq!(plan.total_bytes, 32 * 1024 * 1024);
         assert_eq!(plan.pending.len(), 1);
     }
