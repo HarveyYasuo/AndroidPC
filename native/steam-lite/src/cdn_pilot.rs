@@ -1,4 +1,4 @@
-//! 2B.2: real, opt-in CDN pilot for exactly ONE small file of an authorized
+//! 2B.4: opt-in, bounded CDN pilot for up to FIVE small files of an authorized
 //! Steam public depot. This is not a game installer and is not unattended.
 //!
 //! Workflow: QR session -> PICS candidate -> depot key -> manifest request code
@@ -6,7 +6,8 @@
 //! -> private app file. No tokens or depot keys cross JNI.
 //!
 //! SECURITY: maximum one request worker, one chunk at a time, 2 MiB max raw
-//! or decoded chunk, 8 MiB max published file, 16 MiB raw / 64 MiB unpacked
+//! or decoded chunk, 8 MiB per file, 5 files / 16 MiB per batch,
+//! 16 MiB raw / 64 MiB unpacked
 //! manifest, HTTPS-only endpoints, explicit cancellation, no overwrite.
 use crate::{auth, depot, downloads};
 use serde::Serialize;
@@ -25,12 +26,17 @@ use steamroom_client::login::LoginBuilder;
 use tokio::sync::oneshot;
 
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_BATCH_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_BATCH_FILES: usize = 5;
+// Reserve the original 256 MiB even after a full 16-MiB batch.
+const BATCH_MIN_FREE_BYTES: u64 = (256 + 16) * 1024 * 1024;
 const MAX_MANIFEST_RAW: usize = 16 * 1024 * 1024;
 const MAX_MANIFEST_UNPACKED: usize = 64 * 1024 * 1024;
 const MAX_MANIFEST_FILES: usize = 100_000;
 const MAX_CHUNKS: usize = 64;
 const MAX_CDN_CANDIDATES: usize = 8;
 const JOB_TIMEOUT: Duration = Duration::from_secs(300);
+const BATCH_JOB_TIMEOUT: Duration = Duration::from_secs(600);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(45);
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(35);
@@ -142,6 +148,11 @@ pub struct PilotSnapshot {
     pub total_bytes: u64,
     pub verified_bytes: u64,
     pub skipped_verified_files: u32,
+    pub max_files: u8,
+    pub planned_files: u8,
+    pub completed_files: u8,
+    pub batch_total_bytes: u64,
+    pub batch_verified_bytes: u64,
     pub error_code: Option<&'static str>,
 }
 
@@ -156,6 +167,11 @@ impl Default for PilotSnapshot {
             total_bytes: 0,
             verified_bytes: 0,
             skipped_verified_files: 0,
+            max_files: 1,
+            planned_files: 0,
+            completed_files: 0,
+            batch_total_bytes: 0,
+            batch_verified_bytes: 0,
             error_code: None,
         }
     }
@@ -225,7 +241,7 @@ pub fn snapshot_json() -> String {
         state.snapshot.clone()
     };
     serde_json::to_string(&snapshot).unwrap_or_else(|_| {
-        String::from(r#"{"phase":"error","appId":0,"depotId":0,"sizeBand":0,"fileName":null,"totalBytes":0,"verifiedBytes":0,"skippedVerifiedFiles":0,"errorCode":"SERIALIZATION_FAILED"}"#)
+        String::from(r#"{"phase":"error","appId":0,"depotId":0,"sizeBand":0,"fileName":null,"totalBytes":0,"verifiedBytes":0,"skippedVerifiedFiles":0,"maxFiles":1,"plannedFiles":0,"completedFiles":0,"batchTotalBytes":0,"batchVerifiedBytes":0,"errorCode":"SERIALIZATION_FAILED"}"#)
     })
 }
 
@@ -237,7 +253,11 @@ pub fn begin(
     root: PathBuf,
     available_bytes: u64,
     size_band: SizeBand,
+    max_files: usize,
 ) -> bool {
+    if !(1..=MAX_BATCH_FILES).contains(&max_files) {
+        return false;
+    }
     let mut service = lock(controller());
     if service
         .worker
@@ -255,9 +275,11 @@ pub fn begin(
     let scoped_credential = scoped_candidate.and_then(|(_, auth_gen)| {
         auth::credential_for_pics_lease(app_id, auth_gen).map(|credential| (credential, auth_gen))
     });
-    let supported = downloads::preflight(app_id, available_bytes, scoped_credential.is_some())
+    let preflight_ok = downloads::preflight(app_id, available_bytes, scoped_credential.is_some())
         .error_code
         .is_none();
+    let batch_space_ok = max_files == 1 || available_bytes >= BATCH_MIN_FREE_BYTES;
+    let supported = preflight_ok && batch_space_ok;
     let candidate = scoped_candidate.map(|(manifest, _)| manifest);
 
     let generation = {
@@ -272,8 +294,11 @@ pub fn begin(
             app_id,
             depot_id,
             size_band: size_band as u8,
-            error_code: if !supported {
+            max_files: max_files as u8,
+            error_code: if !preflight_ok {
                 Some("PREFLIGHT_FAILED")
+            } else if !batch_space_ok {
+                Some("BATCH_STORAGE_RESERVE")
             } else if candidate.is_none() {
                 Some("PICS_CANDIDATE_REQUIRED")
             } else {
@@ -324,7 +349,9 @@ pub fn begin(
                                 s.error_code = None;
                             });
                         }
-                        result = tokio::time::timeout(JOB_TIMEOUT, run(
+                        result = tokio::time::timeout(
+                            if max_files == 1 { JOB_TIMEOUT } else { BATCH_JOB_TIMEOUT },
+                            run(
                             Arc::clone(&state),
                             generation,
                             app_id,
@@ -334,6 +361,7 @@ pub fn begin(
                             credential,
                             auth_lease,
                             size_band,
+                            max_files,
                         )) => {
                             match result {
                                 Ok(Ok(PilotOutcome::Downloaded)) => publish(&state, generation, |s| {
@@ -462,14 +490,26 @@ fn pick_file(manifest: &DepotManifest) -> Result<&ManifestFile, &'static str> {
         .ok_or("NO_SMALL_SAFE_FILE")
 }
 
-/// One explicit tap selects exactly one missing file. Every earlier eligible
-/// file is revalidated from app-private storage (SHA-1 + exact byte length).
-/// Corrupt or inaccessible existing files block rather than being replaced.
-fn pick_next_file<'a>(
+/// Exactly one immutable plan per explicit request. Existing content
+/// is SHA-1/size checked before selecting new files. Every file is eligible
+/// independently; the plan can contain at most five files / 16 MiB.
+struct BatchSelection<'a> {
+    files: Vec<&'a ManifestFile>,
+    skipped_verified: u32,
+    total_bytes: u64,
+}
+
+/// Deterministic ascending-size selection; no network access or writes.
+/// On a bad existing file, fail closed without deleting or replacing it.
+fn pick_batch<'a>(
     manifest: &'a DepotManifest,
     private_root: &Path,
     size_band: SizeBand,
-) -> Result<(Option<&'a ManifestFile>, u32), &'static str> {
+    max_files: usize,
+) -> Result<BatchSelection<'a>, &'static str> {
+    if !(1..=MAX_BATCH_FILES).contains(&max_files) {
+        return Err("BATCH_LIMIT_INVALID");
+    }
     let mut candidates: Vec<_> = manifest
         .files
         .iter()
@@ -483,15 +523,31 @@ fn pick_next_file<'a>(
             .cmp(&b.size)
             .then_with(|| a.filename.cmp(&b.filename))
     });
-    let mut verified = 0u32;
+    let mut selection = BatchSelection {
+        files: Vec::with_capacity(max_files),
+        skipped_verified: 0,
+        total_bytes: 0,
+    };
     for file in candidates {
+        if selection.files.len() == max_files {
+            break;
+        }
         let expected = file.sha_content.ok_or("FILE_HASH_MISSING")?;
         match downloads::inspect_existing(private_root, &file.filename, file.size, expected) {
             Ok(downloads::ExistingFile::Verified) => {
-                verified += 1;
+                selection.skipped_verified = selection.skipped_verified.saturating_add(1);
             }
             Ok(downloads::ExistingFile::Missing) => {
-                return Ok((Some(file), verified));
+                let next_total = selection
+                    .total_bytes
+                    .checked_add(file.size)
+                    .ok_or("BATCH_SIZE_OVERFLOW")?;
+                if next_total > MAX_BATCH_BYTES {
+                    // Candidates are size-sorted. Larger entries cannot fit.
+                    break;
+                }
+                selection.files.push(file);
+                selection.total_bytes = next_total;
             }
             Err(downloads::StageError::ExistingSizeMismatch) => {
                 return Err("EXISTING_FILE_SIZE_MISMATCH");
@@ -502,7 +558,21 @@ fn pick_next_file<'a>(
             Err(_) => return Err("EXISTING_FILE_INSPECT_FAILED"),
         }
     }
-    Ok((None, verified))
+    Ok(selection)
+}
+
+// Preserve the 0.6.5/0.6.6 single-file test contract.
+#[cfg(test)]
+fn pick_next_file<'a>(
+    manifest: &'a DepotManifest,
+    private_root: &Path,
+    size_band: SizeBand,
+) -> Result<(Option<&'a ManifestFile>, u32), &'static str> {
+    let selection = pick_batch(manifest, private_root, size_band, 1)?;
+    Ok((
+        selection.files.into_iter().next(),
+        selection.skipped_verified,
+    ))
 }
 
 async fn run(
@@ -515,6 +585,7 @@ async fn run(
     credential: auth::DepotCredential,
     auth_lease: u64,
     size_band: SizeBand,
+    max_files: usize,
 ) -> Result<PilotOutcome, &'static str> {
     let client = tokio::time::timeout(
         LOGIN_TIMEOUT,
@@ -642,89 +713,107 @@ async fn run(
     if !auth::download_lease_valid(auth_lease) {
         return Err("SESSION_CLOSED");
     }
-    let (next, skipped) = pick_next_file(&manifest, &dir, size_band)?;
-    publish(&state, generation, |s| s.skipped_verified_files = skipped);
+    let plan = pick_batch(&manifest, &dir, size_band, max_files)?;
+    publish(&state, generation, |s| {
+        s.skipped_verified_files = plan.skipped_verified;
+        s.planned_files = plan.files.len() as u8;
+        s.batch_total_bytes = plan.total_bytes;
+    });
     if !auth::download_lease_valid(auth_lease) {
         return Err("SESSION_CLOSED");
     }
-    let Some(file) = next else {
+    if plan.files.is_empty() {
         return Ok(PilotOutcome::AllEligibleVerified);
-    };
-    let expected_sha1 = file.sha_content.ok_or("FILE_HASH_MISSING")?;
-    let relative =
-        downloads::normalized_path(&file.filename).map_err(|_| "MANIFEST_UNSAFE_PATH")?;
-    let label: String = relative.to_string_lossy().chars().take(160).collect();
-    publish(&state, generation, |s| {
-        s.phase = "downloading";
-        s.file_name = Some(label);
-        s.total_bytes = file.size;
-        s.verified_bytes = 0;
-    });
+    }
 
-    let mut staged =
-        downloads::VerifiedStagedFile::new(&dir, &file.filename, file.size, expected_sha1)
-            .map_err(|error| match error {
-                downloads::StageError::Io(io_error)
-                    if io_error.kind() == std::io::ErrorKind::AlreadyExists =>
-                {
-                    "STAGING_ALREADY_EXISTS"
-                }
-                _ => "STAGING_CREATE",
-            })?;
-
-    let mut written_bytes = 0u64;
-    for chunk_meta in &file.chunks {
+    // One worker and one chunk at a time. A completed file is durable if
+    // the user cancels during a later file; the unfinished .part is removed
+    // by VerifiedStagedFile::drop. There is no whole-batch rollback.
+    for file in plan.files {
         if !auth::download_lease_valid(auth_lease) {
             return Err("SESSION_CLOSED");
         }
-        let raw = tokio::time::timeout(
-            HTTP_TIMEOUT,
-            cdn.download_chunk(&server, depot, &chunk_meta.id, auth_token.as_deref()),
-        )
-        .await
-        .map_err(|_| "CHUNK_TIMEOUT")?
-        .map_err(|_| "CHUNK_HTTP")?;
-        if raw.len() > downloads::MAX_WRITE_BYTES {
-            return Err("CHUNK_RAW_TOO_LARGE");
-        }
-        let decoded = chunk::process_chunk(
-            &raw,
-            &key,
-            chunk_meta.uncompressed_size,
-            chunk_meta.checksum,
-        )
-        .map_err(|_| "CHUNK_DECRYPT_OR_CHECKSUM")?;
-        let actual: [u8; 20] = Sha1::digest(&decoded).into();
-        if actual != chunk_meta.id.0 {
-            return Err("CHUNK_SHA1_MISMATCH");
-        }
-        staged.write_chunk(&decoded).map_err(|_| "STAGING_WRITE")?;
-        written_bytes = written_bytes.saturating_add(decoded.len() as u64);
+        let expected_sha1 = file.sha_content.ok_or("FILE_HASH_MISSING")?;
+        let relative =
+            downloads::normalized_path(&file.filename).map_err(|_| "MANIFEST_UNSAFE_PATH")?;
+        let label: String = relative.to_string_lossy().chars().take(160).collect();
         publish(&state, generation, |s| {
-            s.verified_bytes = s
-                .verified_bytes
-                .saturating_add(decoded.len() as u64)
-                .min(s.total_bytes);
+            s.phase = "downloading";
+            s.file_name = Some(label);
+            s.total_bytes = file.size;
+            s.verified_bytes = 0;
+        });
+
+        let mut staged =
+            downloads::VerifiedStagedFile::new(&dir, &file.filename, file.size, expected_sha1)
+                .map_err(|error| match error {
+                    downloads::StageError::Io(io_error)
+                        if io_error.kind() == std::io::ErrorKind::AlreadyExists =>
+                    {
+                        "STAGING_ALREADY_EXISTS"
+                    }
+                    _ => "STAGING_CREATE",
+                })?;
+
+        let mut written_bytes = 0u64;
+        for chunk_meta in &file.chunks {
+            if !auth::download_lease_valid(auth_lease) {
+                return Err("SESSION_CLOSED");
+            }
+            let raw = tokio::time::timeout(
+                HTTP_TIMEOUT,
+                cdn.download_chunk(&server, depot, &chunk_meta.id, auth_token.as_deref()),
+            )
+            .await
+            .map_err(|_| "CHUNK_TIMEOUT")?
+            .map_err(|_| "CHUNK_HTTP")?;
+            if raw.len() > downloads::MAX_WRITE_BYTES {
+                return Err("CHUNK_RAW_TOO_LARGE");
+            }
+            let decoded = chunk::process_chunk(
+                &raw,
+                &key,
+                chunk_meta.uncompressed_size,
+                chunk_meta.checksum,
+            )
+            .map_err(|_| "CHUNK_DECRYPT_OR_CHECKSUM")?;
+            let actual: [u8; 20] = Sha1::digest(&decoded).into();
+            if actual != chunk_meta.id.0 {
+                return Err("CHUNK_SHA1_MISMATCH");
+            }
+            staged.write_chunk(&decoded).map_err(|_| "STAGING_WRITE")?;
+            written_bytes = written_bytes.saturating_add(decoded.len() as u64);
+            publish(&state, generation, |s| {
+                s.verified_bytes = s
+                    .verified_bytes
+                    .saturating_add(decoded.len() as u64)
+                    .min(s.total_bytes);
+                s.batch_verified_bytes = s
+                    .batch_verified_bytes
+                    .saturating_add(decoded.len() as u64)
+                    .min(s.batch_total_bytes);
+            });
+        }
+        if !auth::download_lease_valid(auth_lease) {
+            return Err("SESSION_CLOSED");
+        }
+        finish_diag("finalize_begin", "NONE", written_bytes, file.size, -1);
+        if let Err(error) = staged.finish() {
+            let code = finish_error_code(&error);
+            finish_diag(
+                "finalize_error",
+                code,
+                written_bytes,
+                file.size,
+                finish_errno(&error),
+            );
+            return Err(code);
+        }
+        finish_diag("finalize_ok", "NONE", written_bytes, file.size, -1);
+        publish(&state, generation, |s| {
+            s.completed_files = s.completed_files.saturating_add(1);
         });
     }
-    // Recheck immediately before publishing the verified file. Explicit
-    // sign-out/account switch must never publish a staged transfer.
-    if !auth::download_lease_valid(auth_lease) {
-        return Err("SESSION_CLOSED");
-    }
-    finish_diag("finalize_begin", "NONE", written_bytes, file.size, -1);
-    if let Err(error) = staged.finish() {
-        let code = finish_error_code(&error);
-        finish_diag(
-            "finalize_error",
-            code,
-            written_bytes,
-            file.size,
-            finish_errno(&error),
-        );
-        return Err(code);
-    }
-    finish_diag("finalize_ok", "NONE", written_bytes, file.size, -1);
     Ok(PilotOutcome::Downloaded)
 }
 
@@ -933,6 +1022,100 @@ mod tests {
             pick_next_file(&manifest, dir.path(), SizeBand::KiB256ToMiB1),
             Err("NO_ELIGIBLE_FILE_IN_RANGE")
         ));
+    }
+
+    #[test]
+    fn batch_plan_respects_file_and_byte_caps() {
+        // Five 4-MiB candidates would require 20 MiB. Only the first
+        // four can enter a 16-MiB batch even with max_files=5.
+        let mut files = Vec::new();
+        for i in 0..5 {
+            let mut file = ManifestFile::new(format!("f{i}.bin"), 4 * 1024 * 1024);
+            file.sha_content = Some([7; 20]);
+            for offset in [0u64, 2 * 1024 * 1024] {
+                let mut chunk = ManifestChunk::new(ChunkId([3; 20]), 0, (2 * 1024 * 1024) as u32);
+                chunk.offset = Some(offset);
+                chunk.compressed_size = Some(128);
+                file.chunks.push(chunk);
+            }
+            files.push(file);
+        }
+        let manifest = DepotManifest::new(files);
+        let dir = tempfile::tempdir().unwrap();
+        let selection = pick_batch(&manifest, dir.path(), SizeBand::Any, 5).unwrap();
+        assert_eq!(selection.files.len(), 4);
+        assert_eq!(selection.total_bytes, MAX_BATCH_BYTES);
+        assert_eq!(selection.skipped_verified, 0);
+        let only_one = pick_batch(&manifest, dir.path(), SizeBand::Any, 1).unwrap();
+        assert_eq!(only_one.files.len(), 1);
+        assert_eq!(only_one.total_bytes, 4 * 1024 * 1024);
+        assert!(matches!(
+            pick_batch(&manifest, dir.path(), SizeBand::Any, 0),
+            Err("BATCH_LIMIT_INVALID")
+        ));
+        assert!(matches!(
+            pick_batch(&manifest, dir.path(), SizeBand::Any, 6),
+            Err("BATCH_LIMIT_INVALID")
+        ));
+    }
+
+    #[test]
+    fn batch_skips_verified_and_keeps_completed_files() {
+        let mut files = Vec::new();
+        for i in 0..6u8 {
+            let name = format!("file{i}.bin");
+            let bytes = [i + 1; 8];
+            let digest: [u8; 20] = Sha1::digest(bytes).into();
+            let mut file = ManifestFile::new(name.clone(), 8);
+            file.sha_content = Some(digest);
+            let mut chunk = ManifestChunk::new(ChunkId(digest), 0, 8);
+            chunk.offset = Some(0);
+            chunk.compressed_size = Some(32);
+            file.chunks = vec![chunk];
+            files.push(file);
+        }
+        let manifest = DepotManifest::new(files);
+        let dir = tempfile::tempdir().unwrap();
+        let plan = pick_batch(&manifest, dir.path(), SizeBand::Any, 5).unwrap();
+        assert_eq!(plan.files.len(), 5);
+        assert_eq!(plan.total_bytes, 40);
+        for file in &plan.files {
+            let bytes = [file.filename.as_bytes()[4] - b'0' + 1; 8];
+            let mut staged = downloads::VerifiedStagedFile::new(
+                dir.path(),
+                &file.filename,
+                file.size,
+                file.sha_content.unwrap(),
+            )
+            .unwrap();
+            staged.write_chunk(&bytes).unwrap();
+            staged.finish().unwrap();
+        }
+        let next = pick_batch(&manifest, dir.path(), SizeBand::Any, 5).unwrap();
+        assert_eq!(next.skipped_verified, 5);
+        assert_eq!(next.files.len(), 1);
+        assert_eq!(next.total_bytes, 8);
+        assert_eq!(next.files[0].filename, "file5.bin");
+        // A failed/incomplete later staging must not erase an earlier
+        // completely verified and published file.
+        let mut staged = downloads::VerifiedStagedFile::new(
+            dir.path(),
+            "file5.bin",
+            8,
+            manifest.files[5].sha_content.unwrap(),
+        )
+        .unwrap();
+        staged.write_chunk(b"a").unwrap();
+        drop(staged);
+        assert!(!dir.path().join("file5.bin").exists());
+        assert_eq!(std::fs::read(dir.path().join("file0.bin")).unwrap(), [1; 8]);
+        assert_eq!(
+            pick_batch(&manifest, dir.path(), SizeBand::Any, 5)
+                .unwrap()
+                .files
+                .len(),
+            1
+        );
     }
 
     #[test]

@@ -209,6 +209,7 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
     private_root: JString,
     available_bytes: jlong,
     size_band: jint,
+    max_files: jint,
 ) -> jboolean {
     if app_id <= 0
         || app_id > u32::MAX as jlong
@@ -221,6 +222,9 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
     let Some(size_band) = cdn_pilot::SizeBand::from_i32(size_band) else {
         return JNI_FALSE;
     };
+    if !(1..=5).contains(&max_files) {
+        return JNI_FALSE;
+    }
     let root: String = match env.get_string(&private_root) {
         Ok(value) => value.into(),
         Err(_) => return JNI_FALSE,
@@ -234,6 +238,7 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
         std::path::PathBuf::from(root),
         available_bytes as u64,
         size_band,
+        max_files as usize,
     ) {
         JNI_TRUE
     } else {
