@@ -145,16 +145,40 @@ pub fn library_contains(app_id: u32) -> bool {
 /// logged-in account with the selected app present in the loaded library.
 /// Library membership is NOT authorization to download an individual depot.
 pub(crate) fn active_depot_credential(app_id: u32) -> Option<DepotCredential> {
+    download_credential_and_lease(app_id).map(|(credential, _lease)| credential)
+}
+
+/// Issue a short-lived lease ONLY while the user has a live authenticated
+/// session, the app appears in Steam's loaded library, and a credential is
+/// available. A CM drop does not revoke this already-issued lease: the
+/// independent Steamroom connection still must authorize the depot itself.
+/// Explicit sign-out or a replaced auth generation always invalidates it.
+pub(crate) fn download_credential_and_lease(app_id: u32) -> Option<(DepotCredential, u64)> {
     if app_id == 0 {
         return None;
     }
     let service = lock(controller());
     let state = lock(&service.state);
     if state.snapshot.phase == "ready" && state.owned_app_ids.binary_search(&app_id).is_ok() {
-        state.depot_credential.clone()
+        state
+            .depot_credential
+            .clone()
+            .map(|credential| (credential, state.generation))
     } else {
         None
     }
+}
+
+/// Protect an ongoing transfer from continued work after explicit logout,
+/// switch of Steam account or a failed authorization session. An unexpected
+/// primary CM disconnect does not by itself invalidate a previously issued
+/// download lease; the SECOND CM session and depot key must be authorized by
+/// Steam before any content is accepted.
+pub(crate) fn download_lease_valid(generation: u64) -> bool {
+    let service = lock(controller());
+    let state = lock(&service.state);
+    state.generation == generation
+        && !matches!(state.snapshot.phase.as_str(), "idle" | "error")
 }
 
 pub fn snapshot_json() -> String {
@@ -384,9 +408,14 @@ async fn authenticate(
                     };
                 }
                 drop(current);
-                if matched {
+                if matched && !crate::cdn_pilot::is_running() {
+                    // No CDN work is in progress: clear stale PICS metadata.
                     crate::depot::cancel();
                 }
+                // If a CDN pilot is active, the worker owns a generation-
+                // scoped lease and independent Steamroom login. Do NOT cancel
+                // it just because the primary Steam CM dropped. Explicit
+                // logout still invalidates the lease and cancels the worker.
                 return;
             }
             event = event_rx.recv() => {
