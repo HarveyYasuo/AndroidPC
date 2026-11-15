@@ -7,14 +7,23 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -25,6 +34,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -189,10 +199,47 @@ internal fun SteamLiteAuthenticationCard(
             Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("Steam Lite Authentication — Fase 1", style = MaterialTheme.typography.titleMedium)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    Icons.Filled.AccountCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    "Cuenta de Steam",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                val connected = auth.phase == "ready"
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (connected) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceVariant,
+                ) {
+                    Text(
+                        when {
+                            connected -> "Conectado"
+                            auth.phase == "disconnected" -> "Desconectado"
+                            initializingVault || auth.phase in setOf(
+                                "connecting", "restoring_session", "waiting_for_scan",
+                                "waiting_for_guard", "library_loading"
+                            ) -> "Conectando"
+                            else -> "Sin sesión"
+                        },
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (connected) MaterialTheme.colorScheme.onPrimaryContainer
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             Text(
                 "La sesión se guarda cifrada con Android Keystore para reutilizarla " +
-                    "durante las pruebas. No guardamos la contraseña ni el QR. " +
+                    "entre sesiones. No guardamos la contraseña ni el QR. " +
                     "Steam puede exigir Steam Guard de nuevo si revoca el token.",
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -341,15 +388,19 @@ internal fun SteamLiteAuthenticationCard(
             }
             auth.ownedCount?.let { Text("Juegos reportados: $it") }
             if (auth.games.isNotEmpty()) {
-                Text("Vista previa de biblioteca", style = MaterialTheme.typography.titleSmall)
-                auth.games.take(15).forEach { game ->
-                    Text(
-                        "${game.name} (AppID ${game.appId})",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                if (auth.games.size > 15) {
-                    Text("Se muestran 15 juegos; paginación pendiente.", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "Biblioteca consultada: ${auth.games.size} juegos visibles. " +
+                        "Selecciona uno más abajo para ver sus depots e instalaciones.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                auth.ownedCount?.let { owned ->
+                    if (owned > auth.games.size) {
+                        Text(
+                            "Esta vista presenta resultados parciales; la paginación está pendiente.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
             if ((auth.phase == "ready" || auth.phase == "disconnected") &&
@@ -357,13 +408,21 @@ internal fun SteamLiteAuthenticationCard(
                 (auth.phase == "ready" || depotSnapshot.appId != 0L ||
                     cdnPilot.appId != 0L)
             ) {
-                Text("Steam Lite Downloads — gestor de depots 0.6.8",
-                    style = MaterialTheme.typography.titleMedium)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.CloudDownload,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Text("Juegos y descargas", style = MaterialTheme.typography.titleMedium)
+                }
                 Text(
-                    "Selecciona un juego de tu biblioteca, comprueba el espacio libre " +
-                        "y consulta los depots de Steam. Puedes seguir haciendo pruebas " +
-                        "de archivos individuales/lotes o preparar un plan completo " +
-                        "del depot antes de autorizar su descarga. No instala ni ejecuta juegos.",
+                    "Selecciona un juego, consulta sus depots y verifica la instalación. " +
+                        "Puedes preparar el plan antes de autorizar cualquier descarga. " +
+                        "Los juegos registrados se ejecutan desde Biblioteca con el runtime de AndroidPC.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Box {
@@ -787,6 +846,16 @@ internal fun SteamLiteAuthenticationCard(
                                 else -> "Instalación: ${installation.phase}"
                             }
                             Text(message, style = MaterialTheme.typography.bodySmall)
+                            if (installation.phase == "copying" && installation.bytesTotal > 0) {
+                                val progress = (
+                                    (installation.bytesCopied + installation.bytesReused).toFloat() /
+                                        installation.bytesTotal.toFloat()
+                                ).coerceIn(0f, 1f)
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                             Text(
                                 "Depots revalidados: ${installation.verifiedDepots} / " +
                                     "${installation.selectedDepots}. Archivos únicos: " +

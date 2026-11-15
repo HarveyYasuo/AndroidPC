@@ -1,8 +1,8 @@
-name: Steam Lite (verified Room library bridge 0.7.3)
+name: Steam Lite (toolbar and screen UX 0.7.4)
 
 on:
   push:
-    branches: [feature/steam-lite-rust, feature/steam-lite-authentication, feature/steam-lite-downloads, feature/steam-lite-depot-discovery, feature/steam-lite-session-persistence, feature/steam-lite-pics-crash-guard, feature/steam-lite-cdn-pilot, feature/steam-lite-cm-disconnect-recovery, feature/steam-lite-pics-cm-resilience, feature/steam-lite-cdn-finalize-diagnostics, feature/steam-lite-cdn-atomic-publish-064, feature/steam-lite-cdn-next-file-065, feature/steam-lite-cdn-size-bands-066, feature/steam-lite-cdn-batch-067, feature/steam-lite-depot-manager-068, feature/steam-lite-installations-069, feature/steam-lite-installation-readiness-070, feature/steam-lite-runtime-preflight-071, feature/steam-lite-stability-072, feature/steam-lite-library-bridge-073]
+    branches: [feature/steam-lite-rust, feature/steam-lite-authentication, feature/steam-lite-downloads, feature/steam-lite-depot-discovery, feature/steam-lite-session-persistence, feature/steam-lite-pics-crash-guard, feature/steam-lite-cdn-pilot, feature/steam-lite-cm-disconnect-recovery, feature/steam-lite-pics-cm-resilience, feature/steam-lite-cdn-finalize-diagnostics, feature/steam-lite-cdn-atomic-publish-064, feature/steam-lite-cdn-next-file-065, feature/steam-lite-cdn-size-bands-066, feature/steam-lite-cdn-batch-067, feature/steam-lite-depot-manager-068, feature/steam-lite-installations-069, feature/steam-lite-installation-readiness-070, feature/steam-lite-runtime-preflight-071, feature/steam-lite-stability-072, feature/steam-lite-library-bridge-073, feature/steam-lite-ui-polish-074]
     paths:
       - "native/steam-lite/**"
       - "app/src/main/java/com/harvey/pcruntimeparaandroid/data/steamlite/**"
@@ -11,6 +11,8 @@ on:
       - "app/src/main/java/com/harvey/pcruntimeparaandroid/data/scan/**"
       - "app/src/main/java/com/harvey/pcruntimeparaandroid/data/runtime/**"
       - "app/src/main/java/com/harvey/pcruntimeparaandroid/ui/LauncherApp.kt"
+      - "app/src/main/java/com/harvey/pcruntimeparaandroid/ui/TelegramShell.kt"
+      - "app/src/main/res/drawable/ic_steam.xml"
       - "app/src/test/java/com/harvey/pcruntimeparaandroid/data/steamlite/**"
       - "app/build.gradle.kts"
       - ".github/workflows/steam-lite-rust.yml"
@@ -23,6 +25,8 @@ on:
       - "app/src/main/java/com/harvey/pcruntimeparaandroid/data/scan/**"
       - "app/src/main/java/com/harvey/pcruntimeparaandroid/data/runtime/**"
       - "app/src/main/java/com/harvey/pcruntimeparaandroid/ui/LauncherApp.kt"
+      - "app/src/main/java/com/harvey/pcruntimeparaandroid/ui/TelegramShell.kt"
+      - "app/src/main/res/drawable/ic_steam.xml"
       - "app/src/test/java/com/harvey/pcruntimeparaandroid/data/steamlite/**"
       - "app/build.gradle.kts"
       - ".github/workflows/steam-lite-rust.yml"
@@ -97,7 +101,7 @@ jobs:
       - name: Attach ARM64 library for manual APK integration
         uses: actions/upload-artifact@v4
         with:
-          name: steam-lite-arm64-v0.7.3
+          name: steam-lite-arm64-v0.7.4
           path: app/src/main/jniLibs/arm64-v8a/libsteam_lite.so
           if-no-files-found: error
           retention-days: 7
@@ -129,7 +133,7 @@ jobs:
         if: steps.sdk37.outputs.available == 'true'
         uses: actions/download-artifact@v4
         with:
-          name: steam-lite-arm64-v0.7.3
+          name: steam-lite-arm64-v0.7.4
           path: app/src/main/jniLibs/arm64-v8a
       - name: Compile debug APK and execute JVM unit tests (CI signing key differs)
         if: steps.sdk37.outputs.available == 'true'

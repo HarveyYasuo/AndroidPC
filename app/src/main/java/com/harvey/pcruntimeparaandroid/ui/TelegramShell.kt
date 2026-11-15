@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -109,6 +110,9 @@ fun TgTopBar(
     onSearchToggle: () -> Unit,
     /** Configuración automática completa del runtime (RootFS/Wine/motores). */
     onConfigure: () -> Unit,
+    /** Opens the existing Steam Lite screen; no separate runtime. */
+    onSteamOpen: () -> Unit,
+    steamSelected: Boolean,
     menuItems: List<Pair<String, () -> Unit>>,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -141,23 +145,36 @@ fun TgTopBar(
                 text = title,
                 color = Color.White,
                 fontWeight = FontWeight.Bold,
-                fontSize = 22.sp,
+                fontSize = 20.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
         }
-        IconButton(onClick = onSearchToggle) {
+        IconButton(onClick = onSearchToggle, modifier = Modifier.size(44.dp)) {
             Icon(Icons.Filled.Search, contentDescription = "Buscar", tint = Color.White)
         }
         // Icono de arquitectura: configura TODO de un toque. Verde = listo.
-        IconButton(onClick = onConfigure) {
+        IconButton(onClick = onConfigure, modifier = Modifier.size(44.dp)) {
             Icon(
                 Icons.Filled.Memory,
                 contentDescription = if (ready) "Listo para jugar" else "Configurar runtime",
                 tint = if (ready) Color(0xFF22C55E) else TgColors.Secondary,
             )
         }
+        IconButton(
+            onClick = onSteamOpen,
+            modifier = Modifier.size(44.dp),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_steam),
+                contentDescription = "Abrir Steam Lite",
+                modifier = Modifier.size(24.dp),
+                tint = if (steamSelected) TgColors.Accent else Color.White,
+            )
+        }
         Box {
-            IconButton(onClick = { menuOpen = true }) {
+            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(44.dp)) {
                 Icon(Icons.Filled.MoreVert, contentDescription = "Menú", tint = Color.White)
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
