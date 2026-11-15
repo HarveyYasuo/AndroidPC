@@ -200,7 +200,7 @@ internal fun SteamLiteAuthenticationCard() {
                     cdnPilot.phase !in setOf(
                         "connecting", "checking_license", "fetching_manifest", "downloading",
                     ) &&
-                    depotSnapshot.phase !in setOf("connecting", "querying_pics", "ready")
+                    depotSnapshot.phase !in setOf("connecting", "querying_pics")
                 ) {
                     OutlinedButton(onClick = {
                         actionError = null
@@ -212,7 +212,13 @@ internal fun SteamLiteAuthenticationCard() {
                                 actionError = "No se pudo reconectar con la credencial guardada."
                             }
                         }
-                    }) { Text("Reconectar sin QR") }
+                    }) {
+                        Text(
+                            if (depotSnapshot.phase == "ready")
+                                "Reconectar CM sin QR (reinicia consulta)"
+                            else "Reconectar sin QR"
+                        )
+                    }
                 }
                 if (auth.phase == "ready" || auth.phase == "library_unavailable" ||
                     auth.phase == "disconnected"
