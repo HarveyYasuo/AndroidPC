@@ -60,16 +60,11 @@ extern "C" {
 #[cfg(target_os = "android")]
 fn finish_diag(phase: &'static str, class: &'static str, written: u64, expected: u64) {
     // All strings are fixed code-owned literals and all counters are numeric.
-    let detail = format!(
-        "phase={phase} class={class} written_bytes={written} expected_bytes={expected}"
-    );
+    let detail =
+        format!("phase={phase} class={class} written_bytes={written} expected_bytes={expected}");
     if let Ok(message) = std::ffi::CString::new(detail) {
         unsafe {
-            __android_log_write(
-                4,
-                b"SteamLiteCDN\0".as_ptr().cast(),
-                message.as_ptr(),
-            );
+            __android_log_write(4, b"SteamLiteCDN\0".as_ptr().cast(), message.as_ptr());
         }
     }
 }
@@ -601,9 +596,12 @@ mod tests {
 
     #[test]
     fn finalize_errors_have_distinct_stable_codes() {
-        use std::io;
         use downloads::StageError;
-        assert_eq!(finish_error_code(&StageError::Incomplete), "FILE_SIZE_MISMATCH");
+        use std::io;
+        assert_eq!(
+            finish_error_code(&StageError::Incomplete),
+            "FILE_SIZE_MISMATCH"
+        );
         assert_eq!(
             finish_error_code(&StageError::DigestMismatch),
             "FILE_SHA1_MISMATCH"

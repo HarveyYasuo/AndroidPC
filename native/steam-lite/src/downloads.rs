@@ -202,8 +202,7 @@ impl VerifiedStagedFile {
             file.sync_all().map_err(StageError::FinalizeSync)?;
         }
         // An atomic no-clobber operation on app-private internal filesystem.
-        fs::hard_link(&self.part_path, &self.final_path)
-            .map_err(StageError::FinalizePublish)?;
+        fs::hard_link(&self.part_path, &self.final_path).map_err(StageError::FinalizePublish)?;
         self.committed = true;
         let _ = fs::remove_file(&self.part_path);
         Ok(self.final_path.clone())
@@ -291,10 +290,7 @@ mod tests {
         file.write_chunk(b"abc").unwrap();
         let final_path = dir.path().join("game/guard.bin");
         fs::write(&final_path, b"do not replace").unwrap();
-        assert!(matches!(
-            file.finish(),
-            Err(StageError::FinalizePublish(_))
-        ));
+        assert!(matches!(file.finish(), Err(StageError::FinalizePublish(_))));
         assert_eq!(fs::read(&final_path).unwrap(), b"do not replace");
         assert!(!dir.path().join("game/.guard.bin.steam-lite.part").exists());
     }
