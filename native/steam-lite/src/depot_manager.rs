@@ -124,9 +124,7 @@ pub fn build_plan<'a>(
     for path in &file_paths {
         let mut parent = path.parent();
         while let Some(dir) = parent {
-            if !dir.as_os_str().is_empty()
-                && seen.contains(&dir.to_string_lossy().to_lowercase())
-            {
+            if !dir.as_os_str().is_empty() && seen.contains(&dir.to_string_lossy().to_lowercase()) {
                 return Err("DEPOT_PATH_COLLISION");
             }
             parent = dir.parent();

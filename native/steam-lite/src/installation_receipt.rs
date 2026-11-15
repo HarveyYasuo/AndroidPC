@@ -168,9 +168,7 @@ fn validate_shape(
     for path in &paths {
         let mut parent = path.parent();
         while let Some(dir) = parent {
-            if !dir.as_os_str().is_empty()
-                && seen.contains(&dir.to_string_lossy().to_lowercase())
-            {
+            if !dir.as_os_str().is_empty() && seen.contains(&dir.to_string_lossy().to_lowercase()) {
                 return Err("RECEIPT_PATH_COLLISION");
             }
             parent = dir.parent();
@@ -262,11 +260,14 @@ mod tests {
             app_id: 3,
             depot_id: 4,
             manifest_id: "5".into(),
-            files: ["a", "a!", "a/b"].iter().map(|path| ReceiptFile {
-                path: (*path).into(),
-                size: 1,
-                sha1: sha.clone(),
-            }).collect(),
+            files: ["a", "a!", "a/b"]
+                .iter()
+                .map(|path| ReceiptFile {
+                    path: (*path).into(),
+                    size: 1,
+                    sha1: sha.clone(),
+                })
+                .collect(),
         };
         assert!(matches!(
             validate_shape(&receipt, 3, 4, 5),
