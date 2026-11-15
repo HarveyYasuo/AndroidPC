@@ -16,7 +16,7 @@ El código continúa en rama y PR experimentales, sin fusionar a main.
 2. Para cada depot que quieras incluir, pulsa **Preparar plan del depot
    (sin descargar)** con la 0.6.9. Si ese manifiesto ya está completo,
    Rust genera un **recibo de integridad** local de rutas, longitudes y SHA-1
-   bajo \`files/steam-lite-depot-receipts/<AppID>/<DepotID>/<ManifestID>.json\`.
+   bajo `files/steam-lite-depot-receipts/<AppID>/<DepotID>/<ManifestID>.json`.
    No vuelve a descargar chunks de un depot completo. Si aún hay pendientes,
    el recibo todavía no se crea: primero debes completar el depot desde
    su gestor, con autorización explícita.
@@ -27,23 +27,23 @@ El código continúa en rama y PR experimentales, sin fusionar a main.
    El instalador exige una autorización PICS vigente para cada depot, que
    los IDs de manifiesto coincidan con la autorización, y vuelve a validar
    **cada archivo** en el almacenamiento privado contra su SHA-1/tamaño.
-   Si falta recibo, muestra \`RECEIPT_MISSING\`; si algún archivo cambió,
-   \`RECEIPT_FILE_NOT_VERIFIED\`.
+   Si falta recibo, muestra `RECEIPT_MISSING`; si algún archivo cambió,
+   `RECEIPT_FILE_NOT_VERIFIED`.
 5. El plan presenta archivos únicos, bytes que se copiarían y duplicados
    con contenido idéntico. Si dos depots reclaman la misma ruta con tamaños
    o SHA-1 distintos, falla sin copiar nada
-   (\`INSTALL_DEPOT_FILE_CONFLICT\`). También se rechazan path traversal,
+   (`INSTALL_DEPOT_FILE_CONFLICT`). También se rechazan path traversal,
    archivos usados como directorios y duplicados incompatibles.
 6. **Crear copia de instalación** es una segunda autorización explícita.
    Rust verifica de nuevo los recibos, exige espacio libre para todos los
    bytes de destino **más 256 MiB de reserva**, copia secuencialmente con
    búfer de 64 KiB y verifica SHA-1/tamaño de la copia final.
 7. El ensamblado se produce en un **directorio de staging separado** y solo
-   se publica con \`renameat2(RENAME_NOREPLACE)\` al terminar todos los archivos.
+   se publica con `renameat2(RENAME_NOREPLACE)` al terminar todos los archivos.
    No sobrescribe instalaciones existentes. Un error o cancelación normal
    descarta el staging y conserva los depots originales.
 8. La copia ensamblada queda en
-   \`files/steam-lite-installations/<AppID>/public-windows/\`.
+   `files/steam-lite-installations/<AppID>/public-windows/`.
    No se lanza el juego, no se integra con Wine/Box64 ni se instala como APK.
 
 ## Límites y precauciones
@@ -55,9 +55,9 @@ El código continúa en rama y PR experimentales, sin fusionar a main.
 - Cada archivo copiado se publica en staging con SHA-1 y longitud exacta.
 - Búfer de copia de 64 KiB; no hay descargas simultáneas de CDN.
 - El último paso publica el directorio de destino sin reemplazo. Si el
-  sistema no soporta \`renameat2\`, la publicación falla de forma segura.
+  sistema no soporta `renameat2`, la publicación falla de forma segura.
 - Una muerte del proceso durante la copia puede dejar
-  \`.public-windows.stage\`. La 0.6.9 bloquea otra copia si ya existe;
+  `.public-windows.stage`. La 0.6.9 bloquea otra copia si ya existe;
   no borra automáticamente un staging posiblemente ajeno. La limpieza
   segura del staging tras cierres abruptos queda pendiente.
 - La fase de ensamblado sigue dependiendo de un PICS/Steam Guard válido
@@ -71,7 +71,7 @@ El código continúa en rama y PR experimentales, sin fusionar a main.
   ni un lanzador de Steam.
 
 ## Verificación / pruebas
-- \`cargo fmt --check\`, \`cargo test\` del núcleo Rust y tests de:
+- `cargo fmt --check`, `cargo test` del núcleo Rust y tests de:
   recibos persistentes, revalidación tras manipulación, rechazo de rutas,
   conflictos entre depots, deduplicación exacta y publicación sin overwrite.
 - Build Android ARM64 API26 y comprobación de JNI.
@@ -89,19 +89,14 @@ El código continúa en rama y PR experimentales, sin fusionar a main.
 
 ## Instalación manual desde un CI exitoso
 
-El artefacto \`steam-lite-arm64-v0.6.9\` incluye \`libsteam_lite.so\`, no el APK.
+El artefacto `steam-lite-arm64-v0.6.9` incluye `libsteam_lite.so`, no el APK.
 No desinstales AndroidPC y conserva tu misma firma Debug/Keystore.
 
-\`\`\`powershell
+```powershell
 git fetch origin
 git switch feature/steam-lite-installations-069
 git pull --ff-only
-.\scripts\install-steam-lite-artifact.ps1 \
-  -ArtifactZip "$env:USERPROFILE\Downloads\steam-lite-arm64-v0.6.9.zip" \
-  -BuildDebug
+.\scripts\install-steam-lite-artifact.ps1 -ArtifactZip "$env:USERPROFILE\Downloads\steam-lite-arm64-v0.6.9.zip" -BuildDebug
 C:\platform-tools\adb.exe install -r ".\app\build\outputs\apk\debug\app-debug.apk"
-\`\`\`
+```
 
-Las barras invertidas del comando anterior deben usarse como continuaciones
-PowerShell con backtick si se separa en líneas; alternativamente escribe
-el comando del instalador en una sola línea.
