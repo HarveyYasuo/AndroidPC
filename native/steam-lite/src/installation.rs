@@ -636,6 +636,45 @@ mod tests {
     }
 
     #[test]
+    fn validates_legacy_assembly_without_creating_duplicate_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let installed = install_metadata::installation_dir(root.path(), 42);
+        let sha: [u8; 20] = Sha1::digest(b"original").into();
+        let mut stage =
+            downloads::VerifiedStagedFile::new(&installed, "data/test.bin", 8, sha).unwrap();
+        stage.write_chunk(b"original").unwrap();
+        stage.finish().unwrap();
+        let plan = InstallPlan {
+            entries: vec![InstallEntry {
+                relative: "data/test.bin".into(),
+                size: 8,
+                sha,
+                source: installed.join("data/test.bin"),
+            }],
+            duplicate_files: 0,
+            total_bytes: 8,
+        };
+        verify_existing_assembly(&installed, &plan).unwrap();
+        let index = install_metadata::create_record(
+            42, &[(123, 456)], &installed, &[("data/test.bin".into(), 8)],
+        ).unwrap();
+        install_metadata::write_record(&installed, &index).unwrap();
+        verify_existing_assembly(&installed, &plan).unwrap();
+        assert_eq!(fs::read(installed.join("data/test.bin")).unwrap(), b"original");
+        fs::write(installed.join("other.bin"), b"x").unwrap();
+        assert!(matches!(
+            verify_existing_assembly(&installed, &plan),
+            Err("INSTALL_EXISTING_EXTRA_FILE")
+        ));
+        fs::remove_file(installed.join("other.bin")).unwrap();
+        fs::write(installed.join("data/test.bin"), b"modified").unwrap();
+        assert!(matches!(
+            verify_existing_assembly(&installed, &plan),
+            Err("INSTALL_EXISTING_FILE_MISMATCH")
+        ));
+    }
+
+    #[test]
     fn publication_never_overwrites_existing_destination() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("stage");
