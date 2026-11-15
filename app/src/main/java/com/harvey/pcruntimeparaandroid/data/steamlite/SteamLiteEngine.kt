@@ -49,6 +49,8 @@ internal class SteamLiteBridge {
     ): Boolean
     external fun nativeInstallationSnapshot(): String
     external fun nativeInstallationCancel()
+    external fun nativeDepotRecommendation(appId: Long, language: String): String
+    external fun nativeInstallationCatalog(privateFilesDir: String): String
 }
 
 data class SteamLiteProbe(
@@ -127,6 +129,36 @@ data class SteamLiteCdnPilotState(
     val errorCode: String? = null,
 )
 
+data class SteamLitePeExecutable(
+    val path: String,
+    val machine: String,
+    val format: String,
+)
+
+data class SteamLiteDepotSuggestion(
+    val status: String = "idle",
+    val appId: Long = 0,
+    val target: String = "windows-x64",
+    val language: String = "",
+    val candidateDepotIds: List<Long> = emptyList(),
+    val excludedDepotIds: List<Long> = emptyList(),
+    val note: String = "",
+)
+
+data class SteamLiteInstalledRecord(
+    val appId: Long,
+    val depots: List<String>,
+    val files: Int,
+    val bytes: Long,
+    val executableCount: Int,
+    val executables: List<SteamLitePeExecutable>,
+)
+
+data class SteamLiteInstallationCatalog(
+    val status: String = "recorded_unverified",
+    val records: List<SteamLiteInstalledRecord> = emptyList(),
+)
+
 data class SteamLiteInstallationState(
     val phase: String = "idle",
     val appId: Long = 0,
@@ -137,6 +169,8 @@ data class SteamLiteInstallationState(
     val bytesTotal: Long = 0,
     val filesCopied: Int = 0,
     val bytesCopied: Long = 0,
+    val executableCount: Int = 0,
+    val executables: List<SteamLitePeExecutable> = emptyList(),
     val errorCode: String? = null,
 )
 
@@ -545,6 +579,8 @@ object SteamLiteEngine {
                 bytesTotal = data.optLong("bytesTotal", 0),
                 filesCopied = data.optInt("filesCopied", 0),
                 bytesCopied = data.optLong("bytesCopied", 0),
+                executableCount = data.optInt("executableCount", 0),
+                executables = parsePeExecutables(data),
                 errorCode = data.optString("errorCode").takeIf {
                     !data.isNull("errorCode") && it.isNotBlank()
                 },
@@ -558,5 +594,74 @@ object SteamLiteEngine {
         if (loadResult.isSuccess) {
             runCatching { SteamLiteBridge().nativeInstallationCancel() }
         }
+    }
+
+    private fun parsePeExecutables(object_: JSONObject): List<SteamLitePeExecutable> {
+        val array = object_.optJSONArray("executables") ?: return emptyList()
+        return (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            SteamLitePeExecutable(
+                path = item.optString("path", "").take(160),
+                machine = item.optString("machine", "unknown"),
+                format = item.optString("format", "unknown"),
+            )
+        }
+    }
+
+    /** Metadata recommendation only; never selects depots or starts transfers. */
+    fun depotRecommendation(appId: Long, language: String): SteamLiteDepotSuggestion {
+        if (loadResult.isFailure || language !in setOf("es", "en") ||
+            appId !in 1..0xFFFF_FFFFL) {
+            return SteamLiteDepotSuggestion(status = "invalid_request")
+        }
+        return runCatching {
+            val json = JSONObject(SteamLiteBridge().nativeDepotRecommendation(appId, language))
+            val ids = json.optJSONArray("candidateDepotIds")
+            val excluded = json.optJSONArray("excludedDepotIds")
+            SteamLiteDepotSuggestion(
+                status = json.optString("status", "error"),
+                appId = json.optLong("appId", 0),
+                target = json.optString("target", "windows-x64"),
+                language = json.optString("language", ""),
+                candidateDepotIds = (0 until (ids?.length() ?: 0)).map { ids!!.optLong(it) },
+                excludedDepotIds = (0 until (excluded?.length() ?: 0)).map {
+                    excluded!!.optLong(it)
+                },
+                note = json.optString("note", ""),
+            )
+        }.getOrElse { SteamLiteDepotSuggestion(status = "jni_error") }
+    }
+
+    /** Offline historical records, not an integrity check or execution permission. */
+    fun installationCatalog(context: Context): SteamLiteInstallationCatalog {
+        if (loadResult.isFailure) return SteamLiteInstallationCatalog(status = "native_missing")
+        return runCatching {
+            val json = JSONObject(
+                SteamLiteBridge().nativeInstallationCatalog(
+                    context.applicationContext.filesDir.absolutePath
+                )
+            )
+            val array = json.optJSONArray("records")
+            val rows = (0 until (array?.length() ?: 0)).mapNotNull { index ->
+                val data = array?.optJSONObject(index) ?: return@mapNotNull null
+                val depots = data.optJSONArray("depots")
+                SteamLiteInstalledRecord(
+                    appId = data.optLong("appId"),
+                    depots = (0 until (depots?.length() ?: 0)).mapNotNull { idx ->
+                        depots?.optJSONObject(idx)?.let {
+                            "${it.optLong("depotId")} / ${it.optString("manifestId")}"
+                        }
+                    },
+                    files = data.optInt("files", 0),
+                    bytes = data.optLong("bytes", 0),
+                    executableCount = data.optInt("executableCount", 0),
+                    executables = parsePeExecutables(data),
+                )
+            }
+            SteamLiteInstallationCatalog(
+                status = json.optString("status", "error"),
+                records = rows,
+            )
+        }.getOrElse { SteamLiteInstallationCatalog(status = "jni_error") }
     }
 }
