@@ -35,6 +35,43 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(45);
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(35);
 
+// Fixed error classes only. No CDN URLs, paths, depot keys, tokens or hashes
+// are ever included in native diagnostics.
+fn finish_error_code(error: &downloads::StageError) -> &'static str {
+    match error {
+        downloads::StageError::Incomplete => "FILE_SIZE_MISMATCH",
+        downloads::StageError::DigestMismatch => "FILE_SHA1_MISMATCH",
+        downloads::StageError::FinalizeSync(_) => "FILE_FINALIZE_SYNC_IO",
+        downloads::StageError::FinalizePublish(_) => "FILE_FINALIZE_PUBLISH_IO",
+        _ => "FILE_FINALIZE_IO",
+    }
+}
+
+#[cfg(target_os = "android")]
+#[link(name = "log")]
+extern "C" {
+    fn __android_log_write(
+        priority: i32,
+        tag: *const std::ffi::c_char,
+        text: *const std::ffi::c_char,
+    ) -> i32;
+}
+
+#[cfg(target_os = "android")]
+fn finish_diag(phase: &'static str, class: &'static str, written: u64, expected: u64) {
+    // All strings are fixed code-owned literals and all counters are numeric.
+    let detail =
+        format!("phase={phase} class={class} written_bytes={written} expected_bytes={expected}");
+    if let Ok(message) = std::ffi::CString::new(detail) {
+        unsafe {
+            __android_log_write(4, b"SteamLiteCDN\0".as_ptr().cast(), message.as_ptr());
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn finish_diag(_phase: &'static str, _class: &'static str, _written: u64, _expected: u64) {}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PilotSnapshot {
@@ -494,6 +531,7 @@ async fn run(
         downloads::VerifiedStagedFile::new(&dir, &file.filename, file.size, expected_sha1)
             .map_err(|_| "STAGING_CREATE")?;
 
+    let mut written_bytes = 0u64;
     for chunk_meta in &file.chunks {
         if !auth::download_lease_valid(auth_lease) {
             return Err("SESSION_CLOSED");
@@ -520,6 +558,7 @@ async fn run(
             return Err("CHUNK_SHA1_MISMATCH");
         }
         staged.write_chunk(&decoded).map_err(|_| "STAGING_WRITE")?;
+        written_bytes = written_bytes.saturating_add(decoded.len() as u64);
         publish(&state, generation, |s| {
             s.verified_bytes = s
                 .verified_bytes
@@ -532,7 +571,13 @@ async fn run(
     if !auth::download_lease_valid(auth_lease) {
         return Err("SESSION_CLOSED");
     }
-    staged.finish().map_err(|_| "FILE_SHA1_OR_SIZE_MISMATCH")?;
+    finish_diag("finalize_begin", "NONE", written_bytes, file.size);
+    if let Err(error) = staged.finish() {
+        let code = finish_error_code(&error);
+        finish_diag("finalize_error", code, written_bytes, file.size);
+        return Err(code);
+    }
+    finish_diag("finalize_ok", "NONE", written_bytes, file.size);
     Ok(())
 }
 
@@ -547,6 +592,32 @@ mod tests {
         assert!(!json.contains("refresh_token"));
         assert!(!json.contains("depot_key"));
         assert!(!json.contains("password"));
+    }
+
+    #[test]
+    fn finalize_errors_have_distinct_stable_codes() {
+        use downloads::StageError;
+        use std::io;
+        assert_eq!(
+            finish_error_code(&StageError::Incomplete),
+            "FILE_SIZE_MISMATCH"
+        );
+        assert_eq!(
+            finish_error_code(&StageError::DigestMismatch),
+            "FILE_SHA1_MISMATCH"
+        );
+        assert_eq!(
+            finish_error_code(&StageError::FinalizeSync(io::Error::other("sync"))),
+            "FILE_FINALIZE_SYNC_IO"
+        );
+        assert_eq!(
+            finish_error_code(&StageError::FinalizePublish(io::Error::other("publish"))),
+            "FILE_FINALIZE_PUBLISH_IO"
+        );
+        assert_eq!(
+            finish_error_code(&StageError::Io(io::Error::other("other"))),
+            "FILE_FINALIZE_IO"
+        );
     }
 
     #[test]

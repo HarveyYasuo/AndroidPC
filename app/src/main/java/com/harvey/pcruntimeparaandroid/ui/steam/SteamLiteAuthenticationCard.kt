@@ -475,8 +475,7 @@ internal fun SteamLiteAuthenticationCard() {
                             if (cdnPilot.fileName != null) {
                                 Text(
                                     "Archivo: ${cdnPilot.fileName} · " +
-                                        "${cdnPilot.verifiedBytes / 1024} / " +
-                                        "${cdnPilot.totalBytes / 1024} KiB verificados",
+                                        "${cdnPilot.verifiedBytes} / ${cdnPilot.totalBytes} bytes verificados",
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
