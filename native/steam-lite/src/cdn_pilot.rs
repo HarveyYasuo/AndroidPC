@@ -889,16 +889,14 @@ mod tests {
         only_small.chunks = vec![chunk];
         let manifest = DepotManifest::new(vec![only_small]);
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(
-            pick_next_file(&manifest, dir.path(), SizeBand::KiB64To256)
-                .unwrap_err(),
-            "NO_ELIGIBLE_FILE_IN_RANGE"
-        );
-        assert_eq!(
-            pick_next_file(&manifest, dir.path(), SizeBand::MiB1To8)
-                .unwrap_err(),
-            "NO_ELIGIBLE_FILE_IN_RANGE"
-        );
+        assert!(matches!(
+            pick_next_file(&manifest, dir.path(), SizeBand::KiB64To256),
+            Err("NO_ELIGIBLE_FILE_IN_RANGE")
+        ));
+        assert!(matches!(
+            pick_next_file(&manifest, dir.path(), SizeBand::MiB1To8),
+            Err("NO_ELIGIBLE_FILE_IN_RANGE")
+        ));
         let (next, skipped) = pick_next_file(&manifest, dir.path(), SizeBand::Any).unwrap();
         assert_eq!(skipped, 0);
         assert_eq!(next.unwrap().filename, "small.bin");
@@ -916,23 +914,25 @@ mod tests {
         file.chunks = vec![chunk];
         let manifest = DepotManifest::new(vec![file]);
         let dir = tempfile::tempdir().unwrap();
-        let (next, skipped) =
-            pick_next_file(&manifest, dir.path(), SizeBand::KiB64To256).unwrap();
+        let (next, skipped) = pick_next_file(&manifest, dir.path(), SizeBand::KiB64To256).unwrap();
         assert!(next.is_some());
         assert_eq!(skipped, 0);
-        let mut staged =
-            downloads::VerifiedStagedFile::new(dir.path(), "medium.bin", payload.len() as u64, hash)
-                .unwrap();
+        let mut staged = downloads::VerifiedStagedFile::new(
+            dir.path(),
+            "medium.bin",
+            payload.len() as u64,
+            hash,
+        )
+        .unwrap();
         staged.write_chunk(&payload).unwrap();
         staged.finish().unwrap();
-        let (next, skipped) =
-            pick_next_file(&manifest, dir.path(), SizeBand::KiB64To256).unwrap();
+        let (next, skipped) = pick_next_file(&manifest, dir.path(), SizeBand::KiB64To256).unwrap();
         assert!(next.is_none());
         assert_eq!(skipped, 1);
-        assert_eq!(
-            pick_next_file(&manifest, dir.path(), SizeBand::KiB256ToMiB1).unwrap_err(),
-            "NO_ELIGIBLE_FILE_IN_RANGE"
-        );
+        assert!(matches!(
+            pick_next_file(&manifest, dir.path(), SizeBand::KiB256ToMiB1),
+            Err("NO_ELIGIBLE_FILE_IN_RANGE")
+        ));
     }
 
     #[test]
