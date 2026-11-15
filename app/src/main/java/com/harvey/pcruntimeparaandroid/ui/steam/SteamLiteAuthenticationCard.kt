@@ -189,10 +189,10 @@ internal fun SteamLiteAuthenticationCard(
             Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("Steam Lite Authentication — Fase 1", style = MaterialTheme.typography.titleMedium)
+            Text("Cuenta de Steam", style = MaterialTheme.typography.titleMedium)
             Text(
                 "La sesión se guarda cifrada con Android Keystore para reutilizarla " +
-                    "durante las pruebas. No guardamos la contraseña ni el QR. " +
+                    "entre sesiones. No guardamos la contraseña ni el QR. " +
                     "Steam puede exigir Steam Guard de nuevo si revoca el token.",
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -341,15 +341,17 @@ internal fun SteamLiteAuthenticationCard(
             }
             auth.ownedCount?.let { Text("Juegos reportados: $it") }
             if (auth.games.isNotEmpty()) {
-                Text("Vista previa de biblioteca", style = MaterialTheme.typography.titleSmall)
-                auth.games.take(15).forEach { game ->
+                Text(
+                    "Biblioteca consultada: ${auth.games.size} juegos visibles. " +
+                        "Selecciona uno más abajo para ver sus depots e instalaciones.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (auth.ownedCount != null && auth.ownedCount!! > auth.games.size) {
                     Text(
-                        "${game.name} (AppID ${game.appId})",
+                        "Esta vista presenta resultados parciales; la paginación está pendiente.",
                         style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
-                if (auth.games.size > 15) {
-                    Text("Se muestran 15 juegos; paginación pendiente.", style = MaterialTheme.typography.bodySmall)
                 }
             }
             if ((auth.phase == "ready" || auth.phase == "disconnected") &&
@@ -357,13 +359,11 @@ internal fun SteamLiteAuthenticationCard(
                 (auth.phase == "ready" || depotSnapshot.appId != 0L ||
                     cdnPilot.appId != 0L)
             ) {
-                Text("Steam Lite Downloads — gestor de depots 0.6.8",
-                    style = MaterialTheme.typography.titleMedium)
+                Text("Juegos y descargas", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Selecciona un juego de tu biblioteca, comprueba el espacio libre " +
-                        "y consulta los depots de Steam. Puedes seguir haciendo pruebas " +
-                        "de archivos individuales/lotes o preparar un plan completo " +
-                        "del depot antes de autorizar su descarga. No instala ni ejecuta juegos.",
+                    "Selecciona un juego, consulta sus depots y verifica la instalación. " +
+                        "Puedes preparar el plan antes de autorizar cualquier descarga. " +
+                        "Los juegos registrados se ejecutan desde Biblioteca con el runtime de AndroidPC.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Box {
