@@ -239,6 +239,15 @@ class LibraryViewModel(
             ) {
                 return@withContext "Cambió la validación. Vuelve a verificar la instalación."
             }
+            // Room has a unique URI index. Never REPLACE another game's row:
+            // that would cascade-delete its profiles and control layouts.
+            val conflict = gameRepository.allGamesOnce().firstOrNull {
+                it.uri == entry.uri && it.id != entry.id
+            }
+            if (conflict != null) {
+                return@withContext "Esta ruta ya pertenece a ${conflict.displayName}. " +
+                    "No se modificó su entrada ni sus perfiles."
+            }
             gameRepository.upsertGames(listOf(entry))
             "Juego registrado en la biblioteca: ${entry.name}. No se ha ejecutado."
         }
