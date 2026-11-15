@@ -81,7 +81,10 @@ internal object SteamLiteLibraryPolicy {
         snapshot: SteamLiteInstallationState,
     ): Boolean {
         val verified = verifiedExecutables(filesDir, appId, snapshot) ?: return false
-        return verified.any { it == executable.canonicalFile }
+        return runCatching {
+            val wanted = executable.canonicalFile
+            verified.any { it == wanted }
+        }.getOrDefault(false)
     }
 
     /** Used only to prevent WineManager's sanitizer mutating Steam-managed files. */

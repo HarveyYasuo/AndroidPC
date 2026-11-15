@@ -231,8 +231,7 @@ class LibraryViewModel(
             }
             val entry = runCatching {
                 gameScanner.verifiedSteamLiteGame(appId, title, before)
-            }.getOrNull() ?: return@withContext
-                "No se identificó un ejecutable Windows verificado y seguro."
+            }.getOrNull() ?: return@withContext "No se identificó un ejecutable Windows verificado y seguro."
             val after = SteamLiteEngine.installationSnapshot()
             if (!SteamLiteLibraryPolicy.isFresh(appId, after) ||
                 after.executables != before.executables ||

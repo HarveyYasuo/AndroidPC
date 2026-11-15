@@ -207,9 +207,9 @@ data class SteamLiteInstallationState(
 )
 
 /**
- * Experimental native engine; no credentials or tokens are persisted.
- * It does not launch Wine or Box64.
- * It does not connect to Steam, request passwords, or modify Wine prefixes.
+ * Experimental native Steam engine. Steam Guard session refresh tokens are
+ * stored encrypted in the Android Keystore-backed private vault.
+ * Does not request a Steam password or launch Wine/Box64.
  */
 object SteamLiteEngine {
     @Volatile private var sessionVault: SteamLiteSessionVault? = null
