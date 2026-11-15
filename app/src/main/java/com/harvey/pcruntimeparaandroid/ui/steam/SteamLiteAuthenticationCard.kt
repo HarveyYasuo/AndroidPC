@@ -77,8 +77,14 @@ internal fun SteamLiteAuthenticationCard() {
             val configured = SteamLiteEngine.configureVault(context)
             val saved = SteamLiteEngine.hasSavedSession(context)
             val phase = SteamLiteEngine.authSnapshot().phase
+            val cdnPhase = SteamLiteEngine.cdnPilotSnapshot().phase
+            val cdnRunning = cdnPhase in setOf(
+                "connecting", "checking_license", "fetching_manifest", "downloading",
+            )
             val resumable = phase in setOf("idle", "disconnected", "error")
-            val resumed = if (configured && saved && resumable) {
+            // Do not trigger a new auth generation while an independent CDN
+            // transfer is still using the previously issued session lease.
+            val resumed = if (configured && saved && resumable && !cdnRunning) {
                 SteamLiteEngine.resumeSavedSession(context)
             } else false
             Triple(configured, saved, resumed)
@@ -92,7 +98,10 @@ internal fun SteamLiteAuthenticationCard() {
             actionError = "No se pudo preparar Android Keystore. " +
                 "El QR puede funcionar, pero la sesión no quedará guardada."
         } else if (initial.second && !initial.third &&
-            SteamLiteEngine.authSnapshot().phase in setOf("idle", "disconnected", "error")
+            SteamLiteEngine.authSnapshot().phase in setOf("idle", "disconnected", "error") &&
+            SteamLiteEngine.cdnPilotSnapshot().phase !in setOf(
+                "connecting", "checking_license", "fetching_manifest", "downloading",
+            )
         ) {
             actionError = "No se pudo recuperar la sesión cifrada. " +
                 "Puedes iniciar Steam Guard nuevamente o borrar la sesión anterior."
