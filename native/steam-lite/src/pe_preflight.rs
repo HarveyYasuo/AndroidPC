@@ -65,7 +65,9 @@ fn rva_to_offset(rva: u32, headers_size: u32, sections: &[Section], len: u64) ->
         return Some(u64::from(rva));
     }
     for section in sections {
-        let within = rva.checked_sub(section.virtual_address)?;
+        let Some(within) = rva.checked_sub(section.virtual_address) else {
+            continue;
+        };
         if within < section.raw_size {
             let offset = u64::from(section.raw_offset).checked_add(u64::from(within))?;
             if offset < len {
