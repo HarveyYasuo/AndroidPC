@@ -307,10 +307,15 @@ fn combine(
             );
         }
     }
-    let keys: Vec<_> = paths.keys().cloned().collect();
-    for pair in keys.windows(2) {
-        if pair[1].starts_with(&(pair[0].clone() + "/")) {
-            return Err("INSTALL_FILE_DIRECTORY_COLLISION");
+    // Check EVERY ancestor, not only adjacent sorted entries: "a!",
+    // "a-1", etc. can sort between "a" and "a/b".
+    for key in paths.keys() {
+        let mut remaining = key.as_str();
+        while let Some((parent, _)) = remaining.rsplit_once('/') {
+            if paths.contains_key(parent) {
+                return Err("INSTALL_FILE_DIRECTORY_COLLISION");
+            }
+            remaining = parent;
         }
     }
     let total_bytes = bytes;
@@ -516,6 +521,23 @@ mod tests {
         assert!(matches!(
             combine(root.path(), 2, &[r(2, 1, 10, &[("../bad", b"x")])]),
             Err("INSTALL_UNSAFE_PATH")
+        ));
+    }
+
+    #[test]
+    fn nonadjacent_parent_path_collision_is_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            combine(
+                root.path(),
+                2,
+                &[
+                    r(2, 1, 10, &[("a", b"x")]),
+                    r(2, 2, 11, &[("a!", b"x")]),
+                    r(2, 3, 12, &[("a/b", b"x")]),
+                ]
+            ),
+            Err("INSTALL_FILE_DIRECTORY_COLLISION")
         ));
     }
 

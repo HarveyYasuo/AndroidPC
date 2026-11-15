@@ -165,10 +165,15 @@ fn validate_shape(
         decode_digest(&file.sha1)?;
         paths.push(path);
     }
-    paths.sort();
-    for pair in paths.windows(2) {
-        if pair[1].starts_with(&pair[0]) {
-            return Err("RECEIPT_PATH_COLLISION");
+    for path in &paths {
+        let mut parent = path.parent();
+        while let Some(dir) = parent {
+            if !dir.as_os_str().is_empty()
+                && seen.contains(&dir.to_string_lossy().to_lowercase())
+            {
+                return Err("RECEIPT_PATH_COLLISION");
+            }
+            parent = dir.parent();
         }
     }
     Ok(())
@@ -246,6 +251,26 @@ mod tests {
         assert!(matches!(
             load_verified(dir.path(), 42, 51, 99),
             Err("RECEIPT_FILE_NOT_VERIFIED")
+        ));
+    }
+
+    #[test]
+    fn receipt_rejects_nonadjacent_parent_file_collision() {
+        let sha = digest_hex(&Sha1::digest(b"x").into());
+        let receipt = DepotReceipt {
+            schema: 1,
+            app_id: 3,
+            depot_id: 4,
+            manifest_id: "5".into(),
+            files: ["a", "a!", "a/b"].iter().map(|path| ReceiptFile {
+                path: (*path).into(),
+                size: 1,
+                sha1: sha.clone(),
+            }).collect(),
+        };
+        assert!(matches!(
+            validate_shape(&receipt, 3, 4, 5),
+            Err("RECEIPT_PATH_COLLISION")
         ));
     }
 
