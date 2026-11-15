@@ -476,6 +476,12 @@ internal fun SteamLiteAuthenticationCard() {
                                 }
                             }
                         }
+                        Text(
+                            "Gestor de depot: prepara primero el plan completo sin descargar. " +
+                                "Después podrás autorizar la descarga. Pausar conserva archivos " +
+                                "verificados; para continuar debes preparar otro plan.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                         // A PICS result is scoped to an authenticated
                         // generation. Rust will reject stale generations and
                         // demand a fresh Steamroom login + depot permission.
@@ -483,7 +489,8 @@ internal fun SteamLiteAuthenticationCard() {
                             auth.phase in setOf("ready", "disconnected")
                         ) {
                             depotSnapshot.depots.take(4).forEach { depot ->
-                                val noPending = cdnPilot.phase == "all_verified" &&
+                                val noPending = cdnPilot.mode == "pilot" &&
+                                    cdnPilot.phase == "all_verified" &&
                                     cdnPilot.appId == selectedGame?.appId &&
                                     cdnPilot.depotId == depot.depotId &&
                                     cdnPilot.sizeBand == selectedSizeBand
@@ -519,6 +526,53 @@ internal fun SteamLiteAuthenticationCard() {
                                         )
                                     }
                                 }
+                                OutlinedButton(
+                                    onClick = {
+                                        val appId = selectedGame?.appId ?: return@OutlinedButton
+                                        actionError = null
+                                        scope.launch {
+                                            val accepted = withContext(Dispatchers.IO) {
+                                                SteamLiteEngine.depotManagerBegin(
+                                                    context, appId, depot.depotId, execute = false
+                                                )
+                                            }
+                                            if (!accepted) {
+                                                actionError = "No se pudo preparar el plan del depot. " +
+                                                    "Comprueba la sesión, PICS y el espacio libre."
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    Text("Preparar plan del depot ${depot.depotId} (sin descargar)")
+                                }
+                                if (cdnPilot.mode == "depot_plan" &&
+                                    cdnPilot.phase == "planned" &&
+                                    cdnPilot.appId == selectedGame?.appId &&
+                                    cdnPilot.depotId == depot.depotId &&
+                                    cdnPilot.depotTotalFiles > 0 &&
+                                    cdnPilot.depotPendingBytes > 0L
+                                ) {
+                                    Button(onClick = {
+                                        val appId = selectedGame?.appId ?: return@Button
+                                        actionError = null
+                                        scope.launch {
+                                            val accepted = withContext(Dispatchers.IO) {
+                                                SteamLiteEngine.depotManagerBegin(
+                                                    context, appId, depot.depotId, execute = true
+                                                )
+                                            }
+                                            if (!accepted) {
+                                                actionError = "La autorización o el plan ha cambiado. " +
+                                                    "Vuelve a preparar el plan."
+                                            }
+                                        }
+                                    }) {
+                                        Text(
+                                            "Autorizar descarga del depot: " +
+                                                "${cdnPilot.depotPendingBytes / (1024 * 1024)} MiB pendientes"
+                                        )
+                                    }
+                                }
                             }
                         }
                         if (cdnPilot.appId == selectedGame?.appId &&
@@ -529,6 +583,9 @@ internal fun SteamLiteAuthenticationCard() {
                                 "checking_license" -> "Verificando autorización del depot..."
                                 "fetching_manifest" -> "Obteniendo manifiesto autorizado..."
                                 "checking_existing" -> "Comprobando integridad de archivos anteriores..."
+                                "planned" -> "Plan del depot preparado. No se ha descargado ningún archivo nuevo."
+                                "paused" -> "Gestor pausado. Los archivos verificados permanecen guardados."
+                                "depot_files_complete" -> "Todos los archivos regulares compatibles están verificados. Esto no demuestra que el juego pueda ejecutarse."
                                 "all_verified" -> "Todos los archivos elegibles de este rango ya están verificados."
                                 "downloading" -> "Transfiriendo y verificando fragmentos..."
                                 "completed" -> if (cdnPilot.maxFiles > 1)
@@ -539,10 +596,32 @@ internal fun SteamLiteAuthenticationCard() {
                                 else -> "Estado: ${cdnPilot.phase}"
                             }
                             Text(description, style = MaterialTheme.typography.bodySmall)
-                            Text(
-                                "Rango de esta prueba: ${sizeBandLabels.getOrElse(cdnPilot.sizeBand) { "Desconocido" }}.",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+                            if (cdnPilot.mode == "pilot") {
+                                Text(
+                                    "Rango de esta prueba: ${sizeBandLabels.getOrElse(cdnPilot.sizeBand) { "Desconocido" }}.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            } else {
+                                Text(
+                                    "Depot: ${cdnPilot.depotExistingFiles + cdnPilot.depotDownloadedFiles} / " +
+                                        "${cdnPilot.depotTotalFiles} archivos completos. " +
+                                        "Tamaño total: ${cdnPilot.depotTotalBytes} bytes.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Text(
+                                    "Bytes completos: ${cdnPilot.depotExistingBytes + cdnPilot.depotDownloadedBytes} / " +
+                                        "${cdnPilot.depotTotalBytes}. Pendientes al planificar: " +
+                                        "${cdnPilot.depotPendingBytes} bytes.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                if (cdnPilot.phase == "paused" || cdnPilot.phase == "error") {
+                                    Text(
+                                        "Para continuar, pulsa Preparar plan: Rust volverá a verificar " +
+                                            "los archivos ya publicados antes de autorizar otra descarga.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            }
                             if (cdnPilot.errorCode == "NO_ELIGIBLE_FILE_IN_RANGE") {
                                 Text(
                                     "El manifiesto no contiene archivos seguros dentro del rango seleccionado. " +
@@ -550,7 +629,7 @@ internal fun SteamLiteAuthenticationCard() {
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
-                            if (cdnPilot.maxFiles > 1) {
+                            if (cdnPilot.mode == "pilot" && cdnPilot.maxFiles > 1) {
                                 Text(
                                     "Lote: ${cdnPilot.completedFiles} / ${cdnPilot.plannedFiles} archivos completados. " +
                                         "${cdnPilot.batchVerifiedBytes} / ${cdnPilot.batchTotalBytes} bytes procesados " +
@@ -558,7 +637,7 @@ internal fun SteamLiteAuthenticationCard() {
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
-                            if (cdnPilot.skippedVerifiedFiles > 0) {
+                            if (cdnPilot.mode == "pilot" && cdnPilot.skippedVerifiedFiles > 0) {
                                 Text(
                                     "Archivos existentes verificados: ${cdnPilot.skippedVerifiedFiles} (SHA-1 y tamaño).",
                                     style = MaterialTheme.typography.bodySmall,
@@ -572,14 +651,23 @@ internal fun SteamLiteAuthenticationCard() {
                                 )
                             }
                             if (transferring) {
-                                OutlinedButton(onClick = {
-                                    SteamLiteEngine.cancelCdnPilot()
-                                    cdnPilot = SteamLiteCdnPilotState()
-                                }) {
-                                    Text(
-                                        if (cdnPilot.maxFiles > 1) "Cancelar lote de prueba"
-                                        else "Cancelar descarga de prueba"
-                                    )
+                                if (cdnPilot.mode == "depot_download") {
+                                    OutlinedButton(onClick = {
+                                        SteamLiteEngine.pauseDepotManager()
+                                        cdnPilot = cdnPilot.copy(phase = "paused")
+                                    }) {
+                                        Text("Pausar gestor del depot (conservar archivos)")
+                                    }
+                                } else {
+                                    OutlinedButton(onClick = {
+                                        SteamLiteEngine.cancelCdnPilot()
+                                        cdnPilot = SteamLiteCdnPilotState()
+                                    }) {
+                                        Text(
+                                            if (cdnPilot.maxFiles > 1) "Cancelar lote de prueba"
+                                            else "Cancelar operación de prueba"
+                                        )
+                                    }
                                 }
                             }
                         }
