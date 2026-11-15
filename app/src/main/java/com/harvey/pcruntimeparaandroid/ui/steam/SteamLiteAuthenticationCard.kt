@@ -845,9 +845,9 @@ internal fun SteamLiteAuthenticationCard() {
                                                 "No implica ausencia de dependencias dinámicas."
                                         else "DLL importadas (no significa que falten): " +
                                             pePreflight.importedDlls.take(24).joinToString(", ") +
-                                            if (pePreflight.importsTruncated ||
+                                            (if (pePreflight.importsTruncated ||
                                                 pePreflight.importedDlls.size > 24)
-                                                " (lista parcial)" else "",
+                                                " (lista parcial)" else ""),
                                         style = MaterialTheme.typography.bodySmall,
                                     )
                                     Text(
@@ -868,7 +868,7 @@ internal fun SteamLiteAuthenticationCard() {
                                 deviceReadiness?.let { device ->
                                     Text(
                                         "Android API ${device.androidApi}; ABIs: " +
-                                            device.supportedAbis.joinToString(); " +
+                                            device.supportedAbis.joinToString() + "; " +
                                             "${device.cpuCount} procesadores lógicos visibles.",
                                         style = MaterialTheme.typography.bodySmall,
                                     )
@@ -882,9 +882,10 @@ internal fun SteamLiteAuthenticationCard() {
                                     )
                                     Text(
                                         "OpenGL ES declarado: ${device.glEsMajor}.${device.glEsMinor}; " +
-                                            "Vulkan versión anunciada: " +
-                                            (device.vulkanDeclaredVersion?.toString()
-                                                ?: "no declarada") + ".",
+                                            "Vulkan feature (código de versión bruto): " +
+                                            (device.vulkanDeclaredVersion?.let {
+                                                "0x" + Integer.toHexString(it)
+                                            } ?: "no declarada") + ".",
                                         style = MaterialTheme.typography.bodySmall,
                                     )
                                     Text(
