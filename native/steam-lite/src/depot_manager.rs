@@ -29,8 +29,7 @@ pub struct DepotPlan<'a> {
 fn valid_file_chunks(file: &ManifestFile) -> bool {
     if file.size == 0 {
         // The empty SHA-1 also needs to match before publication.
-        return file.chunks.is_empty()
-            && file.sha_content == Some(Sha1::digest(b"").into());
+        return file.chunks.is_empty() && file.sha_content == Some(Sha1::digest(b"").into());
     }
     if file.size > MAX_FILE_BYTES
         || file.chunks.is_empty()
@@ -77,8 +76,8 @@ pub fn build_plan<'a>(
     let mut existing_bytes = 0u64;
     let mut pending_bytes = 0u64;
     for file in &manifest.files {
-        let relative = downloads::normalized_path(&file.filename)
-            .map_err(|_| "DEPOT_UNSAFE_PATH")?;
+        let relative =
+            downloads::normalized_path(&file.filename).map_err(|_| "DEPOT_UNSAFE_PATH")?;
         if file.flags & FLAG_DIRECTORY != 0 {
             if file.size != 0 || !file.chunks.is_empty() || file.link_target.is_some() {
                 return Err("DEPOT_UNSUPPORTED_ENTRY");
@@ -222,7 +221,10 @@ mod tests {
     fn unsafe_paths_symlinks_and_overlaps_fail_closed() {
         let dir = tempfile::tempdir().unwrap();
         assert!(matches!(
-            build_plan(&DepotManifest::new(vec![regular("../escape", b"x")]), dir.path()),
+            build_plan(
+                &DepotManifest::new(vec![regular("../escape", b"x")]),
+                dir.path()
+            ),
             Err("DEPOT_UNSAFE_PATH")
         ));
         let mut link = regular("link", b"a");
@@ -253,8 +255,7 @@ mod tests {
         let mut file = ManifestFile::new("large.bin".into(), 32 * 1024 * 1024);
         file.sha_content = Some([1; 20]);
         for i in 0..32u64 {
-            let mut chunk =
-                ManifestChunk::new(ChunkId([9; 20]), 0, 1024 * 1024);
+            let mut chunk = ManifestChunk::new(ChunkId([9; 20]), 0, 1024 * 1024);
             chunk.offset = Some(i * 1024 * 1024);
             chunk.compressed_size = Some(1024 * 1024);
             file.chunks.push(chunk);

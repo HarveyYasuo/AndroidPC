@@ -223,10 +223,7 @@ pub fn inspect_existing(
 /// entry before re-downloading it after process termination. Never touch
 /// published targets, symlinks or unrelated files. Caller must ensure only
 /// one worker exists for this app/depot/manifest generation.
-pub fn discard_stale_partial(
-    private_root: &Path,
-    manifest_path: &str,
-) -> Result<bool, StageError> {
+pub fn discard_stale_partial(private_root: &Path, manifest_path: &str) -> Result<bool, StageError> {
     let relative = normalized_path(manifest_path)?;
     let final_path = private_root.join(relative);
     match fs::symlink_metadata(&final_path) {
@@ -534,13 +531,7 @@ mod tests {
         assert_eq!(discard_stale_partial(dir.path(), "f.bin").unwrap(), true);
         assert!(!tmp.exists());
         assert_eq!(discard_stale_partial(dir.path(), "f.bin").unwrap(), false);
-        let staged = VerifiedStagedFile::new(
-            dir.path(),
-            "f.bin",
-            3,
-            digest(b"abc"),
-        )
-        .unwrap();
+        let staged = VerifiedStagedFile::new(dir.path(), "f.bin", 3, digest(b"abc")).unwrap();
         let mut staged = staged;
         staged.write_chunk(b"abc").unwrap();
         staged.finish().unwrap();

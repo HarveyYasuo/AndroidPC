@@ -2,8 +2,8 @@
 //! opt-in and ephemeral; no passwords or tokens are persisted.
 pub mod auth;
 pub mod cdn_pilot;
-mod depot_manager;
 pub mod depot;
+mod depot_manager;
 pub mod downloads;
 pub mod memory;
 pub mod transfer_budget;

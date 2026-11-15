@@ -287,7 +287,12 @@ pub fn begin(
         return false;
     }
     begin_request(
-        app_id, depot_id, root, available_bytes, size_band, max_files,
+        app_id,
+        depot_id,
+        root,
+        available_bytes,
+        size_band,
+        max_files,
         RequestMode::Pilot,
     )
 }
@@ -304,7 +309,15 @@ pub fn begin_depot(
     } else {
         RequestMode::DepotPlan
     };
-    begin_request(app_id, depot_id, root, available_bytes, SizeBand::Any, 1, mode)
+    begin_request(
+        app_id,
+        depot_id,
+        root,
+        available_bytes,
+        SizeBand::Any,
+        1,
+        mode,
+    )
 }
 
 fn begin_request(
@@ -336,9 +349,8 @@ fn begin_request(
     let preflight_ok = downloads::preflight(app_id, available_bytes, scoped_credential.is_some())
         .error_code
         .is_none();
-    let batch_space_ok = mode != RequestMode::Pilot
-        || max_files == 1
-        || available_bytes >= BATCH_MIN_FREE_BYTES;
+    let batch_space_ok =
+        mode != RequestMode::Pilot || max_files == 1 || available_bytes >= BATCH_MIN_FREE_BYTES;
     let supported = preflight_ok && batch_space_ok;
     let candidate = scoped_candidate.map(|(manifest, _)| manifest);
     if mode == RequestMode::DepotDownload {
