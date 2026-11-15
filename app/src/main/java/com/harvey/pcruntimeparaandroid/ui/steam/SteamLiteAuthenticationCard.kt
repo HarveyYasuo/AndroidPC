@@ -320,13 +320,13 @@ internal fun SteamLiteAuthenticationCard() {
                 (auth.phase == "ready" || depotSnapshot.appId != 0L ||
                     cdnPilot.appId != 0L)
             ) {
-                Text("Steam Lite Downloads — siguiente archivo CDN (fase 2B.3)",
+                Text("Steam Lite Downloads — gestor de depots 0.6.8",
                     style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Selecciona un juego de tu biblioteca para comprobar " +
-                        "el espacio libre y preparar el descubrimiento de depots. " +
-                        "Después podrás descargar un archivo elegible por pulsación, " +
-                        "no el juego completo.",
+                    "Selecciona un juego de tu biblioteca, comprueba el espacio libre " +
+                        "y consulta los depots de Steam. Puedes seguir haciendo pruebas " +
+                        "de archivos individuales/lotes o preparar un plan completo " +
+                        "del depot antes de autorizar su descarga. No instala ni ejecuta juegos.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Box {
