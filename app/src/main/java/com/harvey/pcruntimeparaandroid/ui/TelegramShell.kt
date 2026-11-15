@@ -22,7 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
@@ -111,9 +111,9 @@ fun TgTopBar(
     onSearchToggle: () -> Unit,
     /** Configuración automática completa del runtime (RootFS/Wine/motores). */
     onConfigure: () -> Unit,
-    /** Opens the existing Steam Lite screen; no separate runtime. */
-    onSteamOpen: () -> Unit,
-    steamSelected: Boolean,
+    /** Opens the existing AndroidPC file manager. */
+    onManageFiles: () -> Unit,
+    manageSelected: Boolean,
     menuItems: List<Pair<String, () -> Unit>>,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -163,15 +163,16 @@ fun TgTopBar(
                 tint = if (ready) Color(0xFF22C55E) else TgColors.Secondary,
             )
         }
+        // File management moved to the toolbar. The Games-tab shortcut now opens Steam Lite.
         IconButton(
-            onClick = onSteamOpen,
+            onClick = onManageFiles,
             modifier = Modifier.size(44.dp),
         ) {
             Icon(
-                imageVector = Icons.Filled.CloudDownload,
-                contentDescription = "Abrir integración no oficial con Steam",
+                imageVector = Icons.Filled.FolderOpen,
+                contentDescription = "Gestionar archivos y almacenamiento",
                 modifier = Modifier.size(24.dp),
-                tint = if (steamSelected) TgColors.Accent else Color.White,
+                tint = if (manageSelected) TgColors.Accent else Color.White,
             )
         }
         Box {
