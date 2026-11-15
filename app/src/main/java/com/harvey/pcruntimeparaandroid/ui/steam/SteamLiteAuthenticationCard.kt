@@ -795,12 +795,20 @@ internal fun SteamLiteAuthenticationCard(
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             Text(
-                                "Copia nueva: ${installation.filesCopied} archivos, " +
-                                    "${installation.bytesCopied} bytes. Recuperados del staging: " +
-                                    "${installation.filesReused} archivos, " +
-                                    "${installation.bytesReused} bytes. Total: " +
-                                    "${installation.bytesCopied + installation.bytesReused} / " +
-                                    "${installation.bytesTotal} bytes.",
+                                if (installation.phase == "existing_verified") {
+                                    "Contenido existente revalidado: " +
+                                        "${installation.totalFiles} archivos, " +
+                                        "${installation.bytesTotal} bytes. " +
+                                        "Copia nueva: 0 bytes; staging recuperado: 0 bytes."
+                                } else {
+                                    "Copia nueva: ${installation.filesCopied} archivos, " +
+                                        "${installation.bytesCopied} bytes. " +
+                                        "Recuperados del staging: ${installation.filesReused} " +
+                                        "archivos, ${installation.bytesReused} bytes. " +
+                                        "Avance de ensamblado: " +
+                                        "${installation.bytesCopied + installation.bytesReused} / " +
+                                        "${installation.bytesTotal} bytes."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             if (installation.phase in setOf("existing_verified", "assembled") &&
