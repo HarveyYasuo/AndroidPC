@@ -11,6 +11,7 @@ on:
       - "app/src/main/java/com/harvey/pcruntimeparaandroid/data/scan/**"
       - "app/src/main/java/com/harvey/pcruntimeparaandroid/data/runtime/**"
       - "app/src/main/java/com/harvey/pcruntimeparaandroid/ui/LauncherApp.kt"
+      - "app/src/test/java/com/harvey/pcruntimeparaandroid/data/steamlite/**"
       - "app/build.gradle.kts"
       - ".github/workflows/steam-lite-rust.yml"
   pull_request:
@@ -22,6 +23,7 @@ on:
       - "app/src/main/java/com/harvey/pcruntimeparaandroid/data/scan/**"
       - "app/src/main/java/com/harvey/pcruntimeparaandroid/data/runtime/**"
       - "app/src/main/java/com/harvey/pcruntimeparaandroid/ui/LauncherApp.kt"
+      - "app/src/test/java/com/harvey/pcruntimeparaandroid/data/steamlite/**"
       - "app/build.gradle.kts"
       - ".github/workflows/steam-lite-rust.yml"
   workflow_dispatch:
