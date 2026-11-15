@@ -199,10 +199,15 @@ pub fn catalog_json(root: &Path) -> String {
             let Ok(id) = name.parse::<u32>() else {
                 continue;
             };
-            if id == 0 {
+            if id == 0 || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 continue;
             }
             let dir = installation_dir(root, id);
+            if !fs::symlink_metadata(&dir)
+                .is_ok_and(|meta| meta.file_type().is_dir())
+            {
+                continue;
+            }
             let path = dir.join(RECORD_NAME);
             let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
