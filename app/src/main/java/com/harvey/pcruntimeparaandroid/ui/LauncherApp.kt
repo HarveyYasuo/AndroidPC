@@ -39,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Insights
@@ -214,20 +215,13 @@ fun LauncherApp(container: AppContainer) {
                     }
                 },
                 onConfigure = { enginesViewModel.configureRuntimeAutomatically() },
-                onSteamOpen = {
-                    // Search should not compete with the Steam sub-screen.
-                    searchActive = false
-                    query = ""
-                    libraryViewModel.setQuery("")
-                    steamOpen = true
-                },
-                steamSelected = steamOpen,
+                onManageFiles = { filesOpen = true },
+                manageSelected = filesOpen,
                 menuItems = listOf(
                     "Controles" to {
                         tab = TgTab.BIBLIOTECA
                         controlsOpen = true
                     },
-                    "Archivos y almacenamiento" to { filesOpen = true },
                     "Repositorio en GitHub" to {
                         openExternal(context, "https://github.com/HarveyYasuo/AndroidPC")
                     },
@@ -278,7 +272,7 @@ fun LauncherApp(container: AppContainer) {
                     isScanning = libraryState.isScanning,
                     runtimeReady = ready,
                     onConfigureRuntime = { enginesViewModel.configureRuntimeAutomatically() },
-                    onManageFiles = { filesOpen = true },
+                    onOpenSteamLite = { steamOpen = true },
                     onLaunch = { game ->
                         if (!ready) {
                             // Sin runtime el juego no puede arrancar: se lanza la
@@ -515,7 +509,7 @@ private fun JuegosTab(
     isScanning: Boolean,
     runtimeReady: Boolean,
     onConfigureRuntime: () -> Unit,
-    onManageFiles: () -> Unit,
+    onOpenSteamLite: () -> Unit,
     onLaunch: (com.harvey.pcruntimeparaandroid.data.db.GameEntity) -> Unit,
 ) {
     val filesViewModel: FileManagerViewModel = viewModel(factory = FileManagerViewModel.Factory)
@@ -545,12 +539,12 @@ private fun JuegosTab(
                 Text("Importar")
             }
             androidx.compose.material3.OutlinedButton(
-                onClick = onManageFiles,
+                onClick = onOpenSteamLite,
                 modifier = Modifier.weight(1f),
             ) {
-                Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Gestionar")
+                Text("Steam Lite")
             }
         }
         if (isScanning) {
