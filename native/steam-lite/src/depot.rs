@@ -145,9 +145,7 @@ fn fail(state: &Arc<Mutex<State>>, generation: u64, code: &'static str) {
 
 /// Manifest candidate previously obtained by an explicit, successful PICS lookup.
 /// It is checked again against Steam on each CDN pilot request.
-pub fn public_manifest_lease(app_id: u32, depot_id: u32) -> Option<(u64, u64)> {
-    let service = lock(controller());
-    let state = lock(&service.state);
+fn scoped_public_manifest(state: &State, app_id: u32, depot_id: u32) -> Option<(u64, u64)> {
     if state.snapshot.phase != "ready" || state.snapshot.app_id != app_id {
         return None;
     }
@@ -161,6 +159,12 @@ pub fn public_manifest_lease(app_id: u32, depot_id: u32) -> Option<(u64, u64)> {
         .parse::<u64>()
         .ok()?;
     Some((manifest, generation))
+}
+
+pub fn public_manifest_lease(app_id: u32, depot_id: u32) -> Option<(u64, u64)> {
+    let service = lock(controller());
+    let state = lock(&service.state);
+    scoped_public_manifest(&state, app_id, depot_id)
 }
 
 pub fn public_manifest_id(app_id: u32, depot_id: u32) -> Option<u64> {
@@ -411,6 +415,29 @@ mod tests {
     use steamroom::apps::AppDetails;
     use steamroom::depot::AppId;
     use steamroom::types::key_value::parse_text_kv;
+
+    #[test]
+    fn public_depot_candidate_requires_ready_pics_and_original_auth_lease() {
+        let mut state = State::default();
+        state.snapshot.app_id = 3165680;
+        state.snapshot.phase = "ready";
+        state.snapshot.depots = vec![DepotInfo {
+            depot_id: 3165681,
+            manifest_id: "18446744073709550001".into(),
+            ..DepotInfo::default()
+        }];
+        // A cached PICS document alone cannot grant a CDN attempt.
+        assert_eq!(scoped_public_manifest(&state, 3165680, 3165681), None);
+        state.auth_lease = Some(7);
+        assert_eq!(
+            scoped_public_manifest(&state, 3165680, 3165681),
+            Some((18446744073709550001, 7)),
+        );
+        assert_eq!(scoped_public_manifest(&state, 3165680, 1), None);
+        assert_eq!(scoped_public_manifest(&state, 42, 3165681), None);
+        state.snapshot.phase = "error";
+        assert_eq!(scoped_public_manifest(&state, 3165680, 3165681), None);
+    }
 
     #[test]
     fn filters_macos_only_and_preserves_decimal_manifest_id() {
