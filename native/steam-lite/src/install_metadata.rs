@@ -67,7 +67,9 @@ fn inspect_pe(path: &Path, display: &str) -> PeReport {
         machine: "unknown".into(),
         format: "not_pe".into(),
     };
-    let Ok(mut file) = open_regular(path) else { return report; };
+    let Ok(mut file) = open_regular(path) else {
+        return report;
+    };
     let mut dos = [0u8; 64];
     if file.read_exact(&mut dos).is_err() || &dos[0..2] != b"MZ" {
         return report;
@@ -89,12 +91,14 @@ fn inspect_pe(path: &Path, display: &str) -> PeReport {
         0x014c => "x86",
         0xaa64 => "arm64",
         _ => "unsupported_machine",
-    }.into();
+    }
+    .into();
     report.format = match magic {
         0x010b => "pe32",
         0x020b => "pe32_plus",
         _ => "unknown_optional_header",
-    }.into();
+    }
+    .into();
     report
 }
 
@@ -123,10 +127,13 @@ pub fn create_record(
     Ok(InstallRecord {
         schema: SCHEMA,
         app_id,
-        depots: depots.iter().map(|(id, manifest)| DepotVersion {
-            depot_id: *id,
-            manifest_id: manifest.to_string(),
-        }).collect(),
+        depots: depots
+            .iter()
+            .map(|(id, manifest)| DepotVersion {
+                depot_id: *id,
+                manifest_id: manifest.to_string(),
+            })
+            .collect(),
         files: u32::try_from(entries.len()).map_err(|_| "INSTALL_RECORD_OVERFLOW")?,
         bytes,
         executable_count: count,
@@ -166,8 +173,7 @@ pub fn write_record(dir: &Path, record: &InstallRecord) -> Result<(), &'static s
         file.write_all(&bytes).map_err(|_| "INSTALL_RECORD_WRITE")?;
         file.sync_all().map_err(|_| "INSTALL_RECORD_SYNC")?;
         drop(file);
-        downloads::publish_no_clobber(&part, &path)
-            .map_err(|_| "INSTALL_RECORD_PUBLISH")?;
+        downloads::publish_no_clobber(&part, &path).map_err(|_| "INSTALL_RECORD_PUBLISH")?;
         Ok(())
     })();
     let _ = fs::remove_file(&part);
@@ -187,28 +193,53 @@ pub fn catalog_json(root: &Path) -> String {
     let parent = root.join("steam-lite-installations");
     if let Ok(scan) = fs::read_dir(parent) {
         for entry in scan.flatten().take(MAX_CATALOG) {
-            let Ok(name) = entry.file_name().into_string() else { continue };
-            let Ok(id) = name.parse::<u32>() else { continue };
-            if id == 0 { continue; }
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let Ok(id) = name.parse::<u32>() else {
+                continue;
+            };
+            if id == 0 {
+                continue;
+            }
             let dir = installation_dir(root, id);
             let path = dir.join(RECORD_NAME);
-            let Ok(meta) = fs::symlink_metadata(&path) else { continue };
-            if !meta.file_type().is_file() || meta.len() > MAX_RECORD { continue; }
-            let Ok(mut input) = open_regular(&path) else { continue };
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.file_type().is_file() || meta.len() > MAX_RECORD {
+                continue;
+            }
+            let Ok(mut input) = open_regular(&path) else {
+                continue;
+            };
             let mut bytes = Vec::new();
             if input.take(MAX_RECORD + 1).read_to_end(&mut bytes).is_err()
-                || bytes.len() as u64 > MAX_RECORD { continue; }
-            let Ok(record) = serde_json::from_slice::<InstallRecord>(&bytes) else { continue };
-            if record.schema != SCHEMA || record.app_id != id
-                || record.depots.is_empty() || record.depots.len() > 12
+                || bytes.len() as u64 > MAX_RECORD
+            {
+                continue;
+            }
+            let Ok(record) = serde_json::from_slice::<InstallRecord>(&bytes) else {
+                continue;
+            };
+            if record.schema != SCHEMA
+                || record.app_id != id
+                || record.depots.is_empty()
+                || record.depots.len() > 12
                 || record.executables.len() > MAX_EXECUTABLES
-                || record.files == 0 { continue; }
+                || record.files == 0
+            {
+                continue;
+            }
             records.push(record);
         }
     }
     records.sort_unstable_by_key(|r| r.app_id);
-    serde_json::to_string(&Catalog { status: "recorded_unverified", records })
-        .unwrap_or_else(|_| "{\"status\":\"error\",\"records\":[]}".to_owned())
+    serde_json::to_string(&Catalog {
+        status: "recorded_unverified",
+        records,
+    })
+    .unwrap_or_else(|_| "{\"status\":\"error\",\"records\":[]}".to_owned())
 }
 
 #[cfg(test)]
@@ -230,8 +261,8 @@ mod tests {
         let report = inspect_pe(&path, "game.exe");
         assert_eq!(report.machine, "x86_64");
         assert_eq!(report.format, "pe32_plus");
-        let record = create_record(42, &[(5, 600)], root.path(),
-            &[("game.exe".into(), 160)]).unwrap();
+        let record =
+            create_record(42, &[(5, 600)], root.path(), &[("game.exe".into(), 160)]).unwrap();
         assert_eq!(record.executables.len(), 1);
         assert_eq!(record.executables[0].machine, "x86_64");
     }
@@ -242,8 +273,7 @@ mod tests {
         let dir = installation_dir(root.path(), 42);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("sample.bin"), b"abc").unwrap();
-        let record = create_record(42, &[(5, 600)], &dir,
-            &[("sample.bin".into(), 3)]).unwrap();
+        let record = create_record(42, &[(5, 600)], &dir, &[("sample.bin".into(), 3)]).unwrap();
         write_record(&dir, &record).unwrap();
         write_record(&dir, &record).unwrap();
         assert!(!dir.join(".steam-lite-install-record.json.part").exists());
@@ -252,7 +282,9 @@ mod tests {
         assert!(result.contains("\"appId\":42"));
         let mut bad = record;
         bad.bytes += 1;
-        assert!(matches!(write_record(&dir, &bad),
-            Err("INSTALL_RECORD_CONFLICT")));
+        assert!(matches!(
+            write_record(&dir, &bad),
+            Err("INSTALL_RECORD_CONFLICT")
+        ));
     }
 }

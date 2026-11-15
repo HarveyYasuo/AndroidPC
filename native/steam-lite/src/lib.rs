@@ -411,9 +411,8 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
     };
     let payload = match depot::authorized_depot_candidates(app_id as u32) {
         Some((candidates, truncated)) => {
-            let proposal = depot_resolution::suggest(
-                app_id as u32, &candidates, truncated, &language,
-            );
+            let proposal =
+                depot_resolution::suggest(app_id as u32, &candidates, truncated, &language);
             serde_json::to_string(&proposal).unwrap_or_default()
         }
         None => String::from(

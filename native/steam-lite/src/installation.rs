@@ -369,7 +369,9 @@ fn verify_existing_assembly(dir: &Path, plan: &InstallPlan) -> Result<(), &'stat
                 stack.push(item.path());
             } else if type_.is_file() {
                 let path = item.path();
-                let rel = path.strip_prefix(dir).map_err(|_| "INSTALL_EXISTING_PATH")?;
+                let rel = path
+                    .strip_prefix(dir)
+                    .map_err(|_| "INSTALL_EXISTING_PATH")?;
                 let rel = rel.to_string_lossy().replace('\\', "/").to_lowercase();
                 if rel != install_metadata::RECORD_NAME && !expected.remove(&rel) {
                     return Err("INSTALL_EXISTING_EXTRA_FILE");
@@ -461,7 +463,10 @@ fn run(
                 // Create a tiny registry record; never allocate another copy.
                 verify_existing_assembly(&installed_dir, &plan)?;
                 let record = install_metadata::create_record(
-                    app_id, depots, &installed_dir, &entry_details,
+                    app_id,
+                    depots,
+                    &installed_dir,
+                    &entry_details,
                 )?;
                 install_metadata::write_record(&installed_dir, &record)?;
                 publish(state, generation, |s| {
@@ -542,9 +547,7 @@ fn run(
     // Every staged file was already SHA-1 verified; check for unexpected
     // files and build an immutable metadata index BEFORE atomic directory
     // publication. The index moves together with the verified directory.
-     let record = install_metadata::create_record(
-        app_id, depots, &stage, &entry_details,
-    )?;
+    let record = install_metadata::create_record(app_id, depots, &stage, &entry_details)?;
     install_metadata::write_record(&stage, &record)?;
     publish_directory_no_replace(&stage, &dest)?;
     std::mem::forget(cleanup);
