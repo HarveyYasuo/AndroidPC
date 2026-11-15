@@ -476,12 +476,12 @@ internal fun SteamLiteAuthenticationCard(
                             }
                         }
                     },
-                ) { Text("1 · Comprobar espacio de descarga") }
+                ) { Text("1 · Comprobar requisitos iniciales") }
                 downloadPlan?.let { plan ->
                     Text(
                         if (plan.status == "depot_discovery_pending") {
-                            "Espacio preliminar comprobado. Ahora consulta el contenido del juego. " +
-                                "No se ha descargado ningún archivo."
+                            "Revisión inicial correcta. Consulta los componentes para conocer " +
+                                "su tamaño y comprobar el acceso. No se ha descargado nada."
                         } else {
                             "Descarga no preparada: ${plan.errorCode ?: "UNKNOWN"}."
                         },
@@ -560,9 +560,14 @@ internal fun SteamLiteAuthenticationCard(
                         if (proposedDepots.status != "idle") {
                             Text(
                                 when (proposedDepots.status) {
-                                    "proposed" -> "PICS sugiere ${proposedDepots.candidateDepotIds.size} " +
-                                        "depots: ${proposedDepots.candidateDepotIds.joinToString()}. " +
-                                        "Excluidos: ${proposedDepots.excludedDepotIds.joinToString().ifEmpty { "ninguno" }}."
+                                    "proposed" -> if (showAdvancedTools) {
+                                        "Steam sugiere ${proposedDepots.candidateDepotIds.size} componentes: " +
+                                            "${proposedDepots.candidateDepotIds.joinToString()}. " +
+                                            "Otros: ${proposedDepots.excludedDepotIds.joinToString().ifEmpty { "ninguno" }}."
+                                    } else {
+                                        "Se sugieren ${proposedDepots.candidateDepotIds.size} componentes. " +
+                                            "Revisa la selección antes de descargar."
+                                    }
                                     "truncated" -> "Consulta PICS truncada. No se propone una selección incompleta."
                                     "too_many_candidates" -> "Más de 12 candidatos; selecciona manualmente."
                                     "no_candidates" -> "Ningún candidato cumple el filtro Windows x64/idioma."
@@ -852,10 +857,10 @@ internal fun SteamLiteAuthenticationCard(
                             val message = when (installation.phase) {
                                 "planning" -> "Verificando recibos y archivos locales de los depots..."
                                 "checking" -> "Revalidando fuentes para ensamblar..."
-                                "planned" -> "Plan de ensamblado preparado. Ningún archivo copiado."
+                                "planned" -> "Archivos comprobados. Puedes preparar la instalación sin volver a descargarlos."
                                 "existing_verified" -> "Instalación existente revalidada y registrada sin copiar archivos."
                                 "copying" -> "Copiando archivos verificados al directorio privado..."
-                                "assembled" -> "Copia de instalación ensamblada. No prueba ejecución."
+                                "assembled" -> "Instalación preparada. Ya puedes añadir el juego a tu biblioteca."
                                 "cancelled" -> "Ensamblado cancelado; no se publicó una instalación."
                                 "error" -> "Instalación detenida: ${installation.errorCode ?: "UNKNOWN"}"
                                 else -> "Instalación: ${installation.phase}"
@@ -872,18 +877,23 @@ internal fun SteamLiteAuthenticationCard(
                                 )
                             }
                             Text(
-                                "Depots revalidados: ${installation.verifiedDepots} / " +
-                                    "${installation.selectedDepots}. Archivos únicos: " +
-                                    "${installation.totalFiles}, coincidencias entre depots: " +
-                                    "${installation.duplicateFiles}.",
+                                if (showAdvancedTools) {
+                                    "Depots comprobados: ${installation.verifiedDepots} / " +
+                                        "${installation.selectedDepots}. Archivos únicos: " +
+                                        "${installation.totalFiles}; compartidos: " +
+                                        "${installation.duplicateFiles}."
+                                } else {
+                                    "Archivos de la instalación: ${installation.totalFiles}. " +
+                                        "Componentes verificados: ${installation.verifiedDepots} " +
+                                        "de ${installation.selectedDepots}."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             Text(
                                 if (installation.phase == "existing_verified") {
-                                    "Contenido existente revalidado: " +
-                                        "${installation.totalFiles} archivos, " +
-                                        "${installation.bytesTotal} bytes. " +
-                                        "Copia nueva: 0 bytes; staging recuperado: 0 bytes."
+                                    "Instalación comprobada: ${installation.totalFiles} archivos " +
+                                        "(${installation.bytesTotal / (1024 * 1024)} MiB). " +
+                                        "No fue necesario copiar archivos."
                                 } else {
                                     "Copia nueva: ${installation.filesCopied} archivos, " +
                                         "${installation.bytesCopied} bytes. " +
@@ -1034,7 +1044,9 @@ internal fun SteamLiteAuthenticationCard(
                                     )
                                 }
                             }
-                            if (installation.errorCode == "RECEIPT_MISSING") {
+                            if (showAdvancedTools &&
+                                installation.errorCode == "RECEIPT_MISSING"
+                            ) {
                                 Text(
                                     "Para cada depot, vuelve a pulsar Preparar plan del depot " +
                                         "con la versión 0.6.9. Un depot 100 % verificado " +
@@ -1047,11 +1059,9 @@ internal fun SteamLiteAuthenticationCard(
                                     SteamLiteEngine.installationCancel()
                                 }) { Text("Cancelar verificación o copia de instalación") }
                             }
-                            if (installation.phase == "assembled") {
+                            if (showAdvancedTools && installation.phase == "assembled") {
                                 Text(
-                                    "Resultado en el almacenamiento privado de AndroidPC: " +
-                                        "steam-lite-installations/${installation.appId}/public-windows. " +
-                                        "No se entrega todavía a Wine/Box64.",
+                                    "Ubicación: steam-lite-installations/${installation.appId}/public-windows.",
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
