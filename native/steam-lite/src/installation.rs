@@ -423,11 +423,17 @@ fn prepare_stage(stage: &Path, plan: &InstallPlan) -> Result<HashSet<String>, &'
     let mut expected_partials = HashSet::<String>::new();
     let mut expected_directories = HashSet::<String>::new();
     for entry in &plan.entries {
-        let relative = downloads::normalized_path(&entry.relative)
-            .map_err(|_| "INSTALL_STAGE_UNSAFE_PATH")?;
-        let relative = relative.to_str().ok_or("INSTALL_STAGE_UNSAFE_PATH")?.to_owned();
+        let relative =
+            downloads::normalized_path(&entry.relative).map_err(|_| "INSTALL_STAGE_UNSAFE_PATH")?;
+        let relative = relative
+            .to_str()
+            .ok_or("INSTALL_STAGE_UNSAFE_PATH")?
+            .to_owned();
         expected_files.insert(relative.clone());
-        let leaf = relative.rsplit('/').next().ok_or("INSTALL_STAGE_UNSAFE_PATH")?;
+        let leaf = relative
+            .rsplit('/')
+            .next()
+            .ok_or("INSTALL_STAGE_UNSAFE_PATH")?;
         let partial = match relative.rsplit_once('/') {
             Some((parent, _)) => format!("{parent}/.{leaf}.steam-lite.part"),
             None => format!(".{leaf}.steam-lite.part"),
@@ -436,7 +442,9 @@ fn prepare_stage(stage: &Path, plan: &InstallPlan) -> Result<HashSet<String>, &'
         let mut prefix = String::new();
         let components: Vec<&str> = relative.split('/').collect();
         for component in &components[..components.len() - 1] {
-            if !prefix.is_empty() { prefix.push('/'); }
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
             prefix.push_str(component);
             expected_directories.insert(prefix.clone());
         }
@@ -452,17 +460,20 @@ fn prepare_stage(stage: &Path, plan: &InstallPlan) -> Result<HashSet<String>, &'
                 return Err("INSTALL_STAGE_TOO_MANY_ENTRIES");
             }
             let path = item.path();
-            let relative = path.strip_prefix(stage)
+            let relative = path
+                .strip_prefix(stage)
                 .map_err(|_| "INSTALL_STAGE_UNSAFE_PATH")?
-                .to_str().ok_or("INSTALL_STAGE_UNSAFE_PATH")?
-                .replace('\\', "/");
+                .to_str()
+                .ok_or("INSTALL_STAGE_UNSAFE_PATH")?
+                .to_owned();
             let kind = item.file_type().map_err(|_| "INSTALL_STAGE_SCAN")?;
             if kind.is_dir() && expected_directories.contains(&relative) {
                 stack.push(path);
-            } else if kind.is_file() && (expected_files.contains(&relative)
-                || expected_partials.contains(&relative)
-                || relative == install_metadata::RECORD_NAME
-                || relative == RECORD_PART)
+            } else if kind.is_file()
+                && (expected_files.contains(&relative)
+                    || expected_partials.contains(&relative)
+                    || relative == install_metadata::RECORD_NAME
+                    || relative == RECORD_PART)
             {
                 // Accepted known name; hashes and sizes are checked below.
             } else {
@@ -479,9 +490,16 @@ fn prepare_stage(stage: &Path, plan: &InstallPlan) -> Result<HashSet<String>, &'
                 // for inspection rather than deleting unknown content.
                 let relative = downloads::normalized_path(&entry.relative)
                     .map_err(|_| "INSTALL_STAGE_UNSAFE_PATH")?;
-                let parent = stage.join(relative).parent()
-                    .ok_or("INSTALL_STAGE_UNSAFE_PATH")?.to_path_buf();
-                let leaf = entry.relative.rsplit('/').next().ok_or("INSTALL_STAGE_UNSAFE_PATH")?;
+                let parent = stage
+                    .join(relative)
+                    .parent()
+                    .ok_or("INSTALL_STAGE_UNSAFE_PATH")?
+                    .to_path_buf();
+                let leaf = entry
+                    .relative
+                    .rsplit('/')
+                    .next()
+                    .ok_or("INSTALL_STAGE_UNSAFE_PATH")?;
                 let partial = parent.join(format!(".{leaf}.steam-lite.part"));
                 if fs::symlink_metadata(partial).is_ok() {
                     return Err("INSTALL_STAGE_PARTIAL_CONFLICT");
@@ -511,12 +529,13 @@ fn prepare_stage(stage: &Path, plan: &InstallPlan) -> Result<HashSet<String>, &'
     Ok(reused)
 }
 
-fn required_copy_bytes(plan: &InstallPlan, reused: &HashSet<String>)
-    -> Result<u64, &'static str>
-{
-    plan.entries.iter().filter(|entry| !reused.contains(&entry.relative))
-        .try_fold(RESERVE_BYTES, |sum, entry|
-            sum.checked_add(entry.size).ok_or("INSTALL_SIZE_OVERFLOW"))
+fn required_copy_bytes(plan: &InstallPlan, reused: &HashSet<String>) -> Result<u64, &'static str> {
+    plan.entries
+        .iter()
+        .filter(|entry| !reused.contains(&entry.relative))
+        .try_fold(RESERVE_BYTES, |sum, entry| {
+            sum.checked_add(entry.size).ok_or("INSTALL_SIZE_OVERFLOW")
+        })
 }
 
 struct StageCleanup(PathBuf);
@@ -826,20 +845,31 @@ mod tests {
     fn interrupted_multidepot_assembly_reuses_only_verified_staged_files() {
         let root = tempfile::tempdir().unwrap();
         let plan = combine(
-            root.path(), 42,
+            root.path(),
+            42,
             &[
-                r(42, 1, 100, &[("data/first.bin", b"abc"), ("shared.bin", b"same")]),
-                r(42, 2, 101, &[("shared.bin", b"same"), ("data/second.bin", b"second")]),
+                r(
+                    42,
+                    1,
+                    100,
+                    &[("data/first.bin", b"abc"), ("shared.bin", b"same")],
+                ),
+                r(
+                    42,
+                    2,
+                    101,
+                    &[("shared.bin", b"same"), ("data/second.bin", b"second")],
+                ),
             ],
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(plan.entries.len(), 3);
         assert_eq!(plan.duplicate_files, 1);
         let stage = root.path().join("stage");
         fs::create_dir(&stage).unwrap();
         let sha: [u8; 20] = Sha1::digest(b"abc").into();
-        let mut first = downloads::VerifiedStagedFile::new(
-            &stage, "data/first.bin", 3, sha,
-        ).unwrap();
+        let mut first =
+            downloads::VerifiedStagedFile::new(&stage, "data/first.bin", 3, sha).unwrap();
         first.write_chunk(b"abc").unwrap();
         first.finish().unwrap();
         let partial = stage.join("data/.second.bin.steam-lite.part");
@@ -848,8 +878,10 @@ mod tests {
         assert_eq!(recovered.len(), 1);
         assert!(recovered.contains("data/first.bin"));
         assert!(!partial.exists());
-        assert_eq!(required_copy_bytes(&plan, &recovered).unwrap(),
-            RESERVE_BYTES + 4 + 6);
+        assert_eq!(
+            required_copy_bytes(&plan, &recovered).unwrap(),
+            RESERVE_BYTES + 4 + 6
+        );
         assert_eq!(fs::read(stage.join("data/first.bin")).unwrap(), b"abc");
         // The verified file can be reused in a second pass too.
         assert_eq!(prepare_stage(&stage, &plan).unwrap(), recovered);
@@ -862,21 +894,30 @@ mod tests {
         let stage = root.path().join("stage");
         fs::create_dir(&stage).unwrap();
         fs::write(stage.join("ok.bin"), b"tampered").unwrap();
-        assert!(matches!(prepare_stage(&stage, &plan),
-            Err("INSTALL_STAGE_FILE_MISMATCH")));
+        assert!(matches!(
+            prepare_stage(&stage, &plan),
+            Err("INSTALL_STAGE_FILE_MISMATCH")
+        ));
         assert_eq!(fs::read(stage.join("ok.bin")).unwrap(), b"tampered");
         fs::remove_file(stage.join("ok.bin")).unwrap();
         fs::write(stage.join("unrelated.bin"), b"do not delete").unwrap();
-        assert!(matches!(prepare_stage(&stage, &plan),
-            Err("INSTALL_STAGE_UNEXPECTED_ENTRY")));
-        assert_eq!(fs::read(stage.join("unrelated.bin")).unwrap(), b"do not delete");
+        assert!(matches!(
+            prepare_stage(&stage, &plan),
+            Err("INSTALL_STAGE_UNEXPECTED_ENTRY")
+        ));
+        assert_eq!(
+            fs::read(stage.join("unrelated.bin")).unwrap(),
+            b"do not delete"
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;
             fs::remove_file(stage.join("unrelated.bin")).unwrap();
             symlink("/tmp", stage.join("bad-link")).unwrap();
-            assert!(matches!(prepare_stage(&stage, &plan),
-                Err("INSTALL_STAGE_UNEXPECTED_ENTRY")));
+            assert!(matches!(
+                prepare_stage(&stage, &plan),
+                Err("INSTALL_STAGE_UNEXPECTED_ENTRY")
+            ));
         }
     }
 
