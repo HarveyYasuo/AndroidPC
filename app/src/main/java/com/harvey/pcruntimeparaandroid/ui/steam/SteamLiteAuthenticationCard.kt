@@ -516,9 +516,10 @@ internal fun SteamLiteAuthenticationCard() {
             }
             actionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Text(
-                "El refresh token queda cifrado en el almacenamiento privado " +
-                    "del dispositivo; la sesión en ejecución sigue en Rust. " +
-                    "La prueba CDN solo guarda un archivo verificado, no instala juegos.",
+                "El refresh token se conserva cifrado en el almacenamiento privado " +
+                    "del dispositivo. Si Steam CM se desconecta, la consulta PICS " +
+                    "o el piloto CDN pueden continuar con autorización independiente. " +
+                    "La prueba solo guarda un archivo verificado, no instala juegos.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
