@@ -219,6 +219,45 @@ pub fn inspect_existing(
     Ok(ExistingFile::Verified)
 }
 
+/// Remove an orphaned temporary file for a specific authorized manifest
+/// entry before re-downloading it after process termination. Never touch
+/// published targets, symlinks or unrelated files. Caller must ensure only
+/// one worker exists for this app/depot/manifest generation.
+pub fn discard_stale_partial(private_root: &Path, manifest_path: &str) -> Result<bool, StageError> {
+    let relative = normalized_path(manifest_path)?;
+    let final_path = private_root.join(relative);
+    match fs::symlink_metadata(&final_path) {
+        Ok(_) => {
+            return Err(StageError::Io(io::Error::from(
+                io::ErrorKind::AlreadyExists,
+            )));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(StageError::Io(error)),
+    }
+    let parent = final_path.parent().ok_or(StageError::InvalidPath)?;
+    let leaf = final_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(StageError::InvalidPath)?;
+    let partial_path = parent.join(format!(".{leaf}.steam-lite.part"));
+    let metadata = match fs::symlink_metadata(&partial_path) {
+        Ok(value) => value,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(StageError::Io(error)),
+    };
+    if !metadata.file_type().is_file() {
+        return Err(StageError::InvalidPath);
+    }
+    let safe_root = fs::canonicalize(private_root)?;
+    let safe_parent = fs::canonicalize(parent)?;
+    if !safe_parent.starts_with(&safe_root) {
+        return Err(StageError::InvalidPath);
+    }
+    fs::remove_file(&partial_path)?;
+    Ok(true)
+}
+
 /// Each future CDN file will be staged within the application's private
 /// filesystem. This type does not yet resolve or fetch Steam CDN chunks.
 /// It rejects existing outputs rather than overwriting game installations.
@@ -241,9 +280,8 @@ impl VerifiedStagedFile {
         expected_hash: [u8; 20],
     ) -> Result<Self, StageError> {
         let relative = normalized_path(manifest_path)?;
-        if expected_len == 0 {
-            return Err(StageError::InvalidSize);
-        }
+        // A zero-byte regular file is valid only if its manifest SHA-1
+        // matches the SHA-1 of empty content at finish().
         fs::create_dir_all(private_root)?;
         let final_path = private_root.join(relative);
         if final_path.exists() {
@@ -472,6 +510,35 @@ mod tests {
             inspect_existing(dir.path(), "link.bin", 3, digest(b"abc")),
             Err(StageError::InvalidPath)
         ));
+    }
+
+    #[test]
+    fn empty_files_are_published_only_with_correct_sha1() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = Sha1::digest(b"").into();
+        let staged = VerifiedStagedFile::new(dir.path(), "empty.txt", 0, good).unwrap();
+        assert_eq!(fs::read(staged.finish().unwrap()).unwrap(), b"");
+        let bad = VerifiedStagedFile::new(dir.path(), "bad.txt", 0, digest(b"wrong")).unwrap();
+        assert!(matches!(bad.finish(), Err(StageError::DigestMismatch)));
+        assert!(!dir.path().join("bad.txt").exists());
+    }
+
+    #[test]
+    fn orphaned_partial_is_removed_without_touching_published_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join(".f.bin.steam-lite.part");
+        fs::write(&tmp, b"incomplete").unwrap();
+        assert_eq!(discard_stale_partial(dir.path(), "f.bin").unwrap(), true);
+        assert!(!tmp.exists());
+        assert_eq!(discard_stale_partial(dir.path(), "f.bin").unwrap(), false);
+        let staged = VerifiedStagedFile::new(dir.path(), "f.bin", 3, digest(b"abc")).unwrap();
+        let mut staged = staged;
+        staged.write_chunk(b"abc").unwrap();
+        staged.finish().unwrap();
+        fs::write(&tmp, b"do not copy").unwrap();
+        assert!(discard_stale_partial(dir.path(), "f.bin").is_err());
+        assert_eq!(fs::read(dir.path().join("f.bin")).unwrap(), b"abc");
+        assert_eq!(fs::read(&tmp).unwrap(), b"do not copy");
     }
 
     #[test]

@@ -9,7 +9,7 @@
 //! or decoded chunk, 8 MiB per file, 5 files / 16 MiB per batch,
 //! 16 MiB raw / 64 MiB unpacked
 //! manifest, HTTPS-only endpoints, explicit cancellation, no overwrite.
-use crate::{auth, depot, downloads};
+use crate::{auth, depot, depot_manager, downloads};
 use serde::Serialize;
 use sha1::{Digest, Sha1};
 use std::io::{Cursor, Read};
@@ -37,6 +37,7 @@ const MAX_CHUNKS: usize = 64;
 const MAX_CDN_CANDIDATES: usize = 8;
 const JOB_TIMEOUT: Duration = Duration::from_secs(300);
 const BATCH_JOB_TIMEOUT: Duration = Duration::from_secs(600);
+const DEPOT_JOB_TIMEOUT: Duration = Duration::from_secs(7200);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(45);
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(35);
@@ -76,6 +77,15 @@ impl SizeBand {
 enum PilotOutcome {
     Downloaded,
     AllEligibleVerified,
+    Planned,
+    DepotCompleted,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RequestMode {
+    Pilot,
+    DepotPlan,
+    DepotDownload,
 }
 
 // Fixed error classes only. No CDN URLs, paths, depot keys, tokens or hashes
@@ -148,6 +158,15 @@ pub struct PilotSnapshot {
     pub total_bytes: u64,
     pub verified_bytes: u64,
     pub skipped_verified_files: u32,
+    pub mode: &'static str,
+    pub depot_manifest_id: u64,
+    pub depot_total_files: u32,
+    pub depot_existing_files: u32,
+    pub depot_downloaded_files: u32,
+    pub depot_total_bytes: u64,
+    pub depot_existing_bytes: u64,
+    pub depot_pending_bytes: u64,
+    pub depot_downloaded_bytes: u64,
     pub max_files: u8,
     pub planned_files: u8,
     pub completed_files: u8,
@@ -167,6 +186,15 @@ impl Default for PilotSnapshot {
             total_bytes: 0,
             verified_bytes: 0,
             skipped_verified_files: 0,
+            mode: "pilot",
+            depot_manifest_id: 0,
+            depot_total_files: 0,
+            depot_existing_files: 0,
+            depot_downloaded_files: 0,
+            depot_total_bytes: 0,
+            depot_existing_bytes: 0,
+            depot_pending_bytes: 0,
+            depot_downloaded_bytes: 0,
             max_files: 1,
             planned_files: 0,
             completed_files: 0,
@@ -241,7 +269,7 @@ pub fn snapshot_json() -> String {
         state.snapshot.clone()
     };
     serde_json::to_string(&snapshot).unwrap_or_else(|_| {
-        String::from(r#"{"phase":"error","appId":0,"depotId":0,"sizeBand":0,"fileName":null,"totalBytes":0,"verifiedBytes":0,"skippedVerifiedFiles":0,"maxFiles":1,"plannedFiles":0,"completedFiles":0,"batchTotalBytes":0,"batchVerifiedBytes":0,"errorCode":"SERIALIZATION_FAILED"}"#)
+        String::from(r#"{"phase":"error","appId":0,"depotId":0,"sizeBand":0,"fileName":null,"totalBytes":0,"verifiedBytes":0,"skippedVerifiedFiles":0,"mode":"pilot","depotManifestId":0,"depotTotalFiles":0,"depotExistingFiles":0,"depotDownloadedFiles":0,"depotTotalBytes":0,"depotExistingBytes":0,"depotPendingBytes":0,"depotDownloadedBytes":0,"maxFiles":1,"plannedFiles":0,"completedFiles":0,"batchTotalBytes":0,"batchVerifiedBytes":0,"errorCode":"SERIALIZATION_FAILED"}"#)
     })
 }
 
@@ -258,6 +286,49 @@ pub fn begin(
     if !(1..=MAX_BATCH_FILES).contains(&max_files) {
         return false;
     }
+    begin_request(
+        app_id,
+        depot_id,
+        root,
+        available_bytes,
+        size_band,
+        max_files,
+        RequestMode::Pilot,
+    )
+}
+
+pub fn begin_depot(
+    app_id: u32,
+    depot_id: u32,
+    root: PathBuf,
+    available_bytes: u64,
+    execute: bool,
+) -> bool {
+    let mode = if execute {
+        RequestMode::DepotDownload
+    } else {
+        RequestMode::DepotPlan
+    };
+    begin_request(
+        app_id,
+        depot_id,
+        root,
+        available_bytes,
+        SizeBand::Any,
+        1,
+        mode,
+    )
+}
+
+fn begin_request(
+    app_id: u32,
+    depot_id: u32,
+    root: PathBuf,
+    available_bytes: u64,
+    size_band: SizeBand,
+    max_files: usize,
+    mode: RequestMode,
+) -> bool {
     let mut service = lock(controller());
     if service
         .worker
@@ -278,9 +349,21 @@ pub fn begin(
     let preflight_ok = downloads::preflight(app_id, available_bytes, scoped_credential.is_some())
         .error_code
         .is_none();
-    let batch_space_ok = max_files == 1 || available_bytes >= BATCH_MIN_FREE_BYTES;
+    let batch_space_ok =
+        mode != RequestMode::Pilot || max_files == 1 || available_bytes >= BATCH_MIN_FREE_BYTES;
     let supported = preflight_ok && batch_space_ok;
     let candidate = scoped_candidate.map(|(manifest, _)| manifest);
+    if mode == RequestMode::DepotDownload {
+        let state = lock(&service.state);
+        if state.snapshot.phase != "planned"
+            || state.snapshot.mode != "depot_plan"
+            || state.snapshot.app_id != app_id
+            || state.snapshot.depot_id != depot_id
+            || candidate != Some(state.snapshot.depot_manifest_id)
+        {
+            return false;
+        }
+    }
 
     let generation = {
         let mut state = lock(&service.state);
@@ -295,6 +378,12 @@ pub fn begin(
             depot_id,
             size_band: size_band as u8,
             max_files: max_files as u8,
+            mode: match mode {
+                RequestMode::Pilot => "pilot",
+                RequestMode::DepotPlan => "depot_plan",
+                RequestMode::DepotDownload => "depot_download",
+            },
+            depot_manifest_id: candidate.unwrap_or(0),
             error_code: if !preflight_ok {
                 Some("PREFLIGHT_FAILED")
             } else if !batch_space_ok {
@@ -350,7 +439,12 @@ pub fn begin(
                             });
                         }
                         result = tokio::time::timeout(
-                            if max_files == 1 { JOB_TIMEOUT } else { BATCH_JOB_TIMEOUT },
+                            match mode {
+                                RequestMode::Pilot if max_files == 1 => JOB_TIMEOUT,
+                                RequestMode::Pilot => BATCH_JOB_TIMEOUT,
+                                RequestMode::DepotPlan => BATCH_JOB_TIMEOUT,
+                                RequestMode::DepotDownload => DEPOT_JOB_TIMEOUT,
+                            },
                             run(
                             Arc::clone(&state),
                             generation,
@@ -362,6 +456,8 @@ pub fn begin(
                             auth_lease,
                             size_band,
                             max_files,
+                            mode,
+                            available_bytes,
                         )) => {
                             match result {
                                 Ok(Ok(PilotOutcome::Downloaded)) => publish(&state, generation, |s| {
@@ -370,6 +466,14 @@ pub fn begin(
                                 }),
                                 Ok(Ok(PilotOutcome::AllEligibleVerified)) => publish(&state, generation, |s| {
                                     s.phase = "all_verified";
+                                    s.error_code = None;
+                                }),
+                                Ok(Ok(PilotOutcome::Planned)) => publish(&state, generation, |s| {
+                                    s.phase = "planned";
+                                    s.error_code = None;
+                                }),
+                                Ok(Ok(PilotOutcome::DepotCompleted)) => publish(&state, generation, |s| {
+                                    s.phase = "depot_files_complete";
                                     s.error_code = None;
                                 }),
                                 Ok(Err(code)) => fail(&state, generation, code),
@@ -392,6 +496,27 @@ pub fn begin(
         Err(_) => {
             fail(&service.state, generation, "WORKER_INIT");
             false
+        }
+    }
+}
+
+/// Pausing keeps already published, verified files as durable checkpoints.
+/// The next resume must be preceded by a new authenticated manifest plan.
+pub fn pause_depot() {
+    let mut service = lock(controller());
+    let is_depot = {
+        let mut state = lock(&service.state);
+        if state.snapshot.mode != "depot_download" {
+            false
+        } else {
+            state.generation = state.generation.wrapping_add(1);
+            state.snapshot.phase = "paused";
+            true
+        }
+    };
+    if is_depot {
+        if let Some(stop) = service.cancel.take() {
+            let _ = stop.send(());
         }
     }
 }
@@ -586,6 +711,8 @@ async fn run(
     auth_lease: u64,
     size_band: SizeBand,
     max_files: usize,
+    mode: RequestMode,
+    available_bytes: u64,
 ) -> Result<PilotOutcome, &'static str> {
     let client = tokio::time::timeout(
         LOGIN_TIMEOUT,
@@ -713,23 +840,48 @@ async fn run(
     if !auth::download_lease_valid(auth_lease) {
         return Err("SESSION_CLOSED");
     }
-    let plan = pick_batch(&manifest, &dir, size_band, max_files)?;
-    publish(&state, generation, |s| {
-        s.skipped_verified_files = plan.skipped_verified;
-        s.planned_files = plan.files.len() as u8;
-        s.batch_total_bytes = plan.total_bytes;
-    });
+
+    let (files, outcome) = if mode == RequestMode::Pilot {
+        let plan = pick_batch(&manifest, &dir, size_band, max_files)?;
+        publish(&state, generation, |s| {
+            s.skipped_verified_files = plan.skipped_verified;
+            s.planned_files = plan.files.len() as u8;
+            s.batch_total_bytes = plan.total_bytes;
+        });
+        if plan.files.is_empty() {
+            return Ok(PilotOutcome::AllEligibleVerified);
+        }
+        (plan.files, PilotOutcome::Downloaded)
+    } else {
+        let plan = depot_manager::build_plan(&manifest, &dir)?;
+        publish(&state, generation, |s| {
+            s.depot_total_files = plan.total_files;
+            s.depot_existing_files = plan.existing_files;
+            s.depot_total_bytes = plan.total_bytes;
+            s.depot_existing_bytes = plan.existing_bytes;
+            s.depot_pending_bytes = plan.pending_bytes;
+        });
+        if mode == RequestMode::DepotPlan {
+            return Ok(PilotOutcome::Planned);
+        }
+        let required_bytes = plan
+            .pending_bytes
+            .checked_add(depot_manager::MIN_RESERVE_BYTES)
+            .ok_or("DEPOT_STORAGE_OVERFLOW")?;
+        if available_bytes < required_bytes {
+            return Err("DEPOT_LOW_STORAGE");
+        }
+        if plan.pending.is_empty() {
+            return Ok(PilotOutcome::DepotCompleted);
+        }
+        (plan.pending, PilotOutcome::DepotCompleted)
+    };
     if !auth::download_lease_valid(auth_lease) {
         return Err("SESSION_CLOSED");
     }
-    if plan.files.is_empty() {
-        return Ok(PilotOutcome::AllEligibleVerified);
-    }
-
-    // One worker and one chunk at a time. A completed file is durable if
-    // the user cancels during a later file; the unfinished .part is removed
-    // by VerifiedStagedFile::drop. There is no whole-batch rollback.
-    for file in plan.files {
+    // One worker, one file, one chunk at a time. A published file survives
+    // pause/failure; only the current .part is discarded by Drop.
+    for file in files {
         if !auth::download_lease_valid(auth_lease) {
             return Err("SESSION_CLOSED");
         }
@@ -744,6 +896,13 @@ async fn run(
             s.verified_bytes = 0;
         });
 
+        // An Android process kill can leave a .part file without running
+        // Rust Drop. Reclaim only that manifest-scoped orphan on explicit
+        // depot execution; published verified files remain immutable.
+        if mode == RequestMode::DepotDownload {
+            downloads::discard_stale_partial(&dir, &file.filename)
+                .map_err(|_| "DEPOT_PARTIAL_RECOVERY_FAILED")?;
+        }
         let mut staged =
             downloads::VerifiedStagedFile::new(&dir, &file.filename, file.size, expected_sha1)
                 .map_err(|error| match error {
@@ -811,10 +970,15 @@ async fn run(
         }
         finish_diag("finalize_ok", "NONE", written_bytes, file.size, -1);
         publish(&state, generation, |s| {
-            s.completed_files = s.completed_files.saturating_add(1);
+            if mode == RequestMode::Pilot {
+                s.completed_files = s.completed_files.saturating_add(1);
+            } else {
+                s.depot_downloaded_files = s.depot_downloaded_files.saturating_add(1);
+                s.depot_downloaded_bytes = s.depot_downloaded_bytes.saturating_add(file.size);
+            }
         });
     }
-    Ok(PilotOutcome::Downloaded)
+    Ok(outcome)
 }
 
 #[cfg(test)]

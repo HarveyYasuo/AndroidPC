@@ -1,8 +1,8 @@
-name: Steam Lite Rust (bounded CDN batches 0.6.7)
+name: Steam Lite Rust (authorized depot manager 0.6.8)
 
 on:
   push:
-    branches: [feature/steam-lite-rust, feature/steam-lite-authentication, feature/steam-lite-downloads, feature/steam-lite-depot-discovery, feature/steam-lite-session-persistence, feature/steam-lite-pics-crash-guard, feature/steam-lite-cdn-pilot, feature/steam-lite-cm-disconnect-recovery, feature/steam-lite-pics-cm-resilience, feature/steam-lite-cdn-finalize-diagnostics, feature/steam-lite-cdn-atomic-publish-064, feature/steam-lite-cdn-next-file-065, feature/steam-lite-cdn-size-bands-066, feature/steam-lite-cdn-batch-067]
+    branches: [feature/steam-lite-rust, feature/steam-lite-authentication, feature/steam-lite-downloads, feature/steam-lite-depot-discovery, feature/steam-lite-session-persistence, feature/steam-lite-pics-crash-guard, feature/steam-lite-cdn-pilot, feature/steam-lite-cm-disconnect-recovery, feature/steam-lite-pics-cm-resilience, feature/steam-lite-cdn-finalize-diagnostics, feature/steam-lite-cdn-atomic-publish-064, feature/steam-lite-cdn-next-file-065, feature/steam-lite-cdn-size-bands-066, feature/steam-lite-cdn-batch-067, feature/steam-lite-depot-manager-068]
     paths:
       - "native/steam-lite/**"
       - "app/src/main/java/com/harvey/pcruntimeparaandroid/data/steamlite/**"
@@ -76,10 +76,12 @@ jobs:
           readelf -Ws "$LIB" | grep -F "SteamLiteBridge_nativeCdnPilotStart"
           readelf -Ws "$LIB" | grep -F "SteamLiteBridge_nativeCdnPilotSnapshot"
           readelf -Ws "$LIB" | grep -F "SteamLiteBridge_nativeCdnPilotCancel"
+          readelf -Ws "$LIB" | grep -F "SteamLiteBridge_nativeDepotManagerBegin"
+          readelf -Ws "$LIB" | grep -F "SteamLiteBridge_nativeDepotManagerPause"
       - name: Attach ARM64 library for manual APK integration
         uses: actions/upload-artifact@v4
         with:
-          name: steam-lite-arm64-v0.6.7
+          name: steam-lite-arm64-v0.6.8
           path: app/src/main/jniLibs/arm64-v8a/libsteam_lite.so
           if-no-files-found: error
           retention-days: 7
@@ -111,7 +113,7 @@ jobs:
         if: steps.sdk37.outputs.available == 'true'
         uses: actions/download-artifact@v4
         with:
-          name: steam-lite-arm64-v0.6.7
+          name: steam-lite-arm64-v0.6.8
           path: app/src/main/jniLibs/arm64-v8a
       - name: Compile debug APK (QA only; CI signing key differs from user's)
         if: steps.sdk37.outputs.available == 'true'
