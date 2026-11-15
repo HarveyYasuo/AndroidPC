@@ -106,7 +106,10 @@ fun SteamScreen(
                 shape = RoundedCornerShape(14.dp),
                 color = Color(0xFF1B2838),
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Icon(
                         painter = painterResource(id = R.drawable.ic_steam),
                         contentDescription = null,
