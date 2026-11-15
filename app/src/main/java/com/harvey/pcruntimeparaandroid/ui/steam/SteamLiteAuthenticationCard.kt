@@ -39,6 +39,8 @@ import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteCdnPilotState
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteGamePreview
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteEngine
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteInstallationState
+import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteDepotSuggestion
+import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteInstallationCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -62,6 +64,9 @@ internal fun SteamLiteAuthenticationCard() {
     var installation by remember { mutableStateOf(SteamLiteInstallationState()) }
     var selectedDepots by remember { mutableStateOf(setOf<Long>()) }
     var plannedDepots by remember { mutableStateOf(setOf<Long>()) }
+    var proposedDepots by remember { mutableStateOf(SteamLiteDepotSuggestion()) }
+    var preferredDepotLanguage by remember { mutableStateOf("es") }
+    var installationCatalog by remember { mutableStateOf(SteamLiteInstallationCatalog()) }
     var selectedSizeBand by remember { mutableStateOf(0) }
     var sizeBandMenuExpanded by remember { mutableStateOf(false) }
     val sizeBandLabels = listOf(
@@ -82,6 +87,7 @@ internal fun SteamLiteAuthenticationCard() {
             installation = SteamLiteInstallationState()
             selectedDepots = emptySet()
             plannedDepots = emptySet()
+            proposedDepots = SteamLiteDepotSuggestion()
         }
     }
 
@@ -148,6 +154,12 @@ internal fun SteamLiteAuthenticationCard() {
             cdnPilot = result.first.third
             installation = result.second
             delay(900)
+        }
+    }
+
+    LaunchedEffect(installation.phase, selectedGame?.appId) {
+        installationCatalog = withContext(Dispatchers.IO) {
+            SteamLiteEngine.installationCatalog(context)
         }
     }
 
@@ -368,6 +380,7 @@ internal fun SteamLiteAuthenticationCard() {
                                     installation = SteamLiteInstallationState()
                                     selectedDepots = emptySet()
                                     plannedDepots = emptySet()
+                                    proposedDepots = SteamLiteDepotSuggestion()
                                     menuExpanded = false
                                 },
                             )
@@ -447,6 +460,76 @@ internal fun SteamLiteAuthenticationCard() {
                                 "opcionales; seleccionar uno no significa instalar todo el juego.",
                             style = MaterialTheme.typography.bodySmall,
                         )
+                        Text(
+                            "Sugerencia automática conservadora según PICS: Windows x64 e idioma. " +
+                                "Los depots genéricos también se proponen. No detecta dependencias " +
+                                "completas ni garantiza compatibilidad: revisa la lista antes de aplicarla.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        androidx.compose.foundation.layout.Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    preferredDepotLanguage = "es"
+                                    proposedDepots = SteamLiteDepotSuggestion()
+                                },
+                            ) { Text(if (preferredDepotLanguage == "es") "Español ✓" else "Español") }
+                            OutlinedButton(
+                                onClick = {
+                                    preferredDepotLanguage = "en"
+                                    proposedDepots = SteamLiteDepotSuggestion()
+                                },
+                            ) { Text(if (preferredDepotLanguage == "en") "Inglés ✓" else "Inglés") }
+                        }
+                        OutlinedButton(
+                            enabled = !depotSnapshot.truncated &&
+                                installation.phase !in setOf("planning", "checking", "copying"),
+                            onClick = {
+                                val appId = selectedGame?.appId ?: return@OutlinedButton
+                                actionError = null
+                                scope.launch {
+                                    proposedDepots = withContext(Dispatchers.IO) {
+                                        SteamLiteEngine.depotRecommendation(
+                                            appId, preferredDepotLanguage,
+                                        )
+                                    }
+                                }
+                            },
+                        ) { Text("Proponer depots Windows x64 (sin seleccionarlos)") }
+                        if (proposedDepots.status != "idle") {
+                            Text(
+                                when (proposedDepots.status) {
+                                    "proposed" -> "PICS sugiere ${proposedDepots.candidateDepotIds.size} " +
+                                        "depots: ${proposedDepots.candidateDepotIds.joinToString()}. " +
+                                        "Excluidos: ${proposedDepots.excludedDepotIds.joinToString().ifEmpty { "ninguno" }}."
+                                    "truncated" -> "Consulta PICS truncada. No se propone una selección incompleta."
+                                    "too_many_candidates" -> "Más de 12 candidatos; selecciona manualmente."
+                                    "no_candidates" -> "Ningún candidato cumple el filtro Windows x64/idioma."
+                                    else -> "Propuesta no disponible: ${proposedDepots.status}."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            if (proposedDepots.status == "proposed" &&
+                                proposedDepots.appId == selectedGame?.appId &&
+                                proposedDepots.candidateDepotIds.isNotEmpty() &&
+                                proposedDepots.candidateDepotIds.all { id ->
+                                    depotSnapshot.depots.any { depot -> depot.depotId == id }
+                                }
+                            ) {
+                                Button(
+                                    enabled = installation.phase !in setOf(
+                                        "planning", "checking", "copying"
+                                    ),
+                                    onClick = {
+                                        // The suggestion does not download or copy any file.
+                                        // Applying it only marks checkboxes for manual review.
+                                        selectedDepots = proposedDepots.candidateDepotIds.toSet()
+                                        plannedDepots = emptySet()
+                                    },
+                                ) { Text("Aplicar sugerencia a casillas (sin descargar)") }
+                            }
+                        }
                         depotSnapshot.depots.take(12).forEach { depot ->
                             val size = depot.installedSizeBytes?.let {
                                 "${it / 1024 / 1024} MiB"
@@ -680,6 +763,7 @@ internal fun SteamLiteAuthenticationCard() {
                                 "planning" -> "Verificando recibos y archivos locales de los depots..."
                                 "checking" -> "Revalidando fuentes para ensamblar..."
                                 "planned" -> "Plan de ensamblado preparado. Ningún archivo copiado."
+                                "existing_verified" -> "Instalación existente revalidada y registrada sin copiar archivos."
                                 "copying" -> "Copiando archivos verificados al directorio privado..."
                                 "assembled" -> "Copia de instalación ensamblada. No prueba ejecución."
                                 "cancelled" -> "Ensamblado cancelado; no se publicó una instalación."
@@ -699,6 +783,19 @@ internal fun SteamLiteAuthenticationCard() {
                                     "${installation.bytesCopied} / ${installation.bytesTotal} bytes procesados.",
                                 style = MaterialTheme.typography.bodySmall,
                             )
+                            if (installation.executableCount > 0) {
+                                Text(
+                                    "Diagnóstico PE sin ejecutar: ${installation.executableCount} archivos .exe. " +
+                                        "Esto no verifica Wine, Box64, GPU, DRM ni compatibilidad.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                installation.executables.forEach { exe ->
+                                    Text(
+                                        "${exe.path} · CPU: ${exe.machine} · formato: ${exe.format}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            }
                             if (installation.errorCode == "RECEIPT_MISSING") {
                                 Text(
                                     "Para cada depot, vuelve a pulsar Preparar plan del depot " +
@@ -720,6 +817,22 @@ internal fun SteamLiteAuthenticationCard() {
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
+                        }
+                        val currentRecord = installationCatalog.records.firstOrNull { record ->
+                            record.appId == selectedGame?.appId
+                        }
+                        if (currentRecord != null) {
+                            Text(
+                                "Biblioteca local (registro histórico, no prueba vigente): " +
+                                    "AppID ${currentRecord.appId}; ${currentRecord.depots.size} depots; " +
+                                    "${currentRecord.files} archivos; ${currentRecord.bytes} bytes.",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Text(
+                                "Para confirmar integridad tras reiniciar, vuelve a usar " +
+                                    "Verificar instalación de depots, sin copiar.",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
                         if (cdnPilot.appId == selectedGame?.appId &&
                             cdnPilot.phase != "idle"

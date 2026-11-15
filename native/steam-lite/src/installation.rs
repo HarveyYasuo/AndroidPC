@@ -2,7 +2,7 @@
 //! content verified with a live authorized Steam manifest in 0.6.9.
 //! The caller must possess a current same-generation PICS lease for EACH
 //! selected depot. Does NOT claim selection includes every needed depot.
-use crate::{auth, depot, downloads, installation_receipt};
+use crate::{auth, depot, downloads, install_metadata, installation_receipt};
 use installation_receipt::DepotReceipt;
 use serde::Serialize;
 use sha1::{Digest, Sha1};
@@ -44,6 +44,8 @@ pub struct InstallSnapshot {
     pub bytes_total: u64,
     pub files_copied: u32,
     pub bytes_copied: u64,
+    pub executable_count: u32,
+    pub executables: Vec<install_metadata::PeReport>,
     pub error_code: Option<&'static str>,
 }
 
@@ -59,6 +61,8 @@ impl Default for InstallSnapshot {
             bytes_total: 0,
             files_copied: 0,
             bytes_copied: 0,
+            executable_count: 0,
+            executables: Vec::new(),
             error_code: None,
         }
     }
@@ -202,14 +206,16 @@ pub fn begin(
             }));
             let outcome = result.unwrap_or(Err("INSTALL_WORKER_PANIC"));
             match outcome {
-                Ok(()) => {
+                Ok(outcome) => {
                     let mut current = lock(&state);
                     if current.generation == generation {
-                        if execute {
-                            current.snapshot.phase = "assembled";
-                        } else {
+                        current.snapshot.phase = match outcome {
+                            RunOutcome::Planned => "planned",
+                            RunOutcome::ExistingVerified => "existing_verified",
+                            RunOutcome::Assembled => "assembled",
+                        };
+                        if outcome == RunOutcome::Planned {
                             current.approved = resolved;
-                            current.snapshot.phase = "planned";
                         }
                         current.snapshot.error_code = None;
                     }
@@ -286,6 +292,9 @@ fn combine(
             let relative = normalized.to_string_lossy().replace('\\', "/");
             let key = relative.to_lowercase();
             let sha = digest_from_hex(&file.sha1)?;
+            if key == install_metadata::RECORD_NAME {
+                return Err("INSTALL_RESERVED_METADATA_PATH");
+            }
             if let Some(existing) = paths.get(&key) {
                 if existing.sha != sha || existing.size != file.size {
                     return Err("INSTALL_DEPOT_FILE_CONFLICT");
@@ -324,6 +333,58 @@ fn combine(
         duplicate_files: duplicates,
         total_bytes,
     })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunOutcome {
+    Planned,
+    ExistingVerified,
+    Assembled,
+}
+
+fn verify_existing_assembly(dir: &Path, plan: &InstallPlan) -> Result<(), &'static str> {
+    let metadata = fs::symlink_metadata(dir).map_err(|_| "INSTALL_EXISTING_MISSING")?;
+    if !metadata.file_type().is_dir() {
+        return Err("INSTALL_EXISTING_NOT_DIRECTORY");
+    }
+    let mut expected = HashSet::new();
+    for entry in &plan.entries {
+        match downloads::inspect_existing(dir, &entry.relative, entry.size, entry.sha) {
+            Ok(downloads::ExistingFile::Verified) => {}
+            _ => return Err("INSTALL_EXISTING_FILE_MISMATCH"),
+        }
+        expected.insert(entry.relative.to_lowercase());
+    }
+    let mut stack = vec![dir.to_path_buf()];
+    let mut visited = 0usize;
+    while let Some(current) = stack.pop() {
+        for item in fs::read_dir(&current).map_err(|_| "INSTALL_EXISTING_SCAN")? {
+            let item = item.map_err(|_| "INSTALL_EXISTING_SCAN")?;
+            visited += 1;
+            if visited > 100_000 {
+                return Err("INSTALL_EXISTING_TOO_MANY_ENTRIES");
+            }
+            let type_ = item.file_type().map_err(|_| "INSTALL_EXISTING_SCAN")?;
+            if type_.is_dir() {
+                stack.push(item.path());
+            } else if type_.is_file() {
+                let path = item.path();
+                let rel = path
+                    .strip_prefix(dir)
+                    .map_err(|_| "INSTALL_EXISTING_PATH")?;
+                let rel = rel.to_string_lossy().replace('\\', "/").to_lowercase();
+                if rel != install_metadata::RECORD_NAME && !expected.remove(&rel) {
+                    return Err("INSTALL_EXISTING_EXTRA_FILE");
+                }
+            } else {
+                return Err("INSTALL_EXISTING_UNSAFE_ENTRY");
+            }
+        }
+    }
+    if !expected.is_empty() {
+        return Err("INSTALL_EXISTING_MISSING_FILE");
+    }
+    Ok(())
 }
 
 struct StageCleanup(PathBuf);
@@ -373,7 +434,7 @@ fn run(
     root: &Path,
     available_bytes: u64,
     execute: bool,
-) -> Result<(), &'static str> {
+) -> Result<RunOutcome, &'static str> {
     let mut receipts = Vec::new();
     for (depot_id, manifest_id) in depots {
         let (_, lease) =
@@ -389,8 +450,35 @@ fn run(
         s.duplicate_files = plan.duplicate_files;
         s.bytes_total = plan.total_bytes;
     });
+    let installed_dir = install_metadata::installation_dir(root, app_id);
+    let entry_details: Vec<(String, u64)> = plan
+        .entries
+        .iter()
+        .map(|entry| (entry.relative.clone(), entry.size))
+        .collect();
     if !execute {
-        return Ok(());
+        match fs::symlink_metadata(&installed_dir) {
+            Ok(_) => {
+                // Upgrade a 0.6.9 copy after fully revalidating all content.
+                // Create a tiny registry record; never allocate another copy.
+                verify_existing_assembly(&installed_dir, &plan)?;
+                let record = install_metadata::create_record(
+                    app_id,
+                    depots,
+                    &installed_dir,
+                    &entry_details,
+                )?;
+                install_metadata::write_record(&installed_dir, &record)?;
+                publish(state, generation, |s| {
+                    s.executable_count = record.executable_count;
+                    s.executables = record.executables.clone();
+                });
+                return Ok(RunOutcome::ExistingVerified);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err("INSTALL_EXISTING_INSPECT"),
+        }
+        return Ok(RunOutcome::Planned);
     }
     let needed = plan
         .total_bytes
@@ -456,9 +544,18 @@ fn run(
         }
         check_live(cancel, lease)?;
     }
+    // Every staged file was already SHA-1 verified; check for unexpected
+    // files and build an immutable metadata index BEFORE atomic directory
+    // publication. The index moves together with the verified directory.
+    let record = install_metadata::create_record(app_id, depots, &stage, &entry_details)?;
+    install_metadata::write_record(&stage, &record)?;
     publish_directory_no_replace(&stage, &dest)?;
     std::mem::forget(cleanup);
-    Ok(())
+    publish(state, generation, |s| {
+        s.executable_count = record.executable_count;
+        s.executables = record.executables.clone();
+    });
+    Ok(RunOutcome::Assembled)
 }
 
 #[cfg(test)]
@@ -538,6 +635,52 @@ mod tests {
                 ]
             ),
             Err("INSTALL_FILE_DIRECTORY_COLLISION")
+        ));
+    }
+
+    #[test]
+    fn validates_legacy_assembly_without_creating_duplicate_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let installed = install_metadata::installation_dir(root.path(), 42);
+        let sha: [u8; 20] = Sha1::digest(b"original").into();
+        let mut stage =
+            downloads::VerifiedStagedFile::new(&installed, "data/test.bin", 8, sha).unwrap();
+        stage.write_chunk(b"original").unwrap();
+        stage.finish().unwrap();
+        let plan = InstallPlan {
+            entries: vec![InstallEntry {
+                relative: "data/test.bin".into(),
+                size: 8,
+                sha,
+                source: installed.join("data/test.bin"),
+            }],
+            duplicate_files: 0,
+            total_bytes: 8,
+        };
+        verify_existing_assembly(&installed, &plan).unwrap();
+        let index = install_metadata::create_record(
+            42,
+            &[(123, 456)],
+            &installed,
+            &[("data/test.bin".into(), 8)],
+        )
+        .unwrap();
+        install_metadata::write_record(&installed, &index).unwrap();
+        verify_existing_assembly(&installed, &plan).unwrap();
+        assert_eq!(
+            fs::read(installed.join("data/test.bin")).unwrap(),
+            b"original"
+        );
+        fs::write(installed.join("other.bin"), b"x").unwrap();
+        assert!(matches!(
+            verify_existing_assembly(&installed, &plan),
+            Err("INSTALL_EXISTING_EXTRA_FILE")
+        ));
+        fs::remove_file(installed.join("other.bin")).unwrap();
+        fs::write(installed.join("data/test.bin"), b"modified").unwrap();
+        assert!(matches!(
+            verify_existing_assembly(&installed, &plan),
+            Err("INSTALL_EXISTING_FILE_MISMATCH")
         ));
     }
 
