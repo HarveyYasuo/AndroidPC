@@ -346,12 +346,14 @@ internal fun SteamLiteAuthenticationCard(
                         "Selecciona uno más abajo para ver sus depots e instalaciones.",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                if (auth.ownedCount != null && auth.ownedCount!! > auth.games.size) {
-                    Text(
-                        "Esta vista presenta resultados parciales; la paginación está pendiente.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                auth.ownedCount?.let { owned ->
+                    if (owned > auth.games.size) {
+                        Text(
+                            "Esta vista presenta resultados parciales; la paginación está pendiente.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
             if ((auth.phase == "ready" || auth.phase == "disconnected") &&

@@ -151,11 +151,11 @@ fun TgTopBar(
                 modifier = Modifier.weight(1f),
             )
         }
-        IconButton(onClick = onSearchToggle, modifier = Modifier.size(40.dp)) {
+        IconButton(onClick = onSearchToggle, modifier = Modifier.size(44.dp)) {
             Icon(Icons.Filled.Search, contentDescription = "Buscar", tint = Color.White)
         }
         // Icono de arquitectura: configura TODO de un toque. Verde = listo.
-        IconButton(onClick = onConfigure, modifier = Modifier.size(40.dp)) {
+        IconButton(onClick = onConfigure, modifier = Modifier.size(44.dp)) {
             Icon(
                 Icons.Filled.Memory,
                 contentDescription = if (ready) "Listo para jugar" else "Configurar runtime",
@@ -164,7 +164,7 @@ fun TgTopBar(
         }
         IconButton(
             onClick = onSteamOpen,
-            modifier = Modifier.size(40.dp),
+            modifier = Modifier.size(44.dp),
         ) {
             Icon(
                 painter = painterResource(R.drawable.ic_steam),
@@ -174,7 +174,7 @@ fun TgTopBar(
             )
         }
         Box {
-            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(40.dp)) {
+            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(44.dp)) {
                 Icon(Icons.Filled.MoreVert, contentDescription = "Menú", tint = Color.White)
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
