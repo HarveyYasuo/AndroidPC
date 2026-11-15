@@ -199,6 +199,8 @@ data class SteamLiteInstallationState(
     val bytesTotal: Long = 0,
     val filesCopied: Int = 0,
     val bytesCopied: Long = 0,
+    val filesReused: Int = 0,
+    val bytesReused: Long = 0,
     val executableCount: Int = 0,
     val executables: List<SteamLitePeExecutable> = emptyList(),
     val errorCode: String? = null,
@@ -609,6 +611,8 @@ object SteamLiteEngine {
                 bytesTotal = data.optLong("bytesTotal", 0),
                 filesCopied = data.optInt("filesCopied", 0),
                 bytesCopied = data.optLong("bytesCopied", 0),
+                filesReused = data.optInt("filesReused", 0),
+                bytesReused = data.optLong("bytesReused", 0),
                 executableCount = data.optInt("executableCount", 0),
                 executables = parsePeExecutables(data),
                 errorCode = data.optString("errorCode").takeIf {

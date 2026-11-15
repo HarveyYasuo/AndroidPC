@@ -624,11 +624,13 @@ fn run(
     }
     let stage = output_parent.join(".public-windows.stage");
     let reused = prepare_stage(&stage, &plan)?;
-    let cleanup = StageCleanup(stage.clone());
     let needed = required_copy_bytes(&plan, &reused)?;
     if available_bytes < needed {
+        // Preserve a recovered stage when storage is insufficient. Another
+        // attempt can reuse those verified files after freeing space.
         return Err("INSTALL_LOW_STORAGE");
     }
+    let cleanup = StageCleanup(stage.clone());
     publish(state, generation, |s| s.phase = "copying");
     let mut buffer = [0u8; BUFFER_BYTES];
     for entry in plan.entries {
