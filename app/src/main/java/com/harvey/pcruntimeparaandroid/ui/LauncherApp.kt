@@ -239,6 +239,9 @@ fun LauncherApp(container: AppContainer) {
                         tab = TgTab.BIBLIOTECA
                         libraryViewModel.launchExternalWindowsExecutable(exe, title, args)
                     },
+                    onRegisterSteamGame = { appId, title ->
+                        libraryViewModel.registerSteamVerifiedGame(appId, title)
+                    },
                     onBack = { steamOpen = false },
                 )
                 filesOpen -> Box(Modifier.fillMaxSize()) {

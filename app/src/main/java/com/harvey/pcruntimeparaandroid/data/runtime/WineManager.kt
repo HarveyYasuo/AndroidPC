@@ -2,6 +2,7 @@ package com.harvey.pcruntimeparaandroid.data.runtime
 
 import com.harvey.pcruntimeparaandroid.data.audio.PulseAudioManager
 import com.harvey.pcruntimeparaandroid.data.db.GameProfileEntity
+import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteLibraryPolicy
 import com.harvey.pcruntimeparaandroid.data.display.DisplayConfig
 import org.json.JSONArray
 import org.json.JSONObject
@@ -1024,7 +1025,11 @@ class WineManager(
         val inner = "/game/${exeHost.name}"
         // No modificar archivos del cliente de Valve: el saneador de DLL está
         // pensado para repacks, no para instaladores o launchers legítimos.
-        if (!exeHost.name.equals("Steam.exe", ignoreCase = true) &&
+        if (SteamLiteLibraryPolicy.isManagedStorageFile(resolver.context.filesDir, exeHost)) {
+            // Steam Lite files are manifest/SHA-1 verified. Renaming any DLL
+            // here invalidates the installation and breaks subsequent checks.
+            log("[SANITIZE] Steam Lite: se preservan intactos los archivos administrados.")
+        } else if (!exeHost.name.equals("Steam.exe", ignoreCase = true) &&
             !exeHost.name.equals("SteamSetup.exe", ignoreCase = true)
         ) {
             runCatching { disableWrongArchRedistDlls(exeHost, log) }
