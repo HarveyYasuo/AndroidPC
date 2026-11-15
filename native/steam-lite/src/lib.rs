@@ -9,6 +9,7 @@ pub mod downloads;
 mod install_metadata;
 mod installation;
 mod installation_receipt;
+mod pe_preflight;
 pub mod memory;
 pub mod transfer_budget;
 pub mod vault;
@@ -441,6 +442,53 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
         return std::ptr::null_mut();
     }
     let payload = install_metadata::catalog_json(std::path::Path::new(&root));
+    match env.new_string(payload) {
+        Ok(value) => value.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// Read-only, bounded PE import inspection. Requires an in-memory
+/// verified installation for this AppID and an executable from its snapshot.
+/// This never invokes Wine, Box64, a binary loader, or the network.
+#[no_mangle]
+pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativeRuntimePePreflight(
+    mut env: JNIEnv,
+    _this: JObject,
+    app_id: jlong,
+    relative_path: JString,
+    private_root: JString,
+) -> jstring {
+    let path: String = match env.get_string(&relative_path) {
+        Ok(value) => value.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let root: String = match env.get_string(&private_root) {
+        Ok(value) => value.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let payload = if app_id <= 0
+        || app_id > u32::MAX as jlong
+        || root.is_empty()
+        || root.len() > 1024
+        || !std::path::Path::new(&root).is_absolute()
+        || path.is_empty()
+        || path.len() > 256
+        || !path.to_ascii_lowercase().ends_with(".exe")
+        || !installation::current_verified_executable(app_id as u32, &path)
+    {
+        String::from(r#"{"status":"revalidation_required","path":"","machine":"unknown","format":"unknown","subsystem":"unknown","importsStatus":"not_checked","importedDlls":[],"importsTruncated":false,"observationOnly":true}"#)
+    } else {
+        match downloads::normalized_path(&path) {
+            Ok(relative) => {
+                let parent = install_metadata::installation_dir(
+                    std::path::Path::new(&root), app_id as u32,
+                );
+                pe_preflight::report_json(&parent.join(relative), &path)
+            }
+            Err(_) => String::from(r#"{"status":"invalid_path","path":"","machine":"unknown","format":"unknown","subsystem":"unknown","importsStatus":"not_checked","importedDlls":[],"importsTruncated":false,"observationOnly":true}"#),
+        }
+    };
     match env.new_string(payload) {
         Ok(value) => value.into_raw(),
         Err(_) => std::ptr::null_mut(),
