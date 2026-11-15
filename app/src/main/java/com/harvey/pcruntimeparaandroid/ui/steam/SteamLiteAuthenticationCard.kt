@@ -484,7 +484,12 @@ internal fun SteamLiteAuthenticationCard(
                             "Revisión inicial correcta. Consulta los componentes para conocer " +
                                 "su tamaño y comprobar el acceso. No se ha descargado nada."
                         } else {
-                            "Descarga no preparada: ${plan.errorCode ?: "UNKNOWN"}."
+                            if (showAdvancedTools) {
+                                "Descarga no preparada: ${plan.errorCode ?: "UNKNOWN"}."
+                            } else {
+                                "No se pudo completar la comprobación inicial. " +
+                                    "Comprueba el espacio libre y vuelve a intentarlo."
+                            }
                         },
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -863,7 +868,21 @@ internal fun SteamLiteAuthenticationCard(
                                 "copying" -> "Copiando archivos verificados al directorio privado..."
                                 "assembled" -> "Instalación preparada. Ya puedes añadir el juego a tu biblioteca."
                                 "cancelled" -> "Ensamblado cancelado; no se publicó una instalación."
-                                "error" -> "Instalación detenida: ${installation.errorCode ?: "UNKNOWN"}"
+                                "error" -> if (showAdvancedTools) {
+                                    "Instalación detenida: ${installation.errorCode ?: "UNKNOWN"}"
+                                } else {
+                                    when (installation.errorCode) {
+                                        "INSTALL_LOW_STORAGE" -> "No hay suficiente espacio para instalar."
+                                        "INSTALL_MANIFEST_CHANGED" ->
+                                            "Steam actualizó el contenido. Consulta los componentes de nuevo."
+                                        "RECEIPT_MISSING" ->
+                                            "Faltan archivos del juego. Prepara la descarga de los componentes."
+                                        "INSTALL_EXISTING_FILE_MISMATCH" ->
+                                            "La copia guardada no coincide con los archivos verificados."
+                                        else -> "No se pudo preparar la instalación. " +
+                                            "Revisa la descarga y vuelve a verificar."
+                                    }
+                                }
                                 else -> "Instalación: ${installation.phase}"
                             }
                             Text(message, style = MaterialTheme.typography.bodySmall)
@@ -1103,7 +1122,12 @@ internal fun SteamLiteAuthenticationCard(
                                     "Lote CDN completado; cada archivo publicado se verificó individualmente."
                                 else "Archivo real descargado y verificado correctamente."
                                 "cancelled" -> "Transferencia cancelada."
-                                "error" -> "Fallo controlado: ${cdnPilot.errorCode ?: "UNKNOWN"}"
+                                "error" -> if (showAdvancedTools) {
+                                    "Error de descarga: ${cdnPilot.errorCode ?: "UNKNOWN"}"
+                                } else {
+                                    "No se pudo completar la descarga. " +
+                                        "Comprueba tu sesión y vuelve a preparar el plan."
+                                }
                                 else -> "Estado: ${cdnPilot.phase}"
                             }
                             Text(description, style = MaterialTheme.typography.bodySmall)
