@@ -40,6 +40,15 @@ internal class SteamLiteBridge {
         execute: Boolean,
     ): Boolean
     external fun nativeDepotManagerPause()
+    external fun nativeInstallationBegin(
+        appId: Long,
+        depotIdsCsv: String,
+        privateFilesDir: String,
+        availableBytes: Long,
+        execute: Boolean,
+    ): Boolean
+    external fun nativeInstallationSnapshot(): String
+    external fun nativeInstallationCancel()
 }
 
 data class SteamLiteProbe(
@@ -92,7 +101,7 @@ data class SteamLiteDepotSnapshot(
     val errorCode: String? = null,
 )
 
-/** Native-only pilot downloads one integrity-verified file, not an entire game. */
+/** One-depot pilot and download state; not an entire game install. */
 data class SteamLiteCdnPilotState(
     val phase: String = "idle",
     val appId: Long = 0,
@@ -115,6 +124,19 @@ data class SteamLiteCdnPilotState(
     val completedFiles: Int = 0,
     val batchTotalBytes: Long = 0,
     val batchVerifiedBytes: Long = 0,
+    val errorCode: String? = null,
+)
+
+data class SteamLiteInstallationState(
+    val phase: String = "idle",
+    val appId: Long = 0,
+    val selectedDepots: Int = 0,
+    val verifiedDepots: Int = 0,
+    val totalFiles: Int = 0,
+    val duplicateFiles: Int = 0,
+    val bytesTotal: Long = 0,
+    val filesCopied: Int = 0,
+    val bytesCopied: Long = 0,
     val errorCode: String? = null,
 )
 
@@ -482,6 +504,59 @@ object SteamLiteEngine {
     fun pauseDepotManager() {
         if (loadResult.isSuccess) {
             runCatching { SteamLiteBridge().nativeDepotManagerPause() }
+        }
+    }
+
+    /** Explicit selection of at most 12 PICS depots: no automatic dependency guesses. */
+    fun installationBegin(
+        context: Context,
+        appId: Long,
+        depotIds: List<Long>,
+        execute: Boolean,
+    ): Boolean {
+        if (loadResult.isFailure || appId !in 1..0xFFFF_FFFFL) return false
+        if (depotIds.isEmpty() || depotIds.size > 12 || depotIds.distinct().size != depotIds.size ||
+            depotIds.any { it !in 1..0xFFFF_FFFFL }) return false
+        val root = context.applicationContext.filesDir
+        return runCatching {
+            SteamLiteBridge().nativeInstallationBegin(
+                appId = appId,
+                depotIdsCsv = depotIds.sorted().joinToString(","),
+                privateFilesDir = root.absolutePath,
+                availableBytes = root.usableSpace,
+                execute = execute,
+            )
+        }.getOrDefault(false)
+    }
+
+    fun installationSnapshot(): SteamLiteInstallationState {
+        if (loadResult.isFailure) {
+            return SteamLiteInstallationState(phase = "error", errorCode = "NATIVE_MISSING")
+        }
+        return runCatching {
+            val data = JSONObject(SteamLiteBridge().nativeInstallationSnapshot())
+            SteamLiteInstallationState(
+                phase = data.optString("phase", "error"),
+                appId = data.optLong("appId", 0),
+                selectedDepots = data.optInt("selectedDepots", 0),
+                verifiedDepots = data.optInt("verifiedDepots", 0),
+                totalFiles = data.optInt("totalFiles", 0),
+                duplicateFiles = data.optInt("duplicateFiles", 0),
+                bytesTotal = data.optLong("bytesTotal", 0),
+                filesCopied = data.optInt("filesCopied", 0),
+                bytesCopied = data.optLong("bytesCopied", 0),
+                errorCode = data.optString("errorCode").takeIf {
+                    !data.isNull("errorCode") && it.isNotBlank()
+                },
+            )
+        }.getOrElse {
+            SteamLiteInstallationState(phase = "error", errorCode = "JNI_INSTALL_SNAPSHOT")
+        }
+    }
+
+    fun installationCancel() {
+        if (loadResult.isSuccess) {
+            runCatching { SteamLiteBridge().nativeInstallationCancel() }
         }
     }
 }

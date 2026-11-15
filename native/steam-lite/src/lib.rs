@@ -5,6 +5,8 @@ pub mod cdn_pilot;
 pub mod depot;
 mod depot_manager;
 pub mod downloads;
+mod installation;
+mod installation_receipt;
 pub mod memory;
 pub mod transfer_budget;
 pub mod vault;
@@ -312,6 +314,81 @@ pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_Steam
     _this: JObject,
 ) {
     cdn_pilot::pause_depot();
+}
+
+/// Explicit local installation planning and assembly. No Steam content is
+/// downloaded here. Depot selection comes from the UI; each must have a
+/// current, authenticated public PICS manifest lease and verified receipt.
+#[no_mangle]
+pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativeInstallationBegin(
+    mut env: JNIEnv,
+    _this: JObject,
+    app_id: jlong,
+    depots_csv: JString,
+    private_root: JString,
+    available_bytes: jlong,
+    execute: jboolean,
+) -> jboolean {
+    if app_id <= 0 || app_id > u32::MAX as jlong || available_bytes <= 0 {
+        return JNI_FALSE;
+    }
+    let csv: String = match env.get_string(&depots_csv) {
+        Ok(value) => value.into(),
+        Err(_) => return JNI_FALSE,
+    };
+    if csv.is_empty() || csv.len() > 128 {
+        return JNI_FALSE;
+    }
+    let mut depots = Vec::new();
+    for part in csv.split(',') {
+        if part.is_empty() || part.starts_with('0') || part.len() > 10 {
+            return JNI_FALSE;
+        }
+        let Ok(id) = part.parse::<u32>() else {
+            return JNI_FALSE;
+        };
+        if id == 0 {
+            return JNI_FALSE;
+        }
+        depots.push(id);
+    }
+    let root: String = match env.get_string(&private_root) {
+        Ok(value) => value.into(),
+        Err(_) => return JNI_FALSE,
+    };
+    if root.is_empty() || root.len() > 1024 || !std::path::Path::new(&root).is_absolute() {
+        return JNI_FALSE;
+    }
+    if installation::begin(
+        app_id as u32,
+        depots,
+        std::path::PathBuf::from(root),
+        available_bytes as u64,
+        execute == JNI_TRUE,
+    ) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativeInstallationSnapshot(
+    mut env: JNIEnv,
+    _this: JObject,
+) -> jstring {
+    match env.new_string(installation::snapshot_json()) {
+        Ok(data) => data.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_harvey_pcruntimeparaandroid_data_steamlite_SteamLiteBridge_nativeInstallationCancel(
+    _env: JNIEnv,
+    _this: JObject,
+) {
+    installation::cancel();
 }
 
 #[cfg(test)]

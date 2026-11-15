@@ -119,12 +119,15 @@ pub fn build_plan<'a>(
             Err(_) => return Err("DEPOT_EXISTING_INSPECT_FAILED"),
         }
     }
-    // Prevent a manifest file from shadowing a directory of another file.
-    // Sorting lets us reject file/path-prefix collisions deterministically.
-    file_paths.sort();
-    for pair in file_paths.windows(2) {
-        if pair[1].starts_with(&pair[0]) {
-            return Err("DEPOT_PATH_COLLISION");
+    // Reject any regular file that is also an ancestor directory of
+    // another regular file. Adjacent sorted entries alone are insufficient.
+    for path in &file_paths {
+        let mut parent = path.parent();
+        while let Some(dir) = parent {
+            if !dir.as_os_str().is_empty() && seen.contains(&dir.to_string_lossy().to_lowercase()) {
+                return Err("DEPOT_PATH_COLLISION");
+            }
+            parent = dir.parent();
         }
     }
     if total_files == 0 {
@@ -245,6 +248,20 @@ mod tests {
                 &DepotManifest::new(vec![regular("a", b"x"), regular("a/b", b"x")]),
                 dir.path()
             ),
+            Err("DEPOT_PATH_COLLISION")
+        ));
+    }
+
+    #[test]
+    fn nonadjacent_manifest_path_collision_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = DepotManifest::new(vec![
+            regular("a", b"x"),
+            regular("a!", b"y"),
+            regular("a/b", b"z"),
+        ]);
+        assert!(matches!(
+            build_plan(&manifest, dir.path()),
             Err("DEPOT_PATH_COLLISION")
         ));
     }

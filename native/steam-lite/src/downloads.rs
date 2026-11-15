@@ -73,7 +73,7 @@ pub enum StageError {
 // On Android and Linux, renameat2(RENAME_NOREPLACE) moves it atomically on
 // the same filesystem. If unsupported or blocked, hard-link remains an
 // atomic no-clobber fallback. Ordinary fs::rename is deliberately forbidden.
-fn publish_no_clobber(part_path: &Path, final_path: &Path) -> io::Result<bool> {
+pub(crate) fn publish_no_clobber(part_path: &Path, final_path: &Path) -> io::Result<bool> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         use std::ffi::CString;
