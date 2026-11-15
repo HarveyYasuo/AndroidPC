@@ -90,6 +90,7 @@ data class SteamLiteCdnPilotState(
     val fileName: String? = null,
     val totalBytes: Long = 0,
     val verifiedBytes: Long = 0,
+    val skippedVerifiedFiles: Int = 0,
     val errorCode: String? = null,
 )
 
@@ -394,6 +395,7 @@ object SteamLiteEngine {
                 },
                 totalBytes = root.optLong("totalBytes", 0),
                 verifiedBytes = root.optLong("verifiedBytes", 0),
+                skippedVerifiedFiles = root.optInt("skippedVerifiedFiles", 0),
                 errorCode = root.optString("errorCode").takeIf {
                     !root.isNull("errorCode") && it.isNotBlank()
                 },

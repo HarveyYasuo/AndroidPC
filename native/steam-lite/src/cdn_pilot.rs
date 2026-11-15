@@ -13,7 +13,7 @@ use serde::Serialize;
 use sha1::{Digest, Sha1};
 use std::io::{Cursor, Read};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -34,6 +34,12 @@ const JOB_TIMEOUT: Duration = Duration::from_secs(300);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(45);
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(35);
+
+#[derive(Clone, Copy)]
+enum PilotOutcome {
+    Downloaded,
+    AllEligibleVerified,
+}
 
 // Fixed error classes only. No CDN URLs, paths, depot keys, tokens or hashes
 // are ever included in native diagnostics.
@@ -103,6 +109,7 @@ pub struct PilotSnapshot {
     pub file_name: Option<String>,
     pub total_bytes: u64,
     pub verified_bytes: u64,
+    pub skipped_verified_files: u32,
     pub error_code: Option<&'static str>,
 }
 
@@ -115,6 +122,7 @@ impl Default for PilotSnapshot {
             file_name: None,
             total_bytes: 0,
             verified_bytes: 0,
+            skipped_verified_files: 0,
             error_code: None,
         }
     }
@@ -184,7 +192,7 @@ pub fn snapshot_json() -> String {
         state.snapshot.clone()
     };
     serde_json::to_string(&snapshot).unwrap_or_else(|_| {
-        String::from(r#"{"phase":"error","appId":0,"depotId":0,"fileName":null,"totalBytes":0,"verifiedBytes":0,"errorCode":"SERIALIZATION_FAILED"}"#)
+        String::from(r#"{"phase":"error","appId":0,"depotId":0,"fileName":null,"totalBytes":0,"verifiedBytes":0,"skippedVerifiedFiles":0,"errorCode":"SERIALIZATION_FAILED"}"#)
     })
 }
 
@@ -287,8 +295,12 @@ pub fn begin(app_id: u32, depot_id: u32, root: PathBuf, available_bytes: u64) ->
                             auth_lease,
                         )) => {
                             match result {
-                                Ok(Ok(())) => publish(&state, generation, |s| {
+                                Ok(Ok(PilotOutcome::Downloaded)) => publish(&state, generation, |s| {
                                     s.phase = "completed";
+                                    s.error_code = None;
+                                }),
+                                Ok(Ok(PilotOutcome::AllEligibleVerified)) => publish(&state, generation, |s| {
+                                    s.phase = "all_verified";
                                     s.error_code = None;
                                 }),
                                 Ok(Err(code)) => fail(&state, generation, code),
@@ -365,44 +377,90 @@ fn parse_manifest_zip(raw: &[u8]) -> Result<DepotManifest, &'static str> {
     Ok(manifest)
 }
 
-/// Pick a single regular file: exact SHA-1, 1..8MiB, contiguous offsets,
-/// <=64 chunks, <=2MiB per decoded and encrypted chunk, safe relative path.
+/// A regular file is eligible only with an exact SHA-1, contiguous chunks,
+/// <=8 MiB total, <=64 chunks and <=2 MiB raw/decoded per chunk.
+fn is_safe_file(file: &ManifestFile) -> bool {
+    if file.size == 0
+        || file.size > MAX_FILE_BYTES
+        || file.sha_content.is_none()
+        || file.link_target.is_some()
+        || file.chunks.is_empty()
+        || file.chunks.len() > MAX_CHUNKS
+        || downloads::normalized_path(&file.filename).is_err()
+    {
+        return false;
+    }
+    let mut cursor = 0u64;
+    for chunk in &file.chunks {
+        if chunk.id == ChunkId([0; 20])
+            || chunk.uncompressed_size == 0
+            || chunk.uncompressed_size as usize > downloads::MAX_WRITE_BYTES
+            || chunk
+                .compressed_size
+                .is_none_or(|n| n as usize > downloads::MAX_WRITE_BYTES)
+            || chunk.offset != Some(cursor)
+        {
+            return false;
+        }
+        let Some(next) = cursor.checked_add(u64::from(chunk.uncompressed_size)) else {
+            return false;
+        };
+        cursor = next;
+    }
+    cursor == file.size
+}
+
+// Retain the original minimum-size selection rule as a unit-test oracle.
+#[cfg(test)]
 fn pick_file(manifest: &DepotManifest) -> Result<&ManifestFile, &'static str> {
     manifest
         .files
         .iter()
-        .filter(|file| {
-            if file.size == 0
-                || file.size > MAX_FILE_BYTES
-                || file.sha_content.is_none()
-                || file.link_target.is_some()
-                || file.chunks.is_empty()
-                || file.chunks.len() > MAX_CHUNKS
-                || downloads::normalized_path(&file.filename).is_err()
-            {
-                return false;
-            }
-            let mut cursor = 0u64;
-            for chunk in &file.chunks {
-                if chunk.id == ChunkId([0; 20])
-                    || chunk.uncompressed_size == 0
-                    || chunk.uncompressed_size as usize > downloads::MAX_WRITE_BYTES
-                    || chunk
-                        .compressed_size
-                        .is_none_or(|n| n as usize > downloads::MAX_WRITE_BYTES)
-                    || chunk.offset != Some(cursor)
-                {
-                    return false;
-                }
-                let Some(next) = cursor.checked_add(u64::from(chunk.uncompressed_size)) else {
-                    return false;
-                };
-                cursor = next;
-            }
-            cursor == file.size
-        })
+        .filter(|file| is_safe_file(file))
         .min_by_key(|file| (file.size, file.filename.as_str()))
         .ok_or("NO_SMALL_SAFE_FILE")
+}
+
+/// One explicit tap selects exactly one missing file. Every earlier eligible
+/// file is revalidated from app-private storage (SHA-1 + exact byte length).
+/// Corrupt or inaccessible existing files block rather than being replaced.
+fn pick_next_file<'a>(
+    manifest: &'a DepotManifest,
+    private_root: &Path,
+) -> Result<(Option<&'a ManifestFile>, u32), &'static str> {
+    let mut candidates: Vec<_> = manifest
+        .files
+        .iter()
+        .filter(|file| is_safe_file(file))
+        .collect();
+    if candidates.is_empty() {
+        return Err("NO_SMALL_SAFE_FILE");
+    }
+    candidates.sort_unstable_by(|a, b| {
+        a.size
+            .cmp(&b.size)
+            .then_with(|| a.filename.cmp(&b.filename))
+    });
+    let mut verified = 0u32;
+    for file in candidates {
+        let expected = file.sha_content.ok_or("FILE_HASH_MISSING")?;
+        match downloads::inspect_existing(private_root, &file.filename, file.size, expected) {
+            Ok(downloads::ExistingFile::Verified) => {
+                verified += 1;
+            }
+            Ok(downloads::ExistingFile::Missing) => {
+                return Ok((Some(file), verified));
+            }
+            Err(downloads::StageError::ExistingSizeMismatch) => {
+                return Err("EXISTING_FILE_SIZE_MISMATCH");
+            }
+            Err(downloads::StageError::ExistingDigestMismatch) => {
+                return Err("EXISTING_FILE_SHA1_MISMATCH");
+            }
+            Err(_) => return Err("EXISTING_FILE_INSPECT_FAILED"),
+        }
+    }
+    Ok((None, verified))
 }
 
 async fn run(
@@ -414,7 +472,7 @@ async fn run(
     root: PathBuf,
     credential: auth::DepotCredential,
     auth_lease: u64,
-) -> Result<(), &'static str> {
+) -> Result<PilotOutcome, &'static str> {
     let client = tokio::time::timeout(
         LOGIN_TIMEOUT,
         LoginBuilder::new()
@@ -531,12 +589,28 @@ async fn run(
             .decrypt_filenames(&key)
             .map_err(|_| "MANIFEST_FILENAME_DECRYPT")?;
     }
-    let file = pick_file(&manifest)?;
+    let dir = root
+        .join("steam-lite-cdn-pilot")
+        .join(app_id.to_string())
+        .join(depot_id.to_string())
+        .join(manifest_id.0.to_string());
+
+    publish(&state, generation, |s| s.phase = "checking_existing");
+    if !auth::download_lease_valid(auth_lease) {
+        return Err("SESSION_CLOSED");
+    }
+    let (next, skipped) = pick_next_file(&manifest, &dir)?;
+    publish(&state, generation, |s| s.skipped_verified_files = skipped);
+    if !auth::download_lease_valid(auth_lease) {
+        return Err("SESSION_CLOSED");
+    }
+    let Some(file) = next else {
+        return Ok(PilotOutcome::AllEligibleVerified);
+    };
     let expected_sha1 = file.sha_content.ok_or("FILE_HASH_MISSING")?;
     let relative =
         downloads::normalized_path(&file.filename).map_err(|_| "MANIFEST_UNSAFE_PATH")?;
     let label: String = relative.to_string_lossy().chars().take(160).collect();
-
     publish(&state, generation, |s| {
         s.phase = "downloading";
         s.file_name = Some(label);
@@ -544,14 +618,16 @@ async fn run(
         s.verified_bytes = 0;
     });
 
-    let dir = root
-        .join("steam-lite-cdn-pilot")
-        .join(app_id.to_string())
-        .join(depot_id.to_string())
-        .join(manifest_id.0.to_string());
     let mut staged =
         downloads::VerifiedStagedFile::new(&dir, &file.filename, file.size, expected_sha1)
-            .map_err(|_| "STAGING_CREATE")?;
+            .map_err(|error| match error {
+                downloads::StageError::Io(io_error)
+                    if io_error.kind() == std::io::ErrorKind::AlreadyExists =>
+                {
+                    "STAGING_ALREADY_EXISTS"
+                }
+                _ => "STAGING_CREATE",
+            })?;
 
     let mut written_bytes = 0u64;
     for chunk_meta in &file.chunks {
@@ -606,7 +682,7 @@ async fn run(
         return Err(code);
     }
     finish_diag("finalize_ok", "NONE", written_bytes, file.size, -1);
-    Ok(())
+    Ok(PilotOutcome::Downloaded)
 }
 
 #[cfg(test)]
@@ -673,6 +749,67 @@ mod tests {
         invalid.chunks = ok.chunks.clone();
         let manifest = DepotManifest::new(vec![invalid, ok]);
         assert_eq!(pick_file(&manifest).unwrap().filename, "safe\\app.bin");
+    }
+
+    #[test]
+    fn next_file_skips_only_verified_existing_content() {
+        let mut small = ManifestFile::new("game/first.bin".into(), 3);
+        small.sha_content = Some(Sha1::digest(b"abc").into());
+        let mut first_chunk = ManifestChunk::new(ChunkId(Sha1::digest(b"abc").into()), 0, 3);
+        first_chunk.offset = Some(0);
+        first_chunk.compressed_size = Some(30);
+        small.chunks = vec![first_chunk];
+
+        let mut large = ManifestFile::new("game/second.bin".into(), 6);
+        large.sha_content = Some(Sha1::digest(b"abcdef").into());
+        let mut second_chunk = ManifestChunk::new(ChunkId(Sha1::digest(b"abcdef").into()), 0, 6);
+        second_chunk.offset = Some(0);
+        second_chunk.compressed_size = Some(40);
+        large.chunks = vec![second_chunk];
+        let manifest = DepotManifest::new(vec![large, small]);
+        let dir = tempfile::tempdir().unwrap();
+
+        let (next, verified) = pick_next_file(&manifest, dir.path()).unwrap();
+        assert_eq!(verified, 0);
+        assert_eq!(next.unwrap().filename, "game/first.bin");
+
+        let mut first = downloads::VerifiedStagedFile::new(
+            dir.path(),
+            "game/first.bin",
+            3,
+            Sha1::digest(b"abc").into(),
+        )
+        .unwrap();
+        first.write_chunk(b"abc").unwrap();
+        first.finish().unwrap();
+
+        let (next, verified) = pick_next_file(&manifest, dir.path()).unwrap();
+        assert_eq!(verified, 1);
+        assert_eq!(next.unwrap().filename, "game/second.bin");
+
+        let mut second = downloads::VerifiedStagedFile::new(
+            dir.path(),
+            "game/second.bin",
+            6,
+            Sha1::digest(b"abcdef").into(),
+        )
+        .unwrap();
+        second.write_chunk(b"abcdef").unwrap();
+        second.finish().unwrap();
+
+        let (next, verified) = pick_next_file(&manifest, dir.path()).unwrap();
+        assert_eq!(verified, 2);
+        assert!(next.is_none());
+
+        std::fs::write(dir.path().join("game/first.bin"), b"xyz").unwrap();
+        assert!(matches!(
+            pick_next_file(&manifest, dir.path()),
+            Err("EXISTING_FILE_SHA1_MISMATCH")
+        ));
+        assert_eq!(
+            std::fs::read(dir.path().join("game/first.bin")).unwrap(),
+            b"xyz"
+        );
     }
 
     #[test]

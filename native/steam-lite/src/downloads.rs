@@ -62,6 +62,8 @@ pub enum StageError {
     TooManyBytes,
     Incomplete,
     DigestMismatch,
+    ExistingSizeMismatch,
+    ExistingDigestMismatch,
     FinalizeSync(io::Error),
     FinalizePublish(io::Error),
     Io(io::Error),
@@ -142,6 +144,79 @@ pub fn normalized_path(value: &str) -> Result<PathBuf, StageError> {
         out.push(component);
     }
     Ok(out)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExistingFile {
+    Missing,
+    Verified,
+}
+
+/// Inspect a previously published file using 64-KiB reads. A successful
+/// result must match both the manifest size and SHA-1. Never modify, delete
+/// or overwrite an existing file, including one with a mismatched digest.
+pub fn inspect_existing(
+    private_root: &Path,
+    manifest_path: &str,
+    expected_len: u64,
+    expected_hash: [u8; 20],
+) -> Result<ExistingFile, StageError> {
+    let relative = normalized_path(manifest_path)?;
+    let final_path = private_root.join(relative);
+    let meta = match fs::symlink_metadata(&final_path) {
+        Ok(value) => value,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok(ExistingFile::Missing);
+        }
+        Err(err) => return Err(StageError::Io(err)),
+    };
+    // Do not follow a symlink or accept a directory/special file as
+    // previously verified game content.
+    if !meta.file_type().is_file() {
+        return Err(StageError::InvalidPath);
+    }
+    let parent = final_path.parent().ok_or(StageError::InvalidPath)?;
+    let safe_root = fs::canonicalize(private_root)?;
+    let safe_parent = fs::canonicalize(parent)?;
+    if !safe_parent.starts_with(safe_root) {
+        return Err(StageError::InvalidPath);
+    }
+    if meta.len() != expected_len {
+        return Err(StageError::ExistingSizeMismatch);
+    }
+
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(&final_path)?;
+    let mut buf = [0u8; STREAM_BUFFER_BYTES];
+    let mut hash = Sha1::new();
+    let mut read_bytes = 0u64;
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        read_bytes = read_bytes
+            .checked_add(n as u64)
+            .ok_or(StageError::ExistingSizeMismatch)?;
+        if read_bytes > expected_len {
+            return Err(StageError::ExistingSizeMismatch);
+        }
+        hash.update(&buf[..n]);
+    }
+    if read_bytes != expected_len {
+        return Err(StageError::ExistingSizeMismatch);
+    }
+    let actual: [u8; 20] = hash.finalize().into();
+    if actual != expected_hash {
+        return Err(StageError::ExistingDigestMismatch);
+    }
+    Ok(ExistingFile::Verified)
 }
 
 /// Each future CDN file will be staged within the application's private
@@ -357,6 +432,46 @@ mod tests {
         let published = file.finish().unwrap();
         assert_eq!(fs::read(published).unwrap(), data);
         assert!(!dir.path().join(".done.bin.steam-lite.part").exists());
+    }
+
+    #[test]
+    fn inspected_existing_file_requires_size_and_sha1() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = "game/file.bin";
+        let expected = digest(b"abc");
+        assert_eq!(
+            inspect_existing(dir.path(), path, 3, expected).unwrap(),
+            ExistingFile::Missing
+        );
+        fs::create_dir_all(dir.path().join("game")).unwrap();
+        fs::write(dir.path().join(path), b"abc").unwrap();
+        assert_eq!(
+            inspect_existing(dir.path(), path, 3, expected).unwrap(),
+            ExistingFile::Verified
+        );
+        assert!(matches!(
+            inspect_existing(dir.path(), path, 4, expected),
+            Err(StageError::ExistingSizeMismatch)
+        ));
+        fs::write(dir.path().join(path), b"xyz").unwrap();
+        assert!(matches!(
+            inspect_existing(dir.path(), path, 3, expected),
+            Err(StageError::ExistingDigestMismatch)
+        ));
+        assert_eq!(fs::read(dir.path().join(path)).unwrap(), b"xyz");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_symlink_is_not_treated_as_verified() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("data.bin"), b"abc").unwrap();
+        symlink(dir.path().join("data.bin"), dir.path().join("link.bin")).unwrap();
+        assert!(matches!(
+            inspect_existing(dir.path(), "link.bin", 3, digest(b"abc")),
+            Err(StageError::InvalidPath)
+        ));
     }
 
     #[test]
