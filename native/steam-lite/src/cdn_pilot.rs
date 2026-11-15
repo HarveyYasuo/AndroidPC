@@ -9,7 +9,7 @@
 //! or decoded chunk, 8 MiB per file, 5 files / 16 MiB per batch,
 //! 16 MiB raw / 64 MiB unpacked
 //! manifest, HTTPS-only endpoints, explicit cancellation, no overwrite.
-use crate::{auth, depot, depot_manager, downloads};
+use crate::{auth, depot, depot_manager, downloads, installation_receipt};
 use serde::Serialize;
 use sha1::{Digest, Sha1};
 use std::io::{Cursor, Read};
@@ -861,6 +861,11 @@ async fn run(
             s.depot_existing_bytes = plan.existing_bytes;
             s.depot_pending_bytes = plan.pending_bytes;
         });
+        if plan.pending.is_empty() {
+            installation_receipt::save_verified(
+                &root, app_id, depot_id, expected_manifest, &manifest,
+            )?;
+        }
         if mode == RequestMode::DepotPlan {
             return Ok(PilotOutcome::Planned);
         }
@@ -977,6 +982,17 @@ async fn run(
                 s.depot_downloaded_bytes = s.depot_downloaded_bytes.saturating_add(file.size);
             }
         });
+    }
+    if mode == RequestMode::DepotDownload {
+        // Revalidate all local content after the download before certifying
+        // that this exact, freshly authorized manifest has been completed.
+        let final_plan = depot_manager::build_plan(&manifest, &dir)?;
+        if !final_plan.pending.is_empty() {
+            return Err("DEPOT_FINAL_RECHECK_INCOMPLETE");
+        }
+        installation_receipt::save_verified(
+            &root, app_id, depot_id, expected_manifest, &manifest,
+        )?;
     }
     Ok(outcome)
 }
