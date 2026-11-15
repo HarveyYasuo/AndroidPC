@@ -889,22 +889,22 @@ internal fun SteamLiteAuthenticationCard(
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                             )
-                            Text(
-                                if (installation.phase == "existing_verified") {
-                                    "Instalación comprobada: ${installation.totalFiles} archivos " +
-                                        "(${installation.bytesTotal / (1024 * 1024)} MiB). " +
-                                        "No fue necesario copiar archivos."
-                                } else {
-                                    "Copia nueva: ${installation.filesCopied} archivos, " +
-                                        "${installation.bytesCopied} bytes. " +
-                                        "Recuperados del staging: ${installation.filesReused} " +
-                                        "archivos, ${installation.bytesReused} bytes. " +
-                                        "Avance de ensamblado: " +
-                                        "${installation.bytesCopied + installation.bytesReused} / " +
-                                        "${installation.bytesTotal} bytes."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+                            if (installation.phase in setOf(
+                                "existing_verified", "copying", "assembled"
+                            )) {
+                                Text(
+                                    if (installation.phase == "existing_verified") {
+                                        "Instalación comprobada: ${installation.totalFiles} archivos " +
+                                            "(${installation.bytesTotal / (1024 * 1024)} MiB). " +
+                                            "No fue necesario copiar archivos."
+                                    } else {
+                                        "Avance de instalación: " +
+                                            "${(installation.bytesCopied + installation.bytesReused) / (1024 * 1024)} " +
+                                            "de ${installation.bytesTotal / (1024 * 1024)} MiB."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
                             if (installation.phase in setOf("existing_verified", "assembled") &&
                                 installation.executableCount > 0 &&
                                 installation.appId == selectedGame?.appId
@@ -1195,29 +1195,33 @@ internal fun SteamLiteAuthenticationCard(
                     "connecting", "checking_license", "fetching_manifest",
                     "checking_existing", "downloading",
                 )
-                Text(
-                    if (code == "CM_DISCONNECTED" && cdnActive) {
-                        "Aviso: se desconectó la conexión Steam CM principal. " +
-                            "El intento CDN continúa por su conexión autorizada " +
-                            "independiente; consulta el estado CDN debajo."
-                    } else {
-                        "Diagnóstico de conexión Steam CM: $code. " +
-                            "No equivale necesariamente a un fallo de descarga CDN."
-                    },
-                    color = if (cdnActive) MaterialTheme.colorScheme.onSurfaceVariant
-                        else MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                if (showAdvancedTools || code != "CM_DISCONNECTED") {
+                    Text(
+                        if (code == "CM_DISCONNECTED" && cdnActive) {
+                            "La conexión CM principal se interrumpió. " +
+                                "La descarga autorizada puede continuar por otra conexión."
+                        } else if (showAdvancedTools) {
+                            "Diagnóstico Steam CM: $code."
+                        } else {
+                            "No se pudo completar la conexión con Steam. " +
+                                "Revisa tu sesión y vuelve a intentarlo."
+                        },
+                        color = if (cdnActive) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
             actionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            Text(
-                "El refresh token se conserva cifrado en el almacenamiento privado " +
-                    "del dispositivo. Si Steam CM se desconecta, la consulta PICS " +
-                    "o el piloto CDN pueden continuar con autorización independiente. " +
-                    "La prueba solo guarda un archivo verificado, no instala juegos.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (showAdvancedTools) {
+                Text(
+                    "Las credenciales se guardan cifradas en el almacenamiento privado. " +
+                        "Una interrupción de Steam CM no implica necesariamente " +
+                        "que el trabajador CDN haya perdido su autorización.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
