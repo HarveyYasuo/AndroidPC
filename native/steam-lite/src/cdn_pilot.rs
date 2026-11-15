@@ -107,6 +107,17 @@ fn fail(state: &Arc<Mutex<State>>, generation: u64, code: &'static str) {
     });
 }
 
+/// Whether a real CDN worker is still running, including network discovery.
+/// Used by the auth service to avoid destroying an independently authorized
+/// transfer after an unexpected disconnect of the primary CM connection.
+pub fn is_running() -> bool {
+    let service = lock(controller());
+    service
+        .worker
+        .as_ref()
+        .is_some_and(|worker| !worker.is_finished())
+}
+
 pub fn snapshot_json() -> String {
     let snapshot = {
         let service = lock(controller());
@@ -162,7 +173,7 @@ pub fn begin(app_id: u32, depot_id: u32, root: PathBuf, available_bytes: u64) ->
     }
     // Authentication is checked again immediately before the background
     // login, so no JNI client supplies a credential.
-    let Some(credential) = auth::active_depot_credential(app_id) else {
+    let Some((credential, auth_lease)) = auth::download_credential_and_lease(app_id) else {
         fail(&service.state, generation, "AUTHENTICATED_LIBRARY_REQUIRED");
         return false;
     };
@@ -205,6 +216,7 @@ pub fn begin(app_id: u32, depot_id: u32, root: PathBuf, available_bytes: u64) ->
                             candidate.expect("checked candidate"),
                             root,
                             credential,
+                            auth_lease,
                         )) => {
                             match result {
                                 Ok(Ok(())) => publish(&state, generation, |s| {
@@ -333,6 +345,7 @@ async fn run(
     expected_manifest: u64,
     root: PathBuf,
     credential: auth::DepotCredential,
+    auth_lease: u64,
 ) -> Result<(), &'static str> {
     let client = tokio::time::timeout(
         LOGIN_TIMEOUT,
@@ -344,7 +357,11 @@ async fn run(
     .await
     .map_err(|_| "TOKEN_LOGIN_TIMEOUT")?
     .map_err(|_| "TOKEN_LOGIN_FAILED")?;
-    if !auth::library_contains(app_id)
+    // The main Steam CM connection can drop when Steamroom opens its
+    // secondary CM. An already-issued lease remains valid until explicit
+    // logout/account replacement, while Steam's fresh login + depot key
+    // RPC enforce the real authorization for this transfer.
+    if !auth::download_lease_valid(auth_lease)
         || depot::public_manifest_id(app_id, depot_id) != Some(expected_manifest)
     {
         return Err("SESSION_OR_DEPOT_CHANGED");
@@ -469,7 +486,7 @@ async fn run(
             .map_err(|_| "STAGING_CREATE")?;
 
     for chunk_meta in &file.chunks {
-        if !auth::library_contains(app_id) {
+        if !auth::download_lease_valid(auth_lease) {
             return Err("SESSION_CLOSED");
         }
         let raw = tokio::time::timeout(
