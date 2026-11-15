@@ -26,6 +26,8 @@ import com.harvey.pcruntimeparaandroid.data.repo.SettingsRepository
 import com.harvey.pcruntimeparaandroid.data.runtime.WineManager
 import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeLog
 import com.harvey.pcruntimeparaandroid.data.scan.GameScanner
+import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteEngine
+import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteLibraryPolicy
 import com.harvey.pcruntimeparaandroid.data.telemetry.TelemetryController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -216,6 +218,31 @@ class LibraryViewModel(
             _state.update { it.copy(isScanning = false) }
         }
     }
+
+    /**
+     * User-initiated promotion of a freshly revalidated Steam Lite installation
+     * into the existing Room library. No second Wine engine or file copy.
+     */
+    suspend fun registerSteamVerifiedGame(appId: Long, title: String): String =
+        withContext(Dispatchers.IO) {
+            val before = SteamLiteEngine.installationSnapshot()
+            if (!SteamLiteLibraryPolicy.isFresh(appId, before)) {
+                return@withContext "La instalación Steam Lite requiere verificación actual."
+            }
+            val entry = runCatching {
+                gameScanner.verifiedSteamLiteGame(appId, title, before)
+            }.getOrNull() ?: return@withContext
+                "No se identificó un ejecutable Windows verificado y seguro."
+            val after = SteamLiteEngine.installationSnapshot()
+            if (!SteamLiteLibraryPolicy.isFresh(appId, after) ||
+                after.executables != before.executables ||
+                after.bytesTotal != before.bytesTotal
+            ) {
+                return@withContext "Cambió la validación. Vuelve a verificar la instalación."
+            }
+            gameRepository.upsertGames(listOf(entry))
+            "Juego registrado en la biblioteca: ${entry.name}. No se ha ejecutado."
+        }
 
     // ------------------------------------------------------------------
     //  Perfiles de ejecución
@@ -439,6 +466,30 @@ class LibraryViewModel(
     fun launchGame(game: GameEntity, launchArgs: List<String> = emptyList()) {
         if (_state.value.runBusy) return
         viewModelScope.launch {
+            if (game.location == "Steam Lite" && game.id.startsWith("steam-lite-")) {
+                val appId = game.id.removePrefix("steam-lite-").toLongOrNull()
+                val source = runCatching {
+                    java.io.File(android.net.Uri.parse(game.uri).path ?: "")
+                }.getOrNull()
+                val checked = appId != null && source != null &&
+                    SteamLiteLibraryPolicy.mayLaunch(
+                        gameScanner.gamesDir().parentFile ?: java.io.File("."),
+                        appId, source, SteamLiteEngine.installationSnapshot(),
+                    )
+                if (!checked) {
+                    _state.update {
+                        it.copy(
+                            runTarget = game,
+                            runLog = emptyList(),
+                            runBusy = false,
+                            runMessage = "Steam Lite: vuelve a verificar los depots " +
+                                "desde Steam antes de lanzar este juego. " +
+                                "El registro histórico no valida los archivos actuales.",
+                        )
+                    }
+                    return@launch
+                }
+            }
             // Layout de controles: el del perfil activo o el de por defecto del estilo.
             val launchSettings = runCatching { settingsRepository.settings.first() }.getOrNull()
             val gles = launchSettings?.glesRenderer ?: false

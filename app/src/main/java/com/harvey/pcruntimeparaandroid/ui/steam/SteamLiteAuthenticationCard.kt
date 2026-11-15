@@ -51,7 +51,9 @@ import kotlinx.coroutines.withContext
 
 /** Native CM QR login. Challenge URLs are secret and never logged. */
 @Composable
-internal fun SteamLiteAuthenticationCard() {
+internal fun SteamLiteAuthenticationCard(
+    onRegisterSteamGame: suspend (Long, String) -> String,
+) {
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
     var auth by remember { mutableStateOf(SteamLiteAuthState()) }
@@ -73,6 +75,8 @@ internal fun SteamLiteAuthenticationCard() {
     var pePreflightAppId by remember { mutableStateOf(0L) }
     var peChecking by remember { mutableStateOf(false) }
     var deviceReadiness by remember { mutableStateOf<SteamLiteDeviceReadiness?>(null) }
+    var libraryRegistering by remember { mutableStateOf(false) }
+    var libraryRegisterResult by remember { mutableStateOf<String?>(null) }
     var selectedSizeBand by remember { mutableStateOf(0) }
     var sizeBandMenuExpanded by remember { mutableStateOf(false) }
     val sizeBandLabels = listOf(
@@ -96,6 +100,7 @@ internal fun SteamLiteAuthenticationCard() {
             proposedDepots = SteamLiteDepotSuggestion()
             pePreflight = SteamLitePePreflight()
             pePreflightAppId = 0L
+            libraryRegisterResult = null
         }
     }
 
@@ -391,6 +396,7 @@ internal fun SteamLiteAuthenticationCard() {
                                     proposedDepots = SteamLiteDepotSuggestion()
                                     pePreflight = SteamLitePePreflight()
                                     pePreflightAppId = 0L
+                                    libraryRegisterResult = null
                                     menuExpanded = false
                                 },
                             )
@@ -797,6 +803,39 @@ internal fun SteamLiteAuthenticationCard() {
                                     "${installation.bytesTotal} bytes.",
                                 style = MaterialTheme.typography.bodySmall,
                             )
+                            if (installation.phase in setOf("existing_verified", "assembled") &&
+                                installation.executableCount > 0 &&
+                                installation.appId == selectedGame?.appId
+                            ) {
+                                Button(
+                                    enabled = !libraryRegistering,
+                                    onClick = {
+                                        val game = selectedGame ?: return@Button
+                                        libraryRegistering = true
+                                        libraryRegisterResult = null
+                                        scope.launch {
+                                            try {
+                                                libraryRegisterResult = withContext(Dispatchers.IO) {
+                                                    onRegisterSteamGame(game.appId, game.name)
+                                                }
+                                            } catch (error: Exception) {
+                                                libraryRegisterResult = "No se pudo registrar: ${error.message}"
+                                            } finally {
+                                                libraryRegistering = false
+                                            }
+                                        }
+                                    },
+                                ) { Text("Añadir juego verificado a la biblioteca AndroidPC") }
+                                Text(
+                                    "El registro no descarga ni copia archivos. " +
+                                        "Para iniciar desde la biblioteca se exigirá una " +
+                                        "verificación vigente en esta sesión.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                libraryRegisterResult?.let { result ->
+                                    Text(result, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
                             if (installation.executableCount > 0) {
                                 Text(
                                     "Diagnóstico PE sin ejecutar: ${installation.executableCount} archivos .exe. " +

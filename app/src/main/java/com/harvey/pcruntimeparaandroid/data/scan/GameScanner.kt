@@ -8,6 +8,8 @@ import androidx.documentfile.provider.DocumentFile
 import com.harvey.pcruntimeparaandroid.data.db.GameEntity
 import com.harvey.pcruntimeparaandroid.data.db.GameExecutable
 import com.harvey.pcruntimeparaandroid.data.db.OnlineStatus
+import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteInstallationState
+import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteLibraryPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -186,6 +188,7 @@ class GameScanner(private val context: Context) {
         folder: File,
         displayName: String,
         exes: List<File>,
+        gameIdOverride: String? = null,
     ): GameEntity {
         val analyzed = analyzeInternalCandidates(folder, exes)
         val primary = analyzed.maxByOrNull { c -> score(c, displayName) } ?: error("Sin ejecutables")
@@ -196,7 +199,7 @@ class GameScanner(private val context: Context) {
                 .maxByOrNull { it.width * it.height }
             ?: findInternalCover(folder)?.let { decodeCover(it) }
         val (onlineStatus, networkNotes) = detectOnlineStatus(folder, exes)
-        val gameId = stableId(primaryFile.absolutePath)
+        val gameId = gameIdOverride ?: stableId(primaryFile.absolutePath)
         return GameEntity(
             id = gameId,
             name = displayName.ifBlank { primary.name.substringBeforeLast('.') },
@@ -213,6 +216,31 @@ class GameScanner(private val context: Context) {
             networkNotes = networkNotes,
             addedAt = System.currentTimeMillis(),
         )
+    }
+
+    /**
+     * Register a natively revalidated Steam Lite installation without copying it.
+     * Uses the SAME PE icon/architecture scan and main-exe ranking as AndroidPC.
+     * Never scans or trusts the historical registry alone.
+     */
+    suspend fun verifiedSteamLiteGame(
+        appId: Long,
+        title: String,
+        snapshot: SteamLiteInstallationState,
+    ): GameEntity? = withContext(Dispatchers.IO) {
+        val root = SteamLiteLibraryPolicy.installationRoot(context.filesDir, appId)
+            ?: return@withContext null
+        val exes = SteamLiteLibraryPolicy.verifiedExecutables(
+            context.filesDir, appId, snapshot,
+        ) ?: return@withContext null
+        val displayName = title.trim().take(160).ifEmpty { "Steam $appId" }
+        val built = buildInternalGame(
+            folder = root,
+            displayName = displayName,
+            exes = exes,
+            gameIdOverride = "steam-lite-$appId",
+        )
+        built.copy(location = "Steam Lite", folderPath = "Steam Lite/$appId")
     }
 
     /** Analiza los candidatos internos (lectura directa, sin copias). */
@@ -642,6 +670,10 @@ class GameScanner(private val context: Context) {
         val referenced = games.mapNotNull { it.iconPath }.map { File(it).name }.toHashSet()
         val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
         iconsDir.listFiles()?.forEach { f ->
+            // Steam Lite registrations are stored in Room rather than the
+            // regular games/ scan. Their icons are not orphaned just because
+            // this scan did not traverse the Steam storage directory.
+            if (f.name.startsWith("steam-lite-")) return@forEach
             if (f.name !in referenced && f.lastModified() < cutoff) f.delete()
         }
     }

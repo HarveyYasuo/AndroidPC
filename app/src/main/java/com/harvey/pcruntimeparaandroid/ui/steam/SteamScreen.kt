@@ -51,6 +51,7 @@ fun SteamScreen(
     onPrepareRuntime: () -> Unit,
     onRepairHttps: suspend ((String) -> Unit) -> Int,
     onLaunch: (File, String, List<String>) -> Unit,
+    onRegisterSteamGame: suspend (Long, String) -> String,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -100,10 +101,11 @@ fun SteamScreen(
 
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Steam Lite — motor Rust ARM64 (fase 0)", style = MaterialTheme.typography.titleMedium)
+                Text("Steam Lite — gestión experimental de instalaciones", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Prueba aislada del motor nativo. No inicia sesión en Steam, " +
-                        "no descarga juegos ni arranca Wine o Box64.",
+                    "Motor nativo independiente para consultar Steam, descargar depots autorizados " +
+                        "y ensamblar instalaciones verificadas. Su registro en la biblioteca " +
+                        "es opcional; AndroidPC mantiene el motor Wine/Box64.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 OutlinedButton(
@@ -120,7 +122,7 @@ fun SteamScreen(
             }
         }
 
-        SteamLiteAuthenticationCard()
+        SteamLiteAuthenticationCard(onRegisterSteamGame = onRegisterSteamGame)
 
         if (!runtimeReady) {
             Card(Modifier.fillMaxWidth()) {
