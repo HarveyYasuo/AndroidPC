@@ -41,6 +41,8 @@ import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteEngine
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteInstallationState
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteDepotSuggestion
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteInstallationCatalog
+import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLitePePreflight
+import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteDeviceReadiness
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -67,6 +69,10 @@ internal fun SteamLiteAuthenticationCard() {
     var proposedDepots by remember { mutableStateOf(SteamLiteDepotSuggestion()) }
     var preferredDepotLanguage by remember { mutableStateOf("es") }
     var installationCatalog by remember { mutableStateOf(SteamLiteInstallationCatalog()) }
+    var pePreflight by remember { mutableStateOf(SteamLitePePreflight()) }
+    var pePreflightAppId by remember { mutableStateOf(0L) }
+    var peChecking by remember { mutableStateOf(false) }
+    var deviceReadiness by remember { mutableStateOf<SteamLiteDeviceReadiness?>(null) }
     var selectedSizeBand by remember { mutableStateOf(0) }
     var sizeBandMenuExpanded by remember { mutableStateOf(false) }
     val sizeBandLabels = listOf(
@@ -88,6 +94,8 @@ internal fun SteamLiteAuthenticationCard() {
             selectedDepots = emptySet()
             plannedDepots = emptySet()
             proposedDepots = SteamLiteDepotSuggestion()
+            pePreflight = SteamLitePePreflight()
+            pePreflightAppId = 0L
         }
     }
 
@@ -381,6 +389,8 @@ internal fun SteamLiteAuthenticationCard() {
                                     selectedDepots = emptySet()
                                     plannedDepots = emptySet()
                                     proposedDepots = SteamLiteDepotSuggestion()
+                                    pePreflight = SteamLitePePreflight()
+                                    pePreflightAppId = 0L
                                     menuExpanded = false
                                 },
                             )
@@ -792,6 +802,95 @@ internal fun SteamLiteAuthenticationCard() {
                                 installation.executables.forEach { exe ->
                                     Text(
                                         "${exe.path} · CPU: ${exe.machine} · formato: ${exe.format}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    if (installation.phase in setOf(
+                                        "existing_verified", "assembled"
+                                    )) {
+                                        OutlinedButton(
+                                            enabled = !peChecking,
+                                            onClick = {
+                                                val appId = selectedGame?.appId
+                                                    ?: return@OutlinedButton
+                                                val exePath = exe.path
+                                                peChecking = true
+                                                scope.launch {
+                                                    pePreflight = withContext(Dispatchers.IO) {
+                                                        SteamLiteEngine.runtimePePreflight(
+                                                            context, appId, exePath
+                                                        )
+                                                    }
+                                                    pePreflightAppId = appId
+                                                    peChecking = false
+                                                }
+                                            },
+                                        ) {
+                                            Text("Inspeccionar DLL y subsistema: ${exe.path}")
+                                        }
+                                    }
+                                }
+                                if (pePreflight.status != "not_checked" &&
+                                    pePreflightAppId == selectedGame?.appId
+                                ) {
+                                    Text(
+                                        "Inspección PE: ${pePreflight.path}; estado: " +
+                                            "${pePreflight.status}; subsistema: " +
+                                            "${pePreflight.subsystem}; importaciones: " +
+                                            "${pePreflight.importsStatus}.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    Text(
+                                        if (pePreflight.importedDlls.isEmpty())
+                                            "No se identificaron DLL estáticas con este análisis. " +
+                                                "No implica ausencia de dependencias dinámicas."
+                                        else "DLL importadas (no significa que falten): " +
+                                            pePreflight.importedDlls.take(24).joinToString(", ") +
+                                            if (pePreflight.importsTruncated ||
+                                                pePreflight.importedDlls.size > 24)
+                                                " (lista parcial)" else "",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    Text(
+                                        "No se analizan importaciones diferidas, LoadLibrary, " +
+                                            "controladores, DRM o anti-cheat.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            }
+                            if (installation.phase in setOf("existing_verified", "assembled")) {
+                                OutlinedButton(
+                                    onClick = {
+                                        deviceReadiness = SteamLiteEngine.deviceReadiness(context)
+                                    },
+                                ) {
+                                    Text("Diagnosticar Android ARM64, RAM y APIs gráficas")
+                                }
+                                deviceReadiness?.let { device ->
+                                    Text(
+                                        "Android API ${device.androidApi}; ABIs: " +
+                                            device.supportedAbis.joinToString(); " +
+                                            "${device.cpuCount} procesadores lógicos visibles.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    Text(
+                                        "RAM visible para Android: " +
+                                            "${device.kernelVisibleRamBytes / (1024 * 1024)} MiB; " +
+                                            "RAM disponible estimada: " +
+                                            "${device.availableRamBytes / (1024 * 1024)} MiB; " +
+                                            "memoria baja: ${device.lowMemory}.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    Text(
+                                        "OpenGL ES declarado: ${device.glEsMajor}.${device.glEsMinor}; " +
+                                            "Vulkan versión anunciada: " +
+                                            (device.vulkanDeclaredVersion?.toString()
+                                                ?: "no declarada") + ".",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    Text(
+                                        "Wine y Box64 no están integrados en Steam Lite. " +
+                                            "Estos datos no demuestran soporte de drivers, " +
+                                            "Vulkan utilizable ni ejecución Windows.",
                                         style = MaterialTheme.typography.bodySmall,
                                     )
                                 }
