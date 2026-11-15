@@ -755,18 +755,14 @@ mod tests {
     fn next_file_skips_only_verified_existing_content() {
         let mut small = ManifestFile::new("game/first.bin".into(), 3);
         small.sha_content = Some(Sha1::digest(b"abc").into());
-        let mut first_chunk = ManifestChunk::new(
-            ChunkId(Sha1::digest(b"abc").into()), 0, 3
-        );
+        let mut first_chunk = ManifestChunk::new(ChunkId(Sha1::digest(b"abc").into()), 0, 3);
         first_chunk.offset = Some(0);
         first_chunk.compressed_size = Some(30);
         small.chunks = vec![first_chunk];
 
         let mut large = ManifestFile::new("game/second.bin".into(), 6);
         large.sha_content = Some(Sha1::digest(b"abcdef").into());
-        let mut second_chunk = ManifestChunk::new(
-            ChunkId(Sha1::digest(b"abcdef").into()), 0, 6
-        );
+        let mut second_chunk = ManifestChunk::new(ChunkId(Sha1::digest(b"abcdef").into()), 0, 6);
         second_chunk.offset = Some(0);
         second_chunk.compressed_size = Some(40);
         large.chunks = vec![second_chunk];
@@ -778,8 +774,12 @@ mod tests {
         assert_eq!(next.unwrap().filename, "game/first.bin");
 
         let mut first = downloads::VerifiedStagedFile::new(
-            dir.path(), "game/first.bin", 3, Sha1::digest(b"abc").into()
-        ).unwrap();
+            dir.path(),
+            "game/first.bin",
+            3,
+            Sha1::digest(b"abc").into(),
+        )
+        .unwrap();
         first.write_chunk(b"abc").unwrap();
         first.finish().unwrap();
 
@@ -788,8 +788,12 @@ mod tests {
         assert_eq!(next.unwrap().filename, "game/second.bin");
 
         let mut second = downloads::VerifiedStagedFile::new(
-            dir.path(), "game/second.bin", 6, Sha1::digest(b"abcdef").into()
-        ).unwrap();
+            dir.path(),
+            "game/second.bin",
+            6,
+            Sha1::digest(b"abcdef").into(),
+        )
+        .unwrap();
         second.write_chunk(b"abcdef").unwrap();
         second.finish().unwrap();
 

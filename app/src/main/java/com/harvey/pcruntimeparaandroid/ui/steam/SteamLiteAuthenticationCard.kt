@@ -79,7 +79,8 @@ internal fun SteamLiteAuthenticationCard() {
             val phase = SteamLiteEngine.authSnapshot().phase
             val cdnPhase = SteamLiteEngine.cdnPilotSnapshot().phase
             val cdnRunning = cdnPhase in setOf(
-                "connecting", "checking_license", "fetching_manifest", "downloading",
+                "connecting", "checking_license", "fetching_manifest",
+                "checking_existing", "downloading",
             )
             val picsPhase = SteamLiteEngine.depotSnapshot().phase
             val picsInUse = picsPhase in setOf("connecting", "querying_pics", "ready")
@@ -102,7 +103,8 @@ internal fun SteamLiteAuthenticationCard() {
         } else if (initial.second && !initial.third &&
             SteamLiteEngine.authSnapshot().phase in setOf("idle", "disconnected", "error") &&
             SteamLiteEngine.cdnPilotSnapshot().phase !in setOf(
-                "connecting", "checking_license", "fetching_manifest", "downloading",
+                "connecting", "checking_license", "fetching_manifest",
+                "checking_existing", "downloading",
             ) &&
             SteamLiteEngine.depotSnapshot().phase !in setOf(
                 "connecting", "querying_pics", "ready",
@@ -448,17 +450,17 @@ internal fun SteamLiteAuthenticationCard() {
                                 OutlinedButton(
                                     enabled = !noPending,
                                     onClick = {
-                                    val appId = selectedGame?.appId ?: return@OutlinedButton
-                                    actionError = null
-                                    scope.launch {
-                                        val accepted = withContext(Dispatchers.IO) {
-                                            SteamLiteEngine.startCdnPilot(context, appId, depot.depotId)
+                                        val appId = selectedGame?.appId ?: return@OutlinedButton
+                                        actionError = null
+                                        scope.launch {
+                                            val accepted = withContext(Dispatchers.IO) {
+                                                SteamLiteEngine.startCdnPilot(context, appId, depot.depotId)
+                                            }
+                                            if (!accepted) {
+                                                actionError = "No se pudo iniciar la prueba CDN. " +
+                                                    "Verifica la sesión, PICS y el espacio libre."
+                                            }
                                         }
-                                        if (!accepted) {
-                                            actionError = "No se pudo iniciar la prueba CDN. " +
-                                                "Verifica la sesión, PICS y el espacio libre."
-                                        }
-                                    }
                                     },
                                 ) {
                                     Text(
