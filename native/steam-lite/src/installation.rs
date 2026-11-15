@@ -659,11 +659,18 @@ mod tests {
         };
         verify_existing_assembly(&installed, &plan).unwrap();
         let index = install_metadata::create_record(
-            42, &[(123, 456)], &installed, &[("data/test.bin".into(), 8)],
-        ).unwrap();
+            42,
+            &[(123, 456)],
+            &installed,
+            &[("data/test.bin".into(), 8)],
+        )
+        .unwrap();
         install_metadata::write_record(&installed, &index).unwrap();
         verify_existing_assembly(&installed, &plan).unwrap();
-        assert_eq!(fs::read(installed.join("data/test.bin")).unwrap(), b"original");
+        assert_eq!(
+            fs::read(installed.join("data/test.bin")).unwrap(),
+            b"original"
+        );
         fs::write(installed.join("other.bin"), b"x").unwrap();
         assert!(matches!(
             verify_existing_assembly(&installed, &plan),
