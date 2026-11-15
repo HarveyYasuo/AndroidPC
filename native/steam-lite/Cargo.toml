@@ -1,6 +1,6 @@
 [package]
 name = "steam-lite-core"
-version = "0.6.3"
+version = "0.6.4"
 edition = "2021"
 description = "Experimental ARM64 Steam Lite with optional Android Keystore saved sessions"
 publish = false
@@ -16,6 +16,9 @@ serde_json = "1.0"
 tokio = { version = "1.0", features = ["rt", "time", "sync", "net", "macros"] }
 steam-cm-protocol = "=0.4.1"
 sha1 = "0.10"
+# Linux/Android renameat2 syscall for atomic publication without replacement.
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+libc = "0.2"
 # Bound decompression of genuine Steam depot manifest ZIP archives.
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 # Separate, short-lived authenticated CM connection for PICS metadata only.
