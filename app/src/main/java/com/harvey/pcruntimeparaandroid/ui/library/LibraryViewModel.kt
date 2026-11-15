@@ -239,6 +239,13 @@ class LibraryViewModel(
             ) {
                 return@withContext "Cambió la validación. Vuelve a verificar la instalación."
             }
+            // Protect an existing row with the same synthetic AppID as well
+            // as Room's unique URI index. Never hijack unrelated game entries.
+            val sameId = gameRepository.getGame(entry.id)
+            if (sameId != null && sameId.location != "Steam Lite") {
+                return@withContext "El identificador ya pertenece a otro juego. " +
+                    "No se modificó su entrada."
+            }
             // Room has a unique URI index. Never REPLACE another game's row:
             // that would cascade-delete its profiles and control layouts.
             val conflict = gameRepository.allGamesOnce().firstOrNull {
