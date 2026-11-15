@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
+import com.harvey.pcruntimeparaandroid.BuildConfig
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteAuthState
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteDownloadPlan
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteDepotSnapshot
@@ -703,7 +704,7 @@ internal fun SteamLiteAuthenticationCard(
                                 else "Herramientas avanzadas y diagnóstico"
                             )
                         }
-                        if (showAdvancedTools) {
+                        if (showAdvancedTools && BuildConfig.DEBUG) {
                         Text(
                             "Prueba real de Steam CDN: un archivo de hasta 8 MiB, " +
                                 "o lote explícito de hasta 5 archivos y 16 MiB. " +
@@ -1113,15 +1114,17 @@ internal fun SteamLiteAuthenticationCard(
                                 )
                             } else if (cdnPilot.mode != "pilot") {
                                 Text(
-                                    "Archivos completos: ${cdnPilot.depotExistingFiles + cdnPilot.depotDownloadedFiles} / " +
-                                        "${cdnPilot.depotTotalFiles} archivos completos. " +
-                                        "Tamaño total: ${cdnPilot.depotTotalBytes} bytes.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                                Text(
-                                    "Bytes completos: ${cdnPilot.depotExistingBytes + cdnPilot.depotDownloadedBytes} / " +
-                                        "${cdnPilot.depotTotalBytes}. Pendientes al planificar: " +
-                                        "${cdnPilot.depotPendingBytes} bytes.",
+                                    if (showAdvancedTools) {
+                                        "Depot: ${cdnPilot.depotExistingFiles + cdnPilot.depotDownloadedFiles} " +
+                                            "/ ${cdnPilot.depotTotalFiles} archivos. " +
+                                            "${cdnPilot.depotExistingBytes + cdnPilot.depotDownloadedBytes} " +
+                                            "/ ${cdnPilot.depotTotalBytes} bytes; " +
+                                            "${cdnPilot.depotPendingBytes} bytes pendientes."
+                                    } else {
+                                        "Archivos comprobados: " +
+                                            "${cdnPilot.depotExistingFiles + cdnPilot.depotDownloadedFiles} " +
+                                            "de ${cdnPilot.depotTotalFiles}."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                                 if (cdnPilot.phase == "paused" || cdnPilot.phase == "error") {
