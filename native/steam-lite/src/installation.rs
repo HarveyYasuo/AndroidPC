@@ -372,9 +372,15 @@ fn verify_existing_assembly(
     }
     let mut expected = HashSet::new();
     for entry in &plan.entries {
-        if should_abort() { return Err("INSTALL_VERIFY_INTERRUPTED"); }
+        if should_abort() {
+            return Err("INSTALL_VERIFY_INTERRUPTED");
+        }
         match downloads::inspect_existing_with_abort(
-            dir, &entry.relative, entry.size, entry.sha, should_abort,
+            dir,
+            &entry.relative,
+            entry.size,
+            entry.sha,
+            should_abort,
         ) {
             Ok(downloads::ExistingFile::Verified) => {}
             Err(downloads::StageError::Aborted) => {
@@ -425,7 +431,9 @@ fn prepare_stage(
     plan: &InstallPlan,
     should_abort: &dyn Fn() -> bool,
 ) -> Result<HashSet<String>, &'static str> {
-    if should_abort() { return Err("INSTALL_VERIFY_INTERRUPTED"); }
+    if should_abort() {
+        return Err("INSTALL_VERIFY_INTERRUPTED");
+    }
     match fs::symlink_metadata(stage) {
         Ok(meta) if !meta.file_type().is_dir() => return Err("INSTALL_STAGE_NOT_DIRECTORY"),
         Ok(_) => {}
@@ -468,7 +476,9 @@ fn prepare_stage(
     let mut stack = vec![stage.to_path_buf()];
     let mut visited = 0usize;
     while let Some(parent) = stack.pop() {
-        if should_abort() { return Err("INSTALL_VERIFY_INTERRUPTED"); }
+        if should_abort() {
+            return Err("INSTALL_VERIFY_INTERRUPTED");
+        }
         for item in fs::read_dir(&parent).map_err(|_| "INSTALL_STAGE_SCAN")? {
             let item = item.map_err(|_| "INSTALL_STAGE_SCAN")?;
             visited += 1;
@@ -499,9 +509,15 @@ fn prepare_stage(
     }
     let mut reused = HashSet::<String>::new();
     for entry in &plan.entries {
-        if should_abort() { return Err("INSTALL_VERIFY_INTERRUPTED"); }
+        if should_abort() {
+            return Err("INSTALL_VERIFY_INTERRUPTED");
+        }
         match downloads::inspect_existing_with_abort(
-            stage, &entry.relative, entry.size, entry.sha, should_abort,
+            stage,
+            &entry.relative,
+            entry.size,
+            entry.sha,
+            should_abort,
         ) {
             Ok(downloads::ExistingFile::Verified) => {
                 reused.insert(entry.relative.clone());
@@ -613,11 +629,13 @@ fn run(
         let (_, lease) =
             depot::public_manifest_lease(app_id, *depot_id).ok_or("INSTALL_DEPOT_LEASE_LOST")?;
         check_live(cancel, lease)?;
-        let abort = || {
-            cancel.load(Ordering::SeqCst) || !auth::download_lease_valid(lease)
-        };
+        let abort = || cancel.load(Ordering::SeqCst) || !auth::download_lease_valid(lease);
         let receipt = match installation_receipt::load_verified_with_abort(
-            root, app_id, *depot_id, *manifest_id, &abort,
+            root,
+            app_id,
+            *depot_id,
+            *manifest_id,
+            &abort,
         ) {
             Err("RECEIPT_VERIFICATION_INTERRUPTED") => {
                 check_live(cancel, lease)?;
@@ -647,11 +665,11 @@ fn run(
                 // Create a tiny registry record; never allocate another copy.
                 let (_, lease) = depot::public_manifest_lease(app_id, depots[0].0)
                     .ok_or("INSTALL_DEPOT_LEASE_LOST")?;
-                let abort = || {
-                    cancel.load(Ordering::SeqCst) || !auth::download_lease_valid(lease)
-                };
+                let abort = || cancel.load(Ordering::SeqCst) || !auth::download_lease_valid(lease);
                 if let Err(code) = verify_existing_assembly(&installed_dir, &plan, &abort) {
-                    if code == "INSTALL_VERIFY_INTERRUPTED" { check_live(cancel, lease)?; }
+                    if code == "INSTALL_VERIFY_INTERRUPTED" {
+                        check_live(cancel, lease)?;
+                    }
                     return Err(code);
                 }
                 let record = install_metadata::create_record(
@@ -683,8 +701,8 @@ fn run(
         Err(_) => return Err("INSTALL_OUTPUT_INSPECT"),
     }
     let stage = output_parent.join(".public-windows.stage");
-    let (_, lease) = depot::public_manifest_lease(app_id, depots[0].0)
-        .ok_or("INSTALL_DEPOT_LEASE_LOST")?;
+    let (_, lease) =
+        depot::public_manifest_lease(app_id, depots[0].0).ok_or("INSTALL_DEPOT_LEASE_LOST")?;
     let abort = || cancel.load(Ordering::SeqCst) || !auth::download_lease_valid(lease);
     let reused = match prepare_stage(&stage, &plan, &abort) {
         Err("INSTALL_VERIFY_INTERRUPTED") => {

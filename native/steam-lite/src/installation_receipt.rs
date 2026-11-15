@@ -205,7 +205,9 @@ pub fn load_verified_with_abort(
     manifest_id: u64,
     should_abort: &dyn Fn() -> bool,
 ) -> Result<DepotReceipt, &'static str> {
-    if should_abort() { return Err("RECEIPT_VERIFICATION_INTERRUPTED"); }
+    if should_abort() {
+        return Err("RECEIPT_VERIFICATION_INTERRUPTED");
+    }
     let path = receipt_path(root, app_id, depot_id, manifest_id);
     let metadata = fs::symlink_metadata(&path).map_err(|_| "RECEIPT_MISSING")?;
     if !metadata.file_type().is_file() || metadata.len() > MAX_RECEIPT_SIZE {
@@ -230,10 +232,16 @@ pub fn load_verified_with_abort(
     validate_shape(&receipt, app_id, depot_id, manifest_id)?;
     let depot_dir = depot_source(root, app_id, depot_id, manifest_id);
     for entry in &receipt.files {
-        if should_abort() { return Err("RECEIPT_VERIFICATION_INTERRUPTED"); }
+        if should_abort() {
+            return Err("RECEIPT_VERIFICATION_INTERRUPTED");
+        }
         let hash = decode_digest(&entry.sha1)?;
         match downloads::inspect_existing_with_abort(
-            &depot_dir, &entry.path, entry.size, hash, should_abort,
+            &depot_dir,
+            &entry.path,
+            entry.size,
+            hash,
+            should_abort,
         ) {
             Ok(ExistingFile::Verified) => {}
             Err(downloads::StageError::Aborted) => {
@@ -292,9 +300,9 @@ mod tests {
         chunk.compressed_size = Some(content.len() as u32);
         file.chunks = vec![chunk];
         let manifest = DepotManifest::new(vec![file]);
-        let mut staged = downloads::VerifiedStagedFile::new(
-            &source, "game.bin", content.len() as u64, sha,
-        ).unwrap();
+        let mut staged =
+            downloads::VerifiedStagedFile::new(&source, "game.bin", content.len() as u64, sha)
+                .unwrap();
         staged.write_chunk(&content[..64 * 1024]).unwrap();
         staged.write_chunk(&content[64 * 1024..128 * 1024]).unwrap();
         staged.write_chunk(&content[128 * 1024..]).unwrap();

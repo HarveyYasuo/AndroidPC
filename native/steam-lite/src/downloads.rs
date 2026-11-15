@@ -163,7 +163,13 @@ pub fn inspect_existing(
     expected_len: u64,
     expected_hash: [u8; 20],
 ) -> Result<ExistingFile, StageError> {
-    inspect_existing_with_abort(private_root, manifest_path, expected_len, expected_hash, &|| false)
+    inspect_existing_with_abort(
+        private_root,
+        manifest_path,
+        expected_len,
+        expected_hash,
+        &|| false,
+    )
 }
 
 /// Same bounded-memory verification, but polls the caller's cancellation
@@ -531,7 +537,11 @@ mod tests {
         };
         assert!(matches!(
             inspect_existing_with_abort(
-                dir.path(), "large.bin", data.len() as u64, digest(&data), &should_abort,
+                dir.path(),
+                "large.bin",
+                data.len() as u64,
+                digest(&data),
+                &should_abort,
             ),
             Err(StageError::Aborted)
         ));
