@@ -7,6 +7,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.io.File
@@ -84,4 +85,37 @@ class RuntimeLogTest {
             runBlocking { withTimeout(0) { RuntimeLog.tail(file) } }
         }
     }
+    @Test
+    fun `oculta credenciales y cabeceras del proceso externo`() {
+        val credential = "Bearer fake-test-credential"
+        assertEquals("[diagnostico sensible omitido]", RuntimeLog.sanitize("Authorization: $credential"))
+        assertEquals("[diagnostico sensible omitido]", RuntimeLog.sanitize("refresh_token=fake-test-token"))
+        assertEquals("[diagnostico sensible omitido]", RuntimeLog.sanitize("password=test_only"))
+    }
+
+    @Test
+    fun `oculta URLs rutas personales y blobs extensos`() {
+        assertEquals("GET [URL omitida]", RuntimeLog.sanitize("GET https://s.team/q/fake-secret"))
+        assertEquals("Error: [ruta privada]", RuntimeLog.sanitize("Error: C:\\Users\\Sample\\Documents\\save.dat"))
+        assertTrue(RuntimeLog.sanitize("blob=" + "A".repeat(70)).contains("[valor opaco omitido]"))
+        assertEquals("[linea extensa omitida]", RuntimeLog.sanitize("x".repeat(2_049)))
+        assertFalse(RuntimeLog.sanitize("ok\nnext").contains("\n"))
+    }
+
+    @Test
+    fun `append no conserva datos sensibles en disco`() {
+        val file = File(tempDir, "safe.log")
+        RuntimeLog.append(file, "Authorization: Bearer fake-test-credential")
+        assertFalse(file.readText().contains("fake-test-credential"))
+        assertTrue(file.readText().contains("[diagnostico sensible omitido]"))
+    }
+
+    @Test
+    fun `tail oculta credenciales de logs historicos`() = runBlocking {
+        val file = File(tempDir, "legacy.log").apply {
+            writeText("refresh_token=fake-legacy-token\nseguro")
+        }
+        assertEquals(listOf("[diagnostico sensible omitido]", "seguro"), RuntimeLog.tail(file))
+    }
+
 }
