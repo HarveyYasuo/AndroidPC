@@ -41,10 +41,10 @@ class TelemetryController(
         .map { it.telemetryEnabled && TelemetrySink.UPLOAD_ENABLED }
         .stateIn(scope, SharingStarted.Eagerly, false)
 
-    /** Eventos pendientes de entrega. */
-    val pendingCount: Int get() = store.pendingCount
+    /** No read/parse legacy queued plaintext when transport is suspended. */
+    val pendingCount: Int get() = if (TelemetrySink.UPLOAD_ENABLED) store.pendingCount else 0
 
-    private val _pending = MutableStateFlow(store.pendingCount)
+    private val _pending = MutableStateFlow(pendingCount)
     private val pendingState = _pending.asStateFlow()
 
     init {
