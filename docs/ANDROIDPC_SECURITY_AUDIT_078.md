@@ -140,3 +140,31 @@ Los mecanismos de cifrado del **refresh token de Steam Lite** son razonables seg
 - OWASP MASWE-0001 (sensitive storage): https://mas.owasp.org/MASWE/MASVS-STORAGE/MASWE-0001/
 
 **Estado:** auditoría estática documentada, corrección pendiente. Ninguna de las conclusiones implica vulneración confirmada de cuentas Steam; los hallazgos son condiciones observables del código y riesgos de producción sujetos a pruebas.
+
+
+---
+
+## Actualización de mitigación — 15 de noviembre de 2026
+
+La auditoría original conserva los hallazgos históricos; el estado actual de
+mitigación se documenta en [TELEMETRY_LOG_HARDENING_078.md](./TELEMETRY_LOG_HARDENING_078.md):
+
+- **SEC-078-02: mitigación aplicada en código, pendiente QA.** La telemetría
+  queda suspendida de manera explícita, sin transporte de red ni colección
+  efectiva; los futuros serializadores minimizan datos.
+- **SEC-078-03: mitigación parcial aplicada en código, pendiente QA.** Se
+  elimina el espejo completo de salida Wine a logcat, se filtra la salida
+  dirigida a UI/disco y la lectura de registros antiguos. Un filtro por
+  patrones no garantiza eliminar cualquier posible secreto desconocido.
+  Los registros históricos permanecen hasta borrado voluntario desde Ajustes.
+- **SEC-078-04: reglas XML corregidas, pendiente prueba real.** Logs y cola de
+  telemetría quedan excluidos de copias/transferencias configuradas.
+- **SEC-078-06: mitigación aplicada para telemetría suspendida.** La desactivación
+  purga la cola, y la versión actual no tiene emisor de red. No se ha auditado
+  una hipotética reactivación ni las carreras de un cliente futuro.
+
+**La calificación de salida sigue siendo BLOQUEADA.** Los demás hallazgos
+—especialmente clave de DeepSeek en BuildConfig, firma Release sin keystore
+propio, revisión del AAB real, exposición de secretos potenciales en el sitio
+y contrato Valve— siguen pendientes. No interpretar estas mitigaciones
+como una certificación de seguridad de AndroidPC.
