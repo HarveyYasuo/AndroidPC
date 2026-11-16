@@ -16,10 +16,11 @@ import kotlinx.coroutines.launch
 import java.security.MessageDigest
 
 /**
- * Fase 15 — Telemetría opcional y anónima.
+ * Fase 15 — Telemetría opcional, temporalmente suspendida en 0.7.8.
  *
- * Todo el flujo queda bloqueado por [consent]: si el usuario no lo acepta en
- * Ajustes no se mide, no se guarda ni se envía nada. Cuando está activo:
+ * El flujo requiere consentimiento Y un backend habilitado y auditado.
+ * En 0.7.8 la red está deshabilitada: no se mide, encola ni transmite.
+ * Cuando vuelva a habilitarse con revisión de privacidad:
  *
  *  - Una sesión de juego ([beginSession]/[endSession]) agrega FPS (parseados
  *    del log de DXVK/VKD3D), consumo de RAM (ActivityManager + pico de % en
@@ -37,7 +38,7 @@ class TelemetryController(
 
     /** Estado de consentimiento reactivo (falso por defecto). */
     val consent: StateFlow<Boolean> = settingsRepository.settings
-        .map { it.telemetryEnabled }
+        .map { it.telemetryEnabled && TelemetrySink.UPLOAD_ENABLED }
         .stateIn(scope, SharingStarted.Eagerly, false)
 
     /** Eventos pendientes de entrega. */
@@ -45,6 +46,15 @@ class TelemetryController(
 
     private val _pending = MutableStateFlow(store.pendingCount)
     private val pendingState = _pending.asStateFlow()
+
+    init {
+        // Retire legacy, potentially unsanitized events from prior releases.
+        // This deletes only the telemetry queue, never user games or saves.
+        if (!TelemetrySink.UPLOAD_ENABLED) {
+            store.clear()
+            _pending.value = 0
+        }
+    }
 
     /** Estado reactivo de eventos pendientes (para la UI de Ajustes). */
     fun pendingFlushCount(): StateFlow<Int> = pendingState
@@ -172,10 +182,12 @@ class TelemetryController(
 
     /** Reintenta enviar toda la cola; limpia si el servidor responde 2xx. */
     fun flush() {
+        if (!consent.value || !TelemetrySink.UPLOAD_ENABLED) return
         scope.launch(Dispatchers.IO) {
+            if (!consent.value || !TelemetrySink.UPLOAD_ENABLED) return@launch
             val queue = store.readAll()
             if (queue.isEmpty()) return@launch
-            if (TelemetrySink.send(queue)) store.clear()
+            if (consent.value && TelemetrySink.UPLOAD_ENABLED && TelemetrySink.send(queue)) store.clear()
             _pending.value = store.pendingCount
         }
     }
