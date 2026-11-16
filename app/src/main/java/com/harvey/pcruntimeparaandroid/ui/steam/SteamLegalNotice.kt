@@ -19,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.harvey.pcruntimeparaandroid.ui.AndroidPcLegalLinks
 import com.harvey.pcruntimeparaandroid.ui.openExternal
 
 /**
@@ -57,6 +58,12 @@ internal fun SteamLegalNotice() {
                     "de Steam y las licencias de cada juego.",
                 style = MaterialTheme.typography.bodySmall,
             )
+            TextButton(onClick = {
+                openExternal(context, AndroidPcLegalLinks.PRIVACY)
+            }) { Text("Privacidad propia de AndroidPC") }
+            TextButton(onClick = {
+                openExternal(context, AndroidPcLegalLinks.STEAM_DISCLOSURE)
+            }) { Text("Estado de la integración no oficial") }
             TextButton(onClick = { showLinks = !showLinks }) {
                 Text(if (showLinks) "Ocultar enlaces oficiales" else "Leer términos y privacidad de Valve")
             }

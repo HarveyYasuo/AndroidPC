@@ -8,12 +8,14 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.harvey.pcruntimeparaandroid.data.telemetry.TelemetryStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val Context.dataStore by preferencesDataStore(name = "launcher_settings")
 
@@ -211,6 +213,10 @@ class SettingsRepository(private val context: Context) {
     /** Fase 15 — consentimiento de telemetría (desactivada por defecto). */
     suspend fun setTelemetryEnabled(enabled: Boolean) {
         dataStore.edit { prefs -> prefs[telemetryKey] = enabled }
+        if (!enabled) {
+            // Privacy revocation discards only pending telemetry events.
+            withContext(Dispatchers.IO) { TelemetryStore(context).clear() }
+        }
     }
 
     /** Renderer GLES experimental (aislado; software por defecto). */

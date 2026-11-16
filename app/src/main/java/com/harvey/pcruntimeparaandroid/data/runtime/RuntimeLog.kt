@@ -20,6 +20,33 @@ object RuntimeLog {
 
     private const val MAX_BYTES = 4L * 1024 * 1024
     private const val READ_BUFFER_BYTES = 8 * 1024
+    private const val MAX_LOG_LINE_CHARS = 2_048
+
+    // Defensive redaction: inputs are untrusted output from Windows programs.
+    // Generic plaintext cannot be classified perfectly; never copy it to logcat.
+    private val sensitiveTerm = Regex(
+        """(?i)\b(?:password|passwd|passphrase|bearer|authorization|cookie|set-cookie|secret|credential|api[_-]?key|apikey|(?:access|refresh|session|auth)[_-]?token|token|steam[_-]?guard)\b"""
+    )
+    private val url = Regex("""(?i)\b(?:https?|steam)://[^\s"'<>]+""")
+    private val privatePath = Regex(
+        """(?i)(?:[a-z]:[\\/](?:users|documents and settings)[\\/]|/data/(?:data|user/\d+)/|/storage/emulated/\d+/)[^\s"'<>]+"""
+    )
+    private val opaqueValue = Regex("""(?<![A-Za-z0-9_+/-])[A-Za-z0-9_+/=-]{48,}(?![A-Za-z0-9_+/-])""")
+
+    /** Filter output before passing it to UI, disk, or diagnostic exports. */
+    fun sanitize(line: String): String {
+        if (line.isBlank()) return ""
+        if (line.length > MAX_LOG_LINE_CHARS) return "[linea extensa omitida]"
+        val oneLine = line.replace('\n', ' ').replace('\r', ' ').replace('\u0000', ' ')
+        // Remove the entire URL first: query strings and QR challenges are
+        // more reliably protected this way than with keyword matching alone.
+        val withoutUrls = url.replace(oneLine, "[URL omitida]")
+        if (sensitiveTerm.containsMatchIn(withoutUrls)) return "[diagnostico sensible omitido]"
+        return opaqueValue.replace(
+            privatePath.replace(withoutUrls, "[ruta privada]"),
+            "[valor opaco omitido]",
+        )
+    }
 
     /** Límite duro para las lecturas y el texto que puede copiarse al portapapeles. */
     const val MAX_TAIL_LINES = 10_000
@@ -28,14 +55,15 @@ object RuntimeLog {
     fun append(file: File, line: String) {
         try {
             file.parentFile?.mkdirs()
-            if (line.isBlank()) return
+            val safeLine = sanitize(line)
+            if (safeLine.isBlank()) return
             if (file.exists() && file.length() > MAX_BYTES) {
                 val old = File(file.parentFile, file.name + ".old")
                 file.copyTo(old, overwrite = true)
                 file.delete()
                 file.createNewFile()
             }
-            file.appendText("[${timestamp()}] $line\n")
+            file.appendText("[${timestamp()}] $safeLine\n")
         } catch (e: Exception) {
             // Nunca debe romper el lanzamiento del juego.
         }
@@ -107,7 +135,7 @@ object RuntimeLog {
 
             val lines = content.split('\n')
                 .let { if (content.endsWith('\n')) it.dropLast(1) else it }
-                .map { it.removeSuffix("\r") }
+                .map { sanitize(it.removeSuffix("\r")) }
                 .takeLast(lineLimit)
             lines
         }

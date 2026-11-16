@@ -397,10 +397,11 @@ class WineManager(
     private fun teeLog(prefixName: String, onLog: (String) -> Unit): (String) -> Unit {
         val file = resolver.logFileFor(prefixName)
         return { line ->
-            runCatching { onLog(line) }
-            // Espejo a logcat para poder depurar por adb: adb logcat -s WineOut.
-            runCatching { android.util.Log.i("WineOut", "[$prefixName] $line") }
-            RuntimeLog.append(file, line)
+            // Wine stdout/stderr is untrusted; never mirror its raw content to
+            // logcat (including Debug) or expose unfiltered text to the UI.
+            val safeLine = RuntimeLog.sanitize(line)
+            runCatching { onLog(safeLine) }
+            RuntimeLog.append(file, safeLine)
         }
     }
 

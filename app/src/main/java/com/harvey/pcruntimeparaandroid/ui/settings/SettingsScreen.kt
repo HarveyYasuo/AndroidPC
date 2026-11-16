@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -28,7 +29,9 @@ import com.harvey.pcruntimeparaandroid.ui.TgSubTopBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -41,6 +44,8 @@ import com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle
 import com.harvey.pcruntimeparaandroid.data.repo.MAX_CAMERA_SENSITIVITY
 import com.harvey.pcruntimeparaandroid.data.repo.MIN_CAMERA_SENSITIVITY
 import com.harvey.pcruntimeparaandroid.data.repo.ThemeMode
+import com.harvey.pcruntimeparaandroid.ui.AndroidPcLegalLinks
+import com.harvey.pcruntimeparaandroid.ui.openExternal
 import com.harvey.pcruntimeparaandroid.ui.common.findHostActivity
 import com.harvey.pcruntimeparaandroid.ui.common.formatBytes
 
@@ -52,6 +57,7 @@ fun SettingsScreen(
 ) {
     val settings by viewModel.settings.collectAsState()
     val state by viewModel.state.collectAsState()
+    var showClearLogsDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = { TgSubTopBar("Ajustes", onBack = onBack) },
@@ -248,11 +254,37 @@ fun SettingsScreen(
                             )
                         }
                         Text(
-                            text = "El anuncio de inicio solo se muestra si aceptas el consentimiento. " +
-                                "Aquí puedes cambiar tus preferencias cuando quieras.",
+                            text = "AndroidPC incluye Google Mobile Ads y UMP. " +
+                                "Consulta su tratamiento de datos en la política de privacidad " +
+                                "y revisa tus opciones de anuncios cuando estén disponibles.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        TextButton(onClick = {
+                            openExternal(context, AndroidPcLegalLinks.PRIVACY)
+                        }) { Text("Política de privacidad de AndroidPC") }
+                        TextButton(onClick = {
+                            openExternal(context, AndroidPcLegalLinks.TERMS)
+                        }) { Text("Condiciones de uso de AndroidPC") }
+                        TextButton(onClick = {
+                            openExternal(context, AndroidPcLegalLinks.DATA_DELETION)
+                        }) { Text("Gestión y eliminación de datos") }
+                        Text(
+                            text = "La telemetría de compatibilidad está suspendida: " +
+                                "no se recopilan ni envían informes a servidores de AndroidPC.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(onClick = { showClearLogsDialog = true }) {
+                            Text("Borrar registros de diagnóstico del dispositivo")
+                        }
+                        state.diagnosticClearResult?.let { result ->
+                            Text(
+                                text = result,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         Button(
                             onClick = {
                                 val act = activity ?: return@Button
@@ -303,6 +335,28 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+    if (showClearLogsDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearLogsDialog = false },
+            title = { Text("Borrar registros locales") },
+            text = {
+                Text(
+                    "Se eliminarán únicamente los registros de diagnóstico de Wine/Box64. " +
+                        "Tus juegos, partidas, perfiles y la sesión de Steam no se borrarán. " +
+                        "Si hay un juego en ejecución, podrá generar nuevos registros.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearLogsDialog = false
+                    viewModel.clearDiagnosticLogs()
+                }) { Text("Borrar registros") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearLogsDialog = false }) { Text("Cancelar") }
+            },
+        )
     }
 }
 
