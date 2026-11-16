@@ -61,11 +61,11 @@ fuente o de estas notas.
   de actualizar Data Safety y la descripción.
 - Google exige link a la política en Play Console, accesible en
   la app, y declaración correcta de Ads y tratamiento de terceros.
-- Sitio público contiene un `.env` con variables asignadas de
-  aspecto sensible y un `licenses.db`: revisar acceso y material
-  confidencial, retirar del seguimiento, **revocar/rotar** credenciales
-  si son reales y limpiar historial si hubo exposición. NO añadir
-  valores, tokens o secretos a informes/issues públicos.
+- Revisar los repositorios públicos para impedir que archivos de
+  configuración, bases locales o valores de autenticación formen parte
+  de despliegues o historiales públicos. Si hubo exposición real,
+  revocar/rotar credenciales y limpiar el historial con procedimiento
+  seguro, sin publicar sus nombres ni contenidos.
 
 ## Consulta a Valve: sin autorización constatada
 
