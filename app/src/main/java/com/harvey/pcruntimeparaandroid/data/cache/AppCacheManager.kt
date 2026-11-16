@@ -77,6 +77,9 @@ class AppCacheManager(private val context: Context) {
         else -> false
     }
 
+    /** Only historical Wine/Box64 diagnostic logs; not games, profiles or Steam sessions. */
+    fun clearDiagnosticLogs(): Boolean = deleteTree(File(context.filesDir, "logs"))
+
     fun clearAll() {
         deleteTree(iconsDir)
         deleteTree(fetchDir)
