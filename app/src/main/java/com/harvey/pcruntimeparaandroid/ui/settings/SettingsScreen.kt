@@ -1,6 +1,8 @@
 package com.harvey.pcruntimeparaandroid.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -97,7 +99,10 @@ fun SettingsScreen(
                             onCheckedChange = viewModel::setFavoritesFirst,
                         )
                         Text("Estilo de controles en juego", style = MaterialTheme.typography.bodyMedium)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             ControlsStyle.entries.forEach { style ->
                                 FilterChip(
                                     selected = settings.controlsStyle == style,
@@ -111,6 +116,15 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (settings.controlsStyle.isFramed) {
+                            Text(
+                                "Modo horizontal con juego centrado y controles táctiles en el marco negro. " +
+                                    "Consola, Arcade y Cine ofrecen tres tamaños; cambia de modo sin perder tus perfiles. " +
+                                    "Para actualizar la resolución del juego, reinicia la partida.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         if (settings.controlsStyle == ControlsStyle.BANDS) {
                             Text("Área de juego (estilo Bandas)", style = MaterialTheme.typography.bodyMedium)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

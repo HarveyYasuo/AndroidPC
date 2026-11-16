@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import com.harvey.pcruntimeparaandroid.data.display.DisplayConfig
+import com.harvey.pcruntimeparaandroid.data.controls.ControlPlacement
 import com.harvey.pcruntimeparaandroid.data.display.FrameBuffer
 import com.harvey.pcruntimeparaandroid.data.display.X11Input
 import java.io.File
@@ -51,6 +52,8 @@ fun GameDisplay(
     gles: Boolean = false,
     /** Multiplicador de sensibilidad del táctil (cámara). */
     cameraSensitivity: Float = com.harvey.pcruntimeparaandroid.data.repo.DEFAULT_CAMERA_SENSITIVITY,
+    /** Modo marco: porcentaje de alto disponible al renderizar (null = legacy). */
+    framedHeightFraction: Float? = null,
 ) {
     // Sin fondo opaco: debe dejar ver la superficie del SurfaceView (que va
     // detrás de la ventana); un background negro tapaba el vídeo.
@@ -60,8 +63,16 @@ fun GameDisplay(
         // Letterbox exacto: el mayor rectángulo con la relación del framebuffer
         // que cabe en la pantalla (evita que se recorten los bordes).
         val ratio = config.width.toFloat() / config.height.toFloat()
-        val w = if (maxWidth / maxHeight > ratio) maxHeight * ratio else maxWidth
-        val h = w / ratio
+        val frame = framedHeightFraction?.let { fraction ->
+            ControlPlacement.framedViewport(
+                screenAspect = maxWidth.value / maxHeight.value.coerceAtLeast(1f),
+                contentAspect = ratio,
+                heightFraction = fraction,
+            )
+        }
+        val w = if (frame != null) maxWidth * frame.width
+            else if (maxWidth / maxHeight > ratio) maxHeight * ratio else maxWidth
+        val h = if (frame != null) maxHeight * frame.height else w / ratio
         AndroidView(
             modifier = Modifier.width(w).height(h),
             factory = { context ->

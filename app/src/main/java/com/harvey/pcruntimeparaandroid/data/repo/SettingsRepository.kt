@@ -54,7 +54,22 @@ enum class ControlsStyle(
      * que renderizar) y los controles viven en las bandas laterales, sin tapar el
      * juego: joystick + WASD a la izquierda, clics + touchpad a la derecha.
      */
-    BANDS("Bandas (juego al centro)", "Bandas");
+    BANDS("Bandas (juego al centro)", "Bandas"),
+    /** Marco negro y controles separados de la imagen en modo paisaje. */
+    CONSOLE("Consola (pantalla central)", "Consola"),
+    ARCADE("Arcade (pantalla compacta)", "Arcade"),
+    CINEMA("Cine (pantalla ampliada)", "Cine");
+
+    /** Tres tamaños de viewport; `null` conserva los estilos de siempre. */
+    val framedHeightFraction: Float?
+        get() = when (this) {
+            CONSOLE -> 0.72f
+            ARCADE -> 0.62f
+            CINEMA -> 0.78f
+            else -> null
+        }
+
+    val isFramed: Boolean get() = framedHeightFraction != null
 
     companion object {
         fun from(value: String): ControlsStyle = entries.firstOrNull { it.name == value } ?: NEON

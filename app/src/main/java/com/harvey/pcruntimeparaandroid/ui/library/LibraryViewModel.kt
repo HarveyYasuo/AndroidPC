@@ -15,6 +15,7 @@ import com.harvey.pcruntimeparaandroid.data.controls.ControlLayout
 import com.harvey.pcruntimeparaandroid.data.controls.ControlZone
 import com.harvey.pcruntimeparaandroid.data.controls.DefaultBandsLayout
 import com.harvey.pcruntimeparaandroid.data.controls.DefaultControlLayout
+import com.harvey.pcruntimeparaandroid.data.controls.DefaultFramedLayout
 import com.harvey.pcruntimeparaandroid.data.controls.DefaultNeonLayout
 import com.harvey.pcruntimeparaandroid.data.repo.BandsAspect
 import com.harvey.pcruntimeparaandroid.data.display.DisplayConfig
@@ -392,6 +393,7 @@ class LibraryViewModel(
                     runMessage = null,
                     displayConfig = null,
                     controlLayout = when {
+                        style.isFramed -> DefaultFramedLayout
                         style == com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.BANDS -> DefaultBandsLayout
                         style == com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.NEON -> DefaultNeonLayout
                         else -> DefaultControlLayout
@@ -406,7 +408,11 @@ class LibraryViewModel(
                 )
             }
             val displayConfig = xServerManager.autoDisplayConfig(
-                if (style == com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.BANDS) bandsAspect.value else null,
+                when {
+                    style.isFramed -> 16f / 9f
+                    style == com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.BANDS -> bandsAspect.value
+                    else -> null
+                },
             )
             val ready = withContext(Dispatchers.IO) { xServerManager.start(displayConfig) }
             if (ready) {
@@ -523,6 +529,7 @@ class LibraryViewModel(
             val isBands = style == com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.BANDS
             val isNeon = style == com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.NEON
             val controlLayout = when {
+                style.isFramed && !hasZones -> DefaultFramedLayout
                 isBands && !hasZones -> DefaultBandsLayout
                 storedLayout != null -> storedLayout
                 isBands -> DefaultBandsLayout
@@ -558,7 +565,11 @@ class LibraryViewModel(
                 DisplayConfig(width = profile!!.resolutionWidth, height = profile.resolutionHeight)
             } else {
                 xServerManager.autoDisplayConfig(
-                    if (style == com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.BANDS) bandsAspect.value else null,
+                    when {
+                        style.isFramed -> 16f / 9f
+                        style == com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.BANDS -> bandsAspect.value
+                        else -> null
+                    },
                 )
             }
             val displayReady = withContext(Dispatchers.IO) { xServerManager.start(displayConfig) }
