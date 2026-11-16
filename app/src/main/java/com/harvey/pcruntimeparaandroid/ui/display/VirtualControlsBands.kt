@@ -118,6 +118,8 @@ fun BandsControlsOverlay(
     cameraSensitivity: Float = com.harvey.pcruntimeparaandroid.data.repo.DEFAULT_CAMERA_SENSITIVITY,
     /** Vibración al pulsar (se desactiva en Ajustes). */
     haptics: Boolean = true,
+    /** When set, all controls are constrained to the outer black frame. */
+    framedHeightFraction: Float? = null,
 ) {
     val haptic = LocalHapticFeedback.current
     fun buzz() {
@@ -129,9 +131,14 @@ fun BandsControlsOverlay(
         val screenH = maxHeight
         val screenAspect = screenW.value / screenH.value
         val viewportAspect = config?.let { it.width.toFloat() / it.height } ?: screenAspect
+        val frame = framedHeightFraction?.let {
+            ControlPlacement.framedViewport(screenAspect, viewportAspect, it)
+        }
 
         layout.controls.forEach { control ->
-            val rect = ControlPlacement.place(control, screenAspect, viewportAspect)
+            val rect = if (frame != null) {
+                ControlPlacement.placeOutsideFrame(control, screenAspect, frame)
+            } else ControlPlacement.place(control, screenAspect, viewportAspect)
             if (rect.width <= 0f || rect.height <= 0f) return@forEach
             val place = Modifier
                 .offset(x = screenW * rect.left, y = screenH * rect.top)

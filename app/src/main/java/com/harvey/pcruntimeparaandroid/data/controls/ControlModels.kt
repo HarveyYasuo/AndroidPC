@@ -172,6 +172,67 @@ object ControlPlacement {
         }
     }
 
+    /**
+     * Rectángulo 100% dentro de la pantalla y con el aspecto del framebuffer.
+     * Los tamaños se expresan en fracciones de la pantalla física (landscape).
+     * El mismo cálculo se usa para pintar el SurfaceView y colocar los botones.
+     */
+    fun framedViewport(
+        screenAspect: Float,
+        contentAspect: Float,
+        heightFraction: Float,
+        widthFraction: Float = 0.80f,
+    ): ControlRect {
+        val screen = screenAspect.takeIf { it.isFinite() && it > 0f } ?: (16f / 9f)
+        val content = contentAspect.takeIf { it.isFinite() && it > 0f } ?: (16f / 9f)
+        val maxW = widthFraction.coerceIn(0.25f, 0.85f)
+        val maxH = heightFraction.coerceIn(0.25f, 0.78f)
+        val width = minOf(maxW, maxH * content / screen)
+        val height = width * screen / content
+        return centered(0.5f, 0.5f, width, height)
+    }
+
+    /**
+     * Modo marco: un control se confina siempre a una región NEGRA exterior al
+     * viewport. Los perfiles de zonas existentes conservan sus teclas/acciones.
+     * Los controles SCREEN mezclados se trasladan a la banda más cercana.
+     */
+    fun placeOutsideFrame(
+        control: ControlBinding,
+        screenAspect: Float,
+        viewport: ControlRect,
+    ): ControlRect {
+        val left = ControlRect(0f, 0f, viewport.left, 1f)
+        val right = ControlRect(viewport.right, 0f, 1f, 1f)
+        val bottom = ControlRect(viewport.left, viewport.bottom, viewport.right, 1f)
+        val inBottom = control.zone == ControlZone.BOTTOM_BAR
+        val region = when (control.zone) {
+            ControlZone.LEFT_BAND -> left
+            ControlZone.RIGHT_BAND -> right
+            ControlZone.BOTTOM_BAR -> bottom
+            ControlZone.SCREEN -> if (control.x <= 0.5f) left else right
+        }
+        val unitWidth = region.width.coerceAtLeast(0f)
+        val width = (control.size.coerceAtLeast(0f) * unitWidth).coerceAtMost(unitWidth)
+        // Side controls remain physically square unless the binding has sizeY.
+        val height = if (inBottom) {
+            ((control.sizeY ?: 0.55f) * region.height).coerceIn(0f, region.height)
+        } else {
+            ((control.sizeY ?: control.size) * unitWidth * screenAspect.coerceAtLeast(0.1f))
+                .coerceIn(0f, region.height)
+        }
+        val x = region.left + (if (control.zone == ControlZone.SCREEN) 0.5f else control.x.coerceIn(0f, 1f)) * unitWidth
+        val y = if (inBottom) {
+            // Legacy Bandas profiles store a screen-absolute y near 0.945.
+            region.top + (if (control.y > 0.8f) 0.5f else control.y.coerceIn(0f, 1f)) * region.height
+        } else {
+            control.y.coerceIn(0f, 1f)
+        }
+        val leftEdge = (x - width / 2f).coerceIn(region.left, maxOf(region.left, region.right - width))
+        val topEdge = (y - height / 2f).coerceIn(region.top, maxOf(region.top, region.bottom - height))
+        return ControlRect(leftEdge, topEdge, leftEdge + width, topEdge + height)
+    }
+
     /** Coloca el rectángulo centrado en (cx, cy) sin salirse de la pantalla. */
     private fun centered(cx: Float, cy: Float, width: Float, height: Float): ControlRect {
         val w = width.coerceIn(0f, 1f)
@@ -373,5 +434,39 @@ val DefaultNeonLayout = ControlLayout(
             kind = ControlKind.BUTTON, label = "RTS",
             x = 0.56f, y = 0.90f, size = 0.12f, keys = listOf(0x4D),
         ),
+    ),
+)
+
+/**
+ * Marco horizontal (Consola/Arcade/Cine). La superficie queda en el centro:
+ * todos los controles interactivos están en zonas exteriores reales.
+ * Este perfil NO reemplaza los perfiles anteriores ni sus mapeos guardados.
+ */
+val DefaultFramedLayout = ControlLayout(
+    version = 4,
+    controls = listOf(
+        // Mano izquierda: cruceta, movimiento y retroceso.
+        ControlBinding(kind = ControlKind.DPAD, label = "✚", zone = ControlZone.LEFT_BAND,
+            x = 0.5f, y = 0.19f, size = 0.39f),
+        ControlBinding(kind = ControlKind.JOYSTICK, label = "L", zone = ControlZone.LEFT_BAND,
+            x = 0.5f, y = 0.59f, size = 0.82f, joystickMode = JoystickMode.MOVE),
+        ControlBinding(kind = ControlKind.BUTTON, label = "Esc", zone = ControlZone.LEFT_BAND,
+            x = 0.5f, y = 0.93f, size = 0.27f, keys = listOf(0x1B)),
+        // Mano derecha: ABXY y cámara. Las teclas se editan desde el perfil.
+        ControlBinding(kind = ControlKind.BUTTON, label = "Y", zone = ControlZone.RIGHT_BAND,
+            x = 0.50f, y = 0.18f, size = 0.29f, keys = listOf(0x45)),
+        ControlBinding(kind = ControlKind.BUTTON, label = "X", zone = ControlZone.RIGHT_BAND,
+            x = 0.21f, y = 0.31f, size = 0.29f, keys = listOf(0x52)),
+        ControlBinding(kind = ControlKind.BUTTON, label = "B", zone = ControlZone.RIGHT_BAND,
+            x = 0.79f, y = 0.31f, size = 0.29f, keys = listOf(0x1B)),
+        ControlBinding(kind = ControlKind.BUTTON, label = "A", zone = ControlZone.RIGHT_BAND,
+            x = 0.50f, y = 0.44f, size = 0.29f, keys = listOf(0x20)),
+        ControlBinding(kind = ControlKind.JOYSTICK, label = "R", zone = ControlZone.RIGHT_BAND,
+            x = 0.5f, y = 0.75f, size = 0.48f, joystickMode = JoystickMode.RELATIVE),
+        ControlBinding(kind = ControlKind.BUTTON, label = "RT", zone = ControlZone.RIGHT_BAND,
+            x = 0.5f, y = 0.95f, size = 0.26f, keys = listOf(CONTROL_MOUSE_RIGHT)),
+        // Acceso inferior sin bloquear la imagen.
+        ControlBinding(kind = ControlKind.BUTTON, label = "Space", zone = ControlZone.BOTTOM_BAR,
+            x = 0.5f, y = 0.5f, size = 0.38f, sizeY = 0.59f, keys = listOf(0x20)),
     ),
 )

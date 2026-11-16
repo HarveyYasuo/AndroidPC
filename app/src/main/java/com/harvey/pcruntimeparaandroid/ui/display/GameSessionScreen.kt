@@ -1,6 +1,7 @@
 package com.harvey.pcruntimeparaandroid.ui.display
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,6 +57,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.filled.SportsEsports
 import com.harvey.pcruntimeparaandroid.data.controls.ControlLayout
+import com.harvey.pcruntimeparaandroid.data.controls.ControlZone
+import com.harvey.pcruntimeparaandroid.data.controls.DefaultBandsLayout
+import com.harvey.pcruntimeparaandroid.data.controls.DefaultControlLayout
+import com.harvey.pcruntimeparaandroid.data.controls.DefaultFramedLayout
+import com.harvey.pcruntimeparaandroid.data.controls.DefaultNeonLayout
+import com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle
 import com.harvey.pcruntimeparaandroid.data.display.DisplayConfig
 import com.harvey.pcruntimeparaandroid.data.display.X11Input
 import java.io.File
@@ -182,6 +189,7 @@ fun GameSessionScreen(
                     input = input,
                     gles = glesRenderer,
                     cameraSensitivity = cameraSensitivity,
+                    framedHeightFraction = controlsStyle.framedHeightFraction,
                 )
             showLog -> LogPanel(log = log, message = message)
             else -> StartingIndicator(message)
@@ -200,36 +208,55 @@ fun GameSessionScreen(
             )
         }
 
-        // Controles virtuales sobre el juego. El estilo es solo visual.
+        // Los modos enmarcados preservan el viewport y sitúan controles solo
+        // en el marco negro. Cambiar desde otro estilo no reutiliza posiciones
+        // SCREEN que podrían quedar encima del juego.
         if (!showLog && controlsVisible && input != null && controlLayout != null) {
+            val zoned = controlLayout.controls.any { it.zone != ControlZone.SCREEN }
+            val presentedLayout = when {
+                controlsStyle.isFramed -> if (zoned) controlLayout else DefaultFramedLayout
+                controlsStyle == ControlsStyle.BANDS -> if (zoned) controlLayout else DefaultBandsLayout
+                zoned && controlsStyle == ControlsStyle.NEON -> DefaultNeonLayout
+                zoned -> DefaultControlLayout
+                else -> controlLayout
+            }
             when (controlsStyle) {
                 com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.CLASSIC ->
                     VirtualControlsOverlay(
-                        layout = controlLayout,
+                        layout = presentedLayout,
                         input = input,
                         cameraSensitivity = cameraSensitivity,
                     )
                 com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.CARBON ->
                     CarbonControlsOverlay(
-                        layout = controlLayout,
+                        layout = presentedLayout,
                         input = input,
                         cameraSensitivity = cameraSensitivity,
                         haptics = haptics,
                     )
                 com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.NEON ->
                     NeonControlsOverlay(
-                        layout = controlLayout,
+                        layout = presentedLayout,
                         input = input,
                         cameraSensitivity = cameraSensitivity,
                         haptics = haptics,
                     )
                 com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.BANDS ->
                     BandsControlsOverlay(
-                        layout = controlLayout,
+                        layout = presentedLayout,
                         input = input,
                         config = config,
                         cameraSensitivity = cameraSensitivity,
                         haptics = haptics,
+                    )
+                ControlsStyle.CONSOLE, ControlsStyle.ARCADE, ControlsStyle.CINEMA ->
+                    BandsControlsOverlay(
+                        layout = presentedLayout,
+                        input = input,
+                        config = config,
+                        cameraSensitivity = cameraSensitivity,
+                        haptics = haptics,
+                        framedHeightFraction = controlsStyle.framedHeightFraction,
                     )
             }
         }
@@ -293,7 +320,10 @@ fun GameSessionScreen(
                 text = {
                     Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
                         Text("Estilo de controles", style = MaterialTheme.typography.bodyMedium)
-                        Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                        ) {
                             com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.entries.forEach { option ->
                                 FilterChip(
                                     selected = controlsStyle == option,
@@ -301,6 +331,15 @@ fun GameSessionScreen(
                                     label = { Text(option.shortLabel) },
                                 )
                             }
+                        }
+                        if (controlsStyle.isFramed) {
+                            Text(
+                                "Pantalla central 16:9 y controles fuera del juego. " +
+                                    "La proporción de X11 se actualiza al reiniciar la partida; " +
+                                    "el tamaño visual cambia al instante.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                         if (controlsStyle == com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.BANDS) {
                             Text("Área de juego", style = MaterialTheme.typography.bodyMedium)
