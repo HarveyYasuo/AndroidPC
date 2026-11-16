@@ -24,6 +24,7 @@ import kotlinx.coroutines.withContext
 data class SettingsUiState(
     val settings: LauncherSettings = LauncherSettings(emptySet(), ThemeMode.SYSTEM, true, false, true, true, false),
     val categories: List<AppCacheManager.CacheCategory> = emptyList(),
+    val diagnosticClearResult: String? = null,
 )
 
 class SettingsViewModel(
@@ -85,6 +86,19 @@ class SettingsViewModel(
         viewModelScope.launch {
             withContext(Dispatchers.IO) { cacheManager.clearCategory(key) }
             refreshCacheStats()
+        }
+    }
+
+    fun clearDiagnosticLogs() {
+        viewModelScope.launch {
+            val cleared = withContext(Dispatchers.IO) { cacheManager.clearDiagnosticLogs() }
+            _state.value = _state.value.copy(
+                diagnosticClearResult = if (cleared) {
+                    "Registros eliminados. Los juegos en ejecución pueden crear registros nuevos."
+                } else {
+                    "No se pudieron eliminar todos los registros."
+                },
+            )
         }
     }
 
