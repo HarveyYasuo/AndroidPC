@@ -31,7 +31,7 @@ object RuntimeLog {
     private val privatePath = Regex(
         """(?i)(?:[a-z]:[\\/](?:users|documents and settings)[\\/]|/data/(?:data|user/\d+)/|/storage/emulated/\d+/)[^\s"'<>]+"""
     )
-    private val opaqueValue = Regex("""(?<![A-Za-z0-9_+/=-])[A-Za-z0-9_+/=-]{48,}(?![A-Za-z0-9_+/=-])""")
+    private val opaqueValue = Regex("""(?<![A-Za-z0-9_+/-])[A-Za-z0-9_+/=-]{48,}(?![A-Za-z0-9_+/-])""")
 
     /** Filter output before passing it to UI, disk, or diagnostic exports. */
     fun sanitize(line: String): String {
