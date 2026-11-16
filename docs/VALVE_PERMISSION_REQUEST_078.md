@@ -1,8 +1,20 @@
-# Draft — Steam Lite / AndroidPC request for written guidance from Valve
+# Steam Lite / AndroidPC — request for Valve guidance and submission record
 
-**Status: NOT SENT. No permission or contractual clearance has been obtained.**  
+**Status: SUBMITTED — RESPONSE PENDING. No permission or contractual clearance has been obtained.**  
 **Reviewed:** 2026-11-15. **Target:** the Steam Lite integration proposed for AndroidPC 0.7.8.  
-**Developer decision:** submitting this inquiry is optional. No message will be sent without the developer's explicit choice and action. The absence of a request is not proof of permission, and this draft is not a legal obligation by itself. Do not treat the draft as authorization for a public release.
+**Submission record:** The developer reported confirmation of submission by Steam Support. The ticket contents and authenticated Steam status have **not** been independently checked via this GitHub-only update. The preserved message below is the approved draft, not a proven byte-for-byte copy of the submitted form.
+
+| Field | Value |
+| --- | --- |
+| Channel | Steamworks Support — Steam Distribution (reported) |
+| Date/time | 2026-11-15, 21:48 America/Bogota (reported) |
+| Ticket | `HT-HFDF-M9JW-5VRY` |
+| Official ticket | https://help.steampowered.com/en/wizard/HelpRequest/HT-HFDF-M9JW-5VRY |
+| Confirmation | "Your help request has been submitted to Steam Support." (reported) |
+| Submitted copy | `Valve_AndroidPC_078_Ticket_HT-HFDF-M9JW-5VRY.md` (reported; not attached to this PR) |
+| Valve decision | **PENDING** — submission receipt is not legal authorization |
+
+**Next action:** await Valve's response in **the existing ticket**; do not create a duplicate ticket. Save the exact reply/date and assess its scope (protocol use, distribution, advertising and marks) before changing the release decision. Do not publish or merge the protocol-based feature on the basis of the acknowledgement alone.
 
 ## Proposed official contact route
 
@@ -12,7 +24,7 @@ Steamworks identifies developer support tickets at:
 
 That route may require Steamworks eligibility or account access. It is **not confirmed** that a publishing support ticket can grant protocol-client licensing. If the form is unavailable or the receiving team is not competent to decide this question, ask Valve for the appropriate legal/licensing or technical-policy contact. A support acknowledgement, automated response or silence **does not constitute permission**.
 
-## Message to send (English)
+## Approved English draft (historical; submitted version not independently compared)
 
 **Subject:** Request for written permission or policy guidance — independent Android client using Steam CM, PICS and Steam CDN
 
@@ -68,16 +80,17 @@ Contact: harvey.contact.games@gmail.com
 - [Steamworks contact documentation](https://partner.steamgames.com/doc/help/contact): publishes a developer support ticket route, **not** an express authorization channel for independent client licensing.
 - Code basis: `native/steam-lite/Cargo.toml`, `auth.rs`, `depot.rs`, download pipeline, `SteamLiteSessionVault.kt` and `docs/STEAM_LITE_LEGAL_REVIEW_076.md`. Confirm the description against the exact release candidate before sending.
 
-### Before submitting
+### Submission and follow-up checklist
 
 - [ ] Confirm that the architecture and advertising/distribution statements match the current AndroidPC release candidate.
 - [ ] Confirm the developer name and reply-to address are appropriate; do not link the private AndroidPC GitHub repository to an outside reviewer as if it were public.
 - [ ] Use the official Steamworks support route only if eligible; otherwise request routing through an official Valve channel. Do not treat a community reply as binding permission.
 - [ ] Never attach Steam passwords, session tokens, refresh tokens, Steam Guard QR values, private Steam IDs, API keys, or users' private files.
-- [ ] **Developer choice:** contacting Valve is optional and is **not** an instruction from this audit. Submit only if the developer decides to do so; record the route, date, ticket identifier and verbatim response securely.
+- [x] The developer reported submission and provided Steam's acknowledgement and ticket identifier. **Record awaiting independent authenticated verification.**
+- [ ] Save Valve's eventual reply and compare its exact scope against the submitted architecture.
 - [ ] Verify that all publicly described restrictions remain true in the release candidate: no store search, no unowned-title lookup, no acquisition of licenses and no separate redistribution server.
 - [ ] Ask for explicit scope, product, monetization, permitted communications and any written-authorization conditions if Valve responds affirmatively.
 - [ ] If Valve declines, prohibits, or provides no sufficient authorization, do not deploy the custom CM/PICS/CDN feature; separately assess alternatives, including use of the official Windows Steam client, without presuming those alternatives are automatically approved.
 - [ ] Seek qualified legal advice when necessary. GitHub/Google Play approval and published disclaimers are not a substitute for Valve's contractual authorization.
 
-**Internal publication risk gate: NOT CLEARED.** As a conservative project risk decision, public distribution should not be presented as contractually authorized without adequate evidence. This is **not** a claim that Valve expressly mandates every developer to submit a support ticket, nor a claim of a proven violation. This draft remains unsent and is not a legal opinion.
+**Internal publication risk gate: NOT CLEARED.** As a conservative project risk decision, public distribution should not be presented as contractually authorized without adequate evidence. This is **not** a claim that Valve expressly mandates every developer to submit a support ticket, nor a claim of a proven violation. This submitted-ticket record does not establish authorization and is not a legal opinion.
