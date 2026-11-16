@@ -1,16 +1,13 @@
 package com.harvey.pcruntimeparaandroid.data.telemetry
 
-import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Fase 15 — Telemetría opcional. Eventos anónimos que se recopilan **solo**
- * si el usuario lo acepta en Ajustes, con el objetivo de construir la lista
- * pública de compatibilidad:
- *  - FPS del juego (DXVK/VKD3D, cuándo el log lo expone).
- *  - Consumo de RAM del dispositivo durante la partida.
- *  - Errores capturados de Wine/Box64 (líneas `err:`).
- *  - Compatibilidad (informes de la Fase 11 y resultados de sesión).
+ * Contract for a future, separately approved telemetry backend.
+ * Only numerical aggregate measurements and an allowlisted status are
+ * serializable. Names of games, freeform diagnostics, paths, error text,
+ * engine descriptors and unhashed/hashed user labels must NOT be uploaded.
+ * The 0.7.8 transport is disabled regardless of consent.
  */
 interface TelemetryEvent {
     fun toJson(): JSONObject
@@ -34,8 +31,6 @@ data class GameSessionEvent(
 ) : TelemetryEvent {
     override fun toJson(): JSONObject = JSONObject()
         .put("type", "game_session")
-        .put("game", gameLabel)
-        .put("gameHash", gameHash)
         .put("ok", ok)
         .put("exitCode", exitCode ?: JSONObject.NULL)
         .put("durationMs", durationMs)
@@ -43,9 +38,6 @@ data class GameSessionEvent(
         .put("fpsMax", fpsMax ?: JSONObject.NULL)
         .put("ramUsedPctAvg", ramUsedPctAvg ?: JSONObject.NULL)
         .put("ramUsedPctPeak", ramUsedPctPeak ?: JSONObject.NULL)
-        .put("engine", engineVersions)
-        .put("renderer", renderer ?: "")
-        .put("errors", JSONArray(errors))
         .put("ts", ts)
 }
 
@@ -61,12 +53,8 @@ data class CompatEvent(
 ) : TelemetryEvent {
     override fun toJson(): JSONObject = JSONObject()
         .put("type", "compat_report")
-        .put("game", gameLabel)
-        .put("gameHash", gameHash)
-        .put("version", version)
-        .put("status", status)
-        .put("fps", fps)
-        .put("solution", solution)
+        .put("status", status.takeIf { it in SAFE_STATUSES } ?: "unknown")
+        .put("fps", fps.toIntOrNull()?.takeIf { it in 0..1000 } ?: JSONObject.NULL)
         .put("ts", ts)
 }
 
@@ -78,7 +66,7 @@ data class ErrorEvent(
 ) : TelemetryEvent {
     override fun toJson(): JSONObject = JSONObject()
         .put("type", "error")
-        .put("component", component)
-        .put("message", message.take(500))
         .put("ts", ts)
 }
+// Explicit allowlist: never forward arbitrary text supplied by a user or a game.
+private val SAFE_STATUSES = setOf("WORKS", "PARTIAL", "BROKEN", "UNKNOWN", "SUPPORTED", "UNSUPPORTED")
