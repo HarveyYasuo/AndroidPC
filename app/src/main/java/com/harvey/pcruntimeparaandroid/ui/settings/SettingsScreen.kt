@@ -41,6 +41,8 @@ import com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle
 import com.harvey.pcruntimeparaandroid.data.repo.MAX_CAMERA_SENSITIVITY
 import com.harvey.pcruntimeparaandroid.data.repo.MIN_CAMERA_SENSITIVITY
 import com.harvey.pcruntimeparaandroid.data.repo.ThemeMode
+import com.harvey.pcruntimeparaandroid.ui.AndroidPcLegalLinks
+import com.harvey.pcruntimeparaandroid.ui.openExternal
 import com.harvey.pcruntimeparaandroid.ui.common.findHostActivity
 import com.harvey.pcruntimeparaandroid.ui.common.formatBytes
 
@@ -248,11 +250,21 @@ fun SettingsScreen(
                             )
                         }
                         Text(
-                            text = "El anuncio de inicio solo se muestra si aceptas el consentimiento. " +
-                                "Aquí puedes cambiar tus preferencias cuando quieras.",
+                            text = "AndroidPC incluye Google Mobile Ads y UMP. " +
+                                "Consulta su tratamiento de datos en la política de privacidad " +
+                                "y revisa tus opciones de anuncios cuando estén disponibles.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        TextButton(onClick = {
+                            openExternal(context, AndroidPcLegalLinks.PRIVACY)
+                        }) { Text("Política de privacidad de AndroidPC") }
+                        TextButton(onClick = {
+                            openExternal(context, AndroidPcLegalLinks.TERMS)
+                        }) { Text("Condiciones de uso de AndroidPC") }
+                        TextButton(onClick = {
+                            openExternal(context, AndroidPcLegalLinks.DATA_DELETION)
+                        }) { Text("Gestión y eliminación de datos") }
                         Button(
                             onClick = {
                                 val act = activity ?: return@Button
