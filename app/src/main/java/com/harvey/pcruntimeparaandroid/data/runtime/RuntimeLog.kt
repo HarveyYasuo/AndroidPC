@@ -38,9 +38,12 @@ object RuntimeLog {
         if (line.isBlank()) return ""
         if (line.length > MAX_LOG_LINE_CHARS) return "[linea extensa omitida]"
         val oneLine = line.replace('\n', ' ').replace('\r', ' ').replace('\u0000', ' ')
-        if (sensitiveTerm.containsMatchIn(oneLine)) return "[diagnostico sensible omitido]"
+        // Remove the entire URL first: query strings and QR challenges are
+        // more reliably protected this way than with keyword matching alone.
+        val withoutUrls = url.replace(oneLine, "[URL omitida]")
+        if (sensitiveTerm.containsMatchIn(withoutUrls)) return "[diagnostico sensible omitido]"
         return opaqueValue.replace(
-            privatePath.replace(url.replace(oneLine, "[URL omitida]"), "[ruta privada]"),
+            privatePath.replace(withoutUrls, "[ruta privada]"),
             "[valor opaco omitido]",
         )
     }
