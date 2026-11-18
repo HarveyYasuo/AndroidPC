@@ -24,6 +24,13 @@ if (-not $hasPropertiesFile -and -not $hasEnvironment) {
     throw "Falta la firma de carga: configura keystore.properties o las 4 variables KEYSTORE_*/KEY_*. Nunca se acepta la clave Debug para Release."
 }
 
+# La publicidad real necesita sus propios IDs. Las claves de prueba son
+# válidas para QA, pero no generan ingresos y no son configuración de producción.
+if (-not (Test-Path -LiteralPath (Join-Path $root "ads.properties")) -and
+    -not ($env:ADMOB_APP_ID -and $env:ADMOB_APP_OPEN_UNIT)) {
+    Write-Warning "No hay configuración AdMob propia: la compilación puede usar IDs de prueba. Revisa Ads/Data Safety antes de publicar."
+}
+
 $zipPath = (Resolve-Path -LiteralPath $ArtifactZip -ErrorAction Stop).Path
 $jarsigner = Get-Command "jarsigner" -ErrorAction SilentlyContinue
 if ($null -eq $jarsigner) {
@@ -32,10 +39,9 @@ if ($null -eq $jarsigner) {
 
 # Reutiliza el verificador ARM64 existente sin generar un APK de depuración.
 $installScript = Join-Path $PSScriptRoot "install-steam-lite-artifact.ps1"
+# El script PowerShell lanza excepciones por sí mismo. No consultar un
+# LASTEXITCODE heredado de comandos nativos anteriores (puede ser obsoleto).
 & $installScript -ArtifactZip $zipPath
-if ($LASTEXITCODE -ne 0) {
-    throw "Falló la preparación de Steam Lite ARM64."
-}
 
 Push-Location $root
 try {
