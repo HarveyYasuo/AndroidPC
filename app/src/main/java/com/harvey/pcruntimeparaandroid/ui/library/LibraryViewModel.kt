@@ -145,7 +145,7 @@ class LibraryViewModel(
                     profiles = profiles,
                     activeProfiles = activeProfiles,
                     favoritesFirst = settings.favoritesFirst,
-                    glesRenderer = settings.glesRenderer,
+                    glesRenderer = true, // No reactivar Canvas desde ajustes antiguos.
                     controlsStyle = settings.controlsStyle,
                     bandsAspect = settings.bandsAspect,
                     cameraSensitivity = settings.cameraSensitivity,
