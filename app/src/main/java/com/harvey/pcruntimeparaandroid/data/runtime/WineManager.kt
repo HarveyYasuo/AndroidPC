@@ -626,7 +626,7 @@ class WineManager(
             resolver.wineAndroidMarkerFile(),
             resolver.wlRootfsMarkerFile(),
         )
-        if (files.take(3).any { !it.isFile }) return null
+        if (files.take(2).any { !it.isFile }) return null
         return files.joinToString("|") { file ->
             "${file.absolutePath}:${file.length()}:${file.lastModified()}"
         }
