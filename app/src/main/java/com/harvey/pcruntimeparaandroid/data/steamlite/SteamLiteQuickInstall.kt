@@ -147,7 +147,17 @@ object SteamLiteQuickInstall {
             }
             waitForDepot(
                 appId, depotId, "depot_download", "depot_files_complete", DEPOT_TIMEOUT_MS,
-            )
+            ) { snapshot ->
+                val total = snapshot.depotTotalBytes
+                if (total > 0L) {
+                    val current = (
+                        snapshot.depotExistingBytes + snapshot.depotDownloadedBytes +
+                            snapshot.verifiedBytes
+                    ).coerceAtMost(total)
+                    val percent = (current * 100L / total).toInt()
+                    progress("$prefix: $percent% de archivos verificados/transferidos")
+                }
+            }
         }
 
         progress("Comprobando recibos y preparando instalación…")
@@ -161,7 +171,13 @@ object SteamLiteQuickInstall {
         startWithShortRetry {
             SteamLiteEngine.installationBegin(context, appId, ids, execute = true)
         }
-        return awaitInstallation(appId, "assembled", ASSEMBLY_TIMEOUT_MS)
+        return awaitInstallation(appId, "assembled", ASSEMBLY_TIMEOUT_MS) { snapshot ->
+            if (snapshot.bytesTotal > 0) {
+                val completed = (snapshot.bytesCopied + snapshot.bytesReused)
+                    .coerceAtMost(snapshot.bytesTotal)
+                progress("Ensamblando: ${completed * 100 / snapshot.bytesTotal}%")
+            }
+        }
     }
 
     /** Cancels an in-flight quick install; native verified files are retained. */
@@ -203,12 +219,14 @@ object SteamLiteQuickInstall {
         mode: String,
         done: String,
         timeoutMs: Long,
+        onProgress: (SteamLiteCdnPilotState) -> Unit = {},
     ): SteamLiteCdnPilotState {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         while (SystemClock.elapsedRealtime() < deadline) {
             currentCoroutineContext().ensureActive()
             val snap = withContext(Dispatchers.IO) { SteamLiteEngine.cdnPilotSnapshot() }
             if (snap.appId == appId && snap.depotId == depotId && snap.mode == mode) {
+                onProgress(snap)
                 if (snap.phase == done) return snap
                 if (snap.phase in setOf("error", "paused", "cancelled")) {
                     fail("Descarga depot $depotId", snap.errorCode ?: snap.phase)
@@ -223,12 +241,14 @@ object SteamLiteQuickInstall {
         appId: Long,
         target: String,
         timeoutMs: Long,
+        onProgress: (SteamLiteInstallationState) -> Unit = {},
     ): SteamLiteInstallationState {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         while (SystemClock.elapsedRealtime() < deadline) {
             currentCoroutineContext().ensureActive()
             val snap = withContext(Dispatchers.IO) { SteamLiteEngine.installationSnapshot() }
             if (snap.appId == appId) {
+                onProgress(snap)
                 if (snap.phase == target ||
                     (target == "assembled" && snap.phase == "existing_verified")
                 ) return snap
