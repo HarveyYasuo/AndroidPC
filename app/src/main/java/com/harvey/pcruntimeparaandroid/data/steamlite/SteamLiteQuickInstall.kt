@@ -31,7 +31,7 @@ data class SteamLiteQuickSelection(
                 snapshot.appId == 0L || suggestion.appId != snapshot.appId ||
                 suggestion.status != "proposed" ||
                 suggestion.target != "windows-x64" ||
-                suggestion.language !in setOf("es", "en") ||
+                suggestion.language !in setOf("spanish", "english") ||
                 suggestion.candidateDepotIds.isEmpty() ||
                 suggestion.candidateDepotIds.size > 12 ||
                 suggestion.candidateDepotIds.distinct().size != suggestion.candidateDepotIds.size
