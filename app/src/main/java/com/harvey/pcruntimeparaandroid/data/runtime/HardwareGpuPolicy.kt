@@ -6,6 +6,8 @@ internal enum class HardwareGraphicsApi { VULKAN, OPENGL }
 internal data class VerifiedHardwareGpu(
     val api: HardwareGraphicsApi,
     val deviceName: String,
+    /** The exact hardware ICD proved by the same probe, if manually selected. */
+    val icdPath: String? = null,
 )
 
 /**
@@ -24,8 +26,7 @@ internal object HardwareGpuPolicy {
     private val hardwareVulkanType = setOf(
         "PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU",
         "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU",
-        "PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU",
-        "INTEGRATED_GPU", "DISCRETE_GPU", "VIRTUAL_GPU",
+        "INTEGRATED_GPU", "DISCRETE_GPU",
     )
     private val gpuHeading = Regex("""(?m)^\s*GPU\d+:\s*$""")
     private val attr = Regex("""(?m)^\s*([A-Za-z][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$""")
