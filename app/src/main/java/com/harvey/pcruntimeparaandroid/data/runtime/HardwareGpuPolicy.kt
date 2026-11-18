@@ -72,4 +72,17 @@ internal object HardwareGpuPolicy {
     }
 
     fun rejectSoftwareName(value: String): Boolean = software.containsMatchIn(value)
+
+    /** Don't reject a GPU merely because Vulkan enumerated an unused CPU ICD. */
+    fun softwareRendererSelected(logLine: String): Boolean {
+        if (!software.containsMatchIn(logLine)) return false
+        return listOf(
+            "Creating device:",
+            "Using device:",
+            "Selected device:",
+            "OpenGL renderer",
+            "GL_RENDERER",
+            "renderer string:",
+        ).any { marker -> logLine.contains(marker, ignoreCase = true) }
+    }
 }
