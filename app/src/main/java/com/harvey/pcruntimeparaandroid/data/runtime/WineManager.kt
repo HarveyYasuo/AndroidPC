@@ -490,7 +490,8 @@ class WineManager(
             // wineboot -i ya fue completado en la instalación inicial.
             // No volver a recorrer la resolución del kit y las DLL al iniciar
             // juegos x64 si el marcador persistente de Wine es válido.
-            if (is64Bit && isSharedPrefixInitialized()) 0
+            if (is64Bit && prefixName !in setOf("xserver", "system-setup") &&
+                isSharedPrefixInitialized()) 0
             else createPrefixOnIo(prefixName, is64Bit, onLog)
         }
     }
@@ -634,9 +635,8 @@ class WineManager(
         if (parts.size < 3 || parts[0] != fingerprint) return@runCatching null
         val last = parts[2].toLongOrNull() ?: return@runCatching null
         val age = System.currentTimeMillis() - last
-        if (age < 0 || age > if (parts[1] == "true") 3 * 86_400_000L else 12 * 3_600_000L) {
-            return@runCatching null
-        }
+        val ttlMs = if (parts[1] == "true") 3 * 86_400_000L else 12 * 3_600_000L
+        if (age < 0 || age > ttlMs) return@runCatching null
         when (parts[1]) {
             "true" -> true
             "false" -> false
