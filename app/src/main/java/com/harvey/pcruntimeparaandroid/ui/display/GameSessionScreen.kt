@@ -81,7 +81,7 @@ fun GameSessionScreen(
     log: List<String>,
     message: String?,
     controlLayout: ControlLayout? = null,
-    glesRenderer: Boolean = false,
+    glesRenderer: Boolean = true,
     controlsStyle: com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle =
         com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.NEON,
     cameraSensitivity: Float = com.harvey.pcruntimeparaandroid.data.repo.DEFAULT_CAMERA_SENSITIVITY,
