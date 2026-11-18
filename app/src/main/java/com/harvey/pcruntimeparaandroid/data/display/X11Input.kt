@@ -25,6 +25,12 @@ import java.util.concurrent.RejectedExecutionException
  * clientes (un reset del servidor cerraría las conexiones de Wine y el juego
  * moriría con `BadWindow`). Si la conexión se rompe, [connect] la restaura.
  */
+data class X11TextResult(
+    val sent: Int,
+    val unsupported: Int,
+    val connected: Boolean,
+)
+
 class X11Input(
     private val socketFile: File,
     /** Tamaño de reserva si el servidor no responde a GetGeometry. */
@@ -51,6 +57,8 @@ class X11Input(
     /** keysym X11 -> keycode, consultado al conectar con GetKeyboardMapping. */
     @Volatile
     private var keysymToKeycode: Map<Long, Int> = emptyMap()
+
+    @Volatile private var textKeymap: Map<Long, X11TextKeyStroke> = emptyMap()
 
     /** Tamaño real de pantalla del servidor X (GetGeometry del root). */
     @Volatile
@@ -176,6 +184,9 @@ class X11Input(
                         }
                     }
                     keysymToKeycode = map
+                    textKeymap = X11TextKeymap.decode(
+                        firstKc, kcCount, perKeycode, keysymBytes,
+                    )
                 }
 
                 // Tamaño real del root (fuente fiable; el setup a veces no basta).
@@ -250,6 +261,47 @@ class X11Input(
             return
         }
         fakeInput(if (press) TYPE_KEY_PRESS else TYPE_KEY_RELEASE, keycode, 0, 0, 0)
+    }
+
+    /**
+     * Sends text composed with Android IME to Wine through the Xvfb keyboard
+     * mapping. Does not log or store the input (may contain account details).
+     * Characters missing from the current X11 layout are reported, not guessed.
+     * Call on Dispatchers.IO; each XTEST request can block on the socket.
+     */
+    fun typeText(text: String): X11TextResult {
+        val limited = text.take(160)
+        if (closed || (!ready && !connect()) || !focusGameWindow()) {
+            return X11TextResult(0, limited.length, false)
+        }
+        val shift = keysymToKeycode[0xffe1L] ?: keysymToKeycode[0xffe2L]
+        val mapping = textKeymap
+        var sent = 0
+        var unsupported = 0
+        synchronized(lock) {
+            for (char in limited) {
+                if (!ready) break
+                val symbol = X11TextKeymap.keysym(char)
+                val stroke = symbol?.let { mapping[it] }
+                if (stroke == null || (stroke.shift && shift == null)) {
+                    unsupported++
+                    continue
+                }
+                if (stroke.shift) {
+                    fakeInput(TYPE_KEY_PRESS, shift!!, 0, 0, 0)
+                }
+                try {
+                    fakeInput(TYPE_KEY_PRESS, stroke.keycode, 0, 0, 0)
+                    fakeInput(TYPE_KEY_RELEASE, stroke.keycode, 0, 0, 0)
+                } finally {
+                    if (stroke.shift) {
+                        fakeInput(TYPE_KEY_RELEASE, shift!!, 0, 0, 0)
+                    }
+                }
+                if (ready) sent++
+            }
+        }
+        return X11TextResult(sent, unsupported, ready)
     }
 
     /**
