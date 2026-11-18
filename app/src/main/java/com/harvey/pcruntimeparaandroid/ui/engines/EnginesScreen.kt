@@ -388,37 +388,38 @@ private fun RuntimeGuideCard(
 
             if (gpuTools.ready) {
                 Text(
-                    "Herramientas GPU listas: Vulkan y OpenGL se comprobarán " +
-                        "al iniciar cada juego.",
+                    "Herramientas GPU detectadas. Puedes comprobarlas dentro " +
+                        "de PRoot cuando sea necesario.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
-            } else {
-                Button(
-                    onClick = onPrepareGpuTools,
-                    enabled = !gpuTools.busy && !busy &&
-                        (auto?.isRunning != true || auto?.isDone == true),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(
-                        Icons.Filled.Settings,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        if (gpuTools.busy) "Preparando verificación GPU…"
-                        else "Preparar verificación GPU",
-                    )
-                }
+            }
+            Button(
+                onClick = onPrepareGpuTools,
+                enabled = !gpuTools.busy && !busy &&
+                    (auto?.isRunning != true || auto?.isDone == true),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    Icons.Filled.Settings,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
                 Text(
-                    "Instala vulkaninfo y glxinfo sin reinstalar Wine ni los juegos. " +
-                        "No instala un driver gráfico: solo permite verificar " +
-                        "que Vulkan/OpenGL usen una GPU real.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    when {
+                        gpuTools.busy -> "Preparando verificación GPU…"
+                        gpuTools.ready -> "Comprobar herramientas GPU"
+                        else -> "Preparar verificación GPU"
+                    },
                 )
             }
+            Text(
+                "Instala o repara vulkaninfo y glxinfo sin reinstalar Wine ni juegos. " +
+                    "No instala un controlador gráfico; se seguirá exigiendo GPU real.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             if (gpuTools.busy) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
