@@ -1,3 +1,4 @@
+import java.io.File
 import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -16,7 +17,7 @@ val releaseKeyAlias: String? =
 val releaseKeyPassword: String? =
     keystoreProps.getProperty("keyPassword") ?: System.getenv("KEY_PASSWORD")
 val resolvedReleaseStoreFile = releaseStorePath?.takeIf { it.isNotBlank() }?.let { path ->
-    val configured = java.io.File(path)
+    val configured = File(path)
     if (configured.isAbsolute) configured else rootProject.file(path)
 }
 val hasReleaseKeystore = resolvedReleaseStoreFile?.isFile == true &&
