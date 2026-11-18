@@ -270,7 +270,18 @@ class X11Input(
         }
         if (schedule) {
             try {
-                motionWorker.execute { drainRelativeMotion() }
+                motionWorker.execute {
+                    try {
+                        drainRelativeMotion()
+                    } catch (error: Exception) {
+                        synchronized(motionLock) {
+                            pendingRelX = 0L
+                            pendingRelY = 0L
+                            motionScheduled = false
+                        }
+                        Log.e(TAG, "Fallo del worker de movimiento X11", error)
+                    }
+                }
             } catch (_: RejectedExecutionException) {
                 synchronized(motionLock) {
                     pendingRelX = 0L
