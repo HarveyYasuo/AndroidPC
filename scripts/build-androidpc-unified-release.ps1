@@ -46,8 +46,8 @@ function Find-JarSigner {
         $env:JDK_HOME,
         $env:STUDIO_JDK,
         $env:ANDROID_STUDIO_JDK,
-        (Join-Path $env:ProgramFiles "Android\\Android Studio\\jbr"),
-        (Join-Path $env:LOCALAPPDATA "Programs\\Android Studio\\jbr")
+        (Join-Path $env:ProgramFiles "Android\Android Studio\jbr"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Android Studio\jbr")
     )
     $java = Get-Command "java.exe" -ErrorAction SilentlyContinue
     if ($java -and $java.Source) {
@@ -69,7 +69,7 @@ function Find-JarSigner {
     }
     foreach ($jdkRootCandidate in $homes) {
         if (-not $jdkRootCandidate) { continue }
-        $candidate = Join-Path $jdkRootCandidate "bin\\jarsigner.exe"
+        $candidate = Join-Path $jdkRootCandidate "bin\jarsigner.exe"
         if (Test-Path -LiteralPath $candidate -PathType Leaf) {
             return (Resolve-Path -LiteralPath $candidate).Path
         }
@@ -82,7 +82,7 @@ if (-not $jarsignerPath) {
 }
 # If Java is not configured, let Gradle use the same JDK we found.
 if (-not $env:JAVA_HOME -or
-    -not (Test-Path -LiteralPath (Join-Path $env:JAVA_HOME "bin\\java.exe") -PathType Leaf)) {
+    -not (Test-Path -LiteralPath (Join-Path $env:JAVA_HOME "bin\java.exe") -PathType Leaf)) {
     $env:JAVA_HOME = Split-Path -Parent (Split-Path -Parent $jarsignerPath)
     $env:PATH = (Join-Path $env:JAVA_HOME "bin") + ";" + $env:PATH
 }
