@@ -867,6 +867,31 @@ class WineManager(
         return present("vulkaninfo") && present("glxinfo")
     }
 
+    /** Comprueba permisos/rutas como el juego los verá DENTRO de PRoot. */
+    private suspend fun gpuProbeToolsRunnableInGuest(): Boolean {
+        if (!resolver.rootfsUsable() || !resolver.prootUsable()) return false
+        val env = envFor(null).toMutableMap().apply {
+            put("PATH", "/usr/local/bin:/usr/bin:/bin")
+            remove("LD_PRELOAD")
+        }
+        for (name in listOf("vulkaninfo", "glxinfo")) {
+            val command = prootBase("system-setup", emptyList(), "/").apply {
+                add("/usr/bin/test")
+                add("-x")
+                add("/usr/bin/$name")
+            }
+            val code = try {
+                runner.run(command, env, timeoutMillis = 8_000)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return false
+            }
+            if (code != 0) return false
+        }
+        return true
+    }
+
     /**
      * Actualiza SOLO los diagnósticos GPU de una instalación ya existente.
      *
@@ -881,8 +906,8 @@ class WineManager(
         withContext(Dispatchers.IO) {
             gpuProbeSetupMutex.withLock {
                 val log = teeLog("gpu-probe-setup", onLog)
-                if (gpuProbeToolsInstalled()) {
-                    log("[GPU] vulkaninfo y glxinfo ya estaban instalados.")
+                if (gpuProbeToolsInstalled() && gpuProbeToolsRunnableInGuest()) {
+                    log("[GPU] vulkaninfo y glxinfo ya funcionan dentro del runtime.")
                     return@withLock true
                 }
                 val root = resolver.rootfsDir
@@ -924,7 +949,7 @@ class WineManager(
                     }
                     result = apt(packages, "Reintentando herramientas de GPU…")
                 }
-                val ready = result == 0 && gpuProbeToolsInstalled()
+                val ready = result == 0 && gpuProbeToolsRunnableInGuest()
                 log(
                     if (ready) "[GPU] Herramientas preparadas. Ya puedes probar el juego."
                     else "[GPU] Falló la preparación o faltan ejecutables (código $result)."
