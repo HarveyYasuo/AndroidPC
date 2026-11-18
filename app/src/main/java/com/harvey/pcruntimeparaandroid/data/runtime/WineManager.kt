@@ -44,6 +44,7 @@ class WineManager(
     private val pulseAudio = PulseAudioManager(resolver.context, resolver)
     private val syswow64Mutex = Mutex()
     private val fastPreflightMutex = Mutex()
+    private val gpuProbeSetupMutex = Mutex()
     // La preparación inicial y el lanzamiento pueden solicitar el mismo prefijo.
     // Serializamos wineboot para no corromper su registro ni su directorio.
     private val prefixBootstrapMutex = Mutex()
@@ -850,6 +851,79 @@ class WineManager(
         return copied
     }
 
+    /** Diagnósticos de Vulkan/OpenGL disponibles dentro del RootFS arm64. */
+    fun gpuProbeToolsInstalled(): Boolean {
+        val root = resolver.rootfsDir
+        return File(root, "usr/bin/vulkaninfo").isFile &&
+            File(root, "usr/bin/glxinfo").isFile
+    }
+
+    /**
+     * Actualiza SOLO los diagnósticos GPU de una instalación ya existente.
+     *
+     * Al actualizar desde una versión anterior, el RootFS puede haber sido
+     * instalado antes de añadir vulkan-tools y mesa-utils al plan general.
+     * Este método NO reinstala Wine, RootFS, depots ni prefijos del usuario.
+     *
+     * No convierte un dispositivo por software en GPU: después de instalar,
+     * requireHardwareGpu() mantiene su comprobación estricta de hardware.
+     */
+    suspend fun prepareGpuProbeTools(onLog: (String) -> Unit = {}): Boolean =
+        withContext(Dispatchers.IO) {
+            gpuProbeSetupMutex.withLock {
+                val log = teeLog("gpu-probe-setup", onLog)
+                if (gpuProbeToolsInstalled()) {
+                    log("[GPU] vulkaninfo y glxinfo ya estaban instalados.")
+                    return@withLock true
+                }
+                val root = resolver.rootfsDir
+                if (!resolver.rootfsUsable() || !resolver.prootUsable() ||
+                    !File(root, "usr/bin/apt-get").isFile
+                ) {
+                    log("[GPU] RootFS/PRoot/APT incompleto. Primero prepara el kit.")
+                    return@withLock false
+                }
+                // No borra los bloqueos de dpkg ni modifica repositorios:
+                // una instalación simultánea debe terminar antes de reintentar.
+                val env = envFor(null).toMutableMap().apply {
+                    put("DEBIAN_FRONTEND", "noninteractive")
+                    put("HOME", "/root")
+                    put("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin")
+                    remove("LD_PRELOAD")
+                }
+                suspend fun apt(args: List<String>, description: String): Int {
+                    log("[GPU] $description")
+                    val cmd = prootBase("system-setup", emptyList(), "/").apply {
+                        addAll(args)
+                    }
+                    return runner.run(
+                        cmd, env, timeoutMillis = 240_000,
+                        onLine = log,
+                    )
+                }
+                val packages = listOf(
+                    "apt-get", "install", "-y", "--no-install-recommends",
+                    "vulkan-tools", "mesa-utils",
+                )
+                var result = apt(packages, "Instalando herramientas de diagnóstico…")
+                if (result != 0) {
+                    log("[GPU] APT devolvió $result. Actualizando índices y reintentando una vez.")
+                    val refresh = apt(listOf("apt-get", "update"), "Actualizando repositorios…")
+                    if (refresh != 0) {
+                        log("[GPU] No se pudo actualizar APT (código $refresh).")
+                        return@withLock false
+                    }
+                    result = apt(packages, "Reintentando herramientas de GPU…")
+                }
+                val ready = result == 0 && gpuProbeToolsInstalled()
+                log(
+                    if (ready) "[GPU] Herramientas preparadas. Ya puedes probar el juego."
+                    else "[GPU] Falló la preparación o faltan ejecutables (código $result)."
+                )
+                ready
+            }
+        }
+
     /**
      * Prepara el RootFS instalando las dependencias críticas de Wine x86_64:
      * multiarch (amd64), libc6:amd64 y wine64. Requiere conexión a internet.
@@ -1218,8 +1292,9 @@ class WineManager(
         log("[GPU] Bloqueado: $message")
         throw WineNotReadyException(
             "Juego bloqueado: no se verificó una GPU acelerada dentro de Wine. " +
-                "$message. Prepara herramientas vulkan-tools/mesa-utils y un " +
-                "driver Vulkan/OpenGL real; llvmpipe/lavapipe no están permitidos."
+                "$message. Si faltan vulkaninfo o glxinfo, abre Motores y pulsa " +
+                "«Preparar verificación GPU» (no reinstala Wine). Esto no instala " +
+                "un controlador GPU; llvmpipe/lavapipe continúan bloqueados."
         )
     }
 
