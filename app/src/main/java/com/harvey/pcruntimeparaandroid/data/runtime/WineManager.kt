@@ -1110,10 +1110,22 @@ class WineManager(
             "GPU obligatoria: se ha bloqueado el perfil SOFTWARE. " +
                 "Selecciona Vulkan, OpenGL o Automático."
         )
+        // A D3D game can use Vulkan only if a D3D-to-Vulkan engine exists.
+        // Otherwise Vulkan support alone does NOT prove the game will render
+        // with Vulkan; allow proven OpenGL/WineD3D instead.
+        val hasVulkanTranslation = resolver.pick(RuntimeResolver.dxvkKind) != null ||
+            resolver.pick(RuntimeResolver.vkd3dKind) != null
         val candidates = when (preference) {
             "OPENGL" -> listOf(HardwareGraphicsApi.OPENGL)
-            "VULKAN", "DXVK", "VKD3D" -> listOf(HardwareGraphicsApi.VULKAN)
-            "AUTO" -> listOf(HardwareGraphicsApi.VULKAN, HardwareGraphicsApi.OPENGL)
+            "VULKAN", "DXVK", "VKD3D" -> {
+                if (!hasVulkanTranslation) throw WineNotReadyException(
+                    "Vulkan necesita DXVK o VKD3D instalado para este juego."
+                )
+                listOf(HardwareGraphicsApi.VULKAN)
+            }
+            "AUTO" -> if (hasVulkanTranslation) {
+                listOf(HardwareGraphicsApi.VULKAN, HardwareGraphicsApi.OPENGL)
+            } else listOf(HardwareGraphicsApi.OPENGL)
             else -> throw WineNotReadyException(
                 "GPU obligatoria: modo gráfico no reconocido ($preference)."
             )
@@ -1202,6 +1214,7 @@ class WineManager(
         dllOverrides: List<String>,
         displayConfig: DisplayConfig?,
         onLog: (String) -> Unit,
+        validatedGpu: VerifiedHardwareGpu? = null,
     ): Int {
         runCatching { installer.repairExecutableBits() }
             .onFailure { if (it is CancellationException) throw it }
@@ -1209,6 +1222,8 @@ class WineManager(
         val useHangover = !is64Bit && r.hangoverWine != null
         val name = if (useHangover) "$prefixName-a64" else prefixName
         val log = teeLog(name, onLog)
+        // Both direct runGame() and launchGame() must have the same GPU gate.
+        val selectedGpu = validatedGpu ?: requireHardwareGpu(name, profile?.renderer, log)
         if (!useHangover) r.box64?.let { log(describeBinary("box64", it)) }
         val loader = if (useHangover) r.hangoverWine!! else r.wine64!!
         log(describeBinary("wine", loader))
@@ -1265,7 +1280,6 @@ class WineManager(
                 addAll(args)
             }
         }
-        val selectedGpu = requireHardwareGpu(name, profile?.renderer, log)
         val vulkan = selectedGpu.api == HardwareGraphicsApi.VULKAN
         val dxvkInstalled = resolver.pick(RuntimeResolver.dxvkKind) != null
         val vkd3dInstalled = resolver.pick(RuntimeResolver.vkd3dKind) != null
@@ -1436,6 +1450,10 @@ class WineManager(
         val log = teeLog(effectiveName, onLog)
         val prefixHost = resolver.prefixDir(effectiveName)
 
+        // Block CPU rendering BEFORE the potentially expensive wineboot,
+        // syswow64 repairs, graphics overlays and audio initialization.
+        val verifiedGpu = requireHardwareGpu(effectiveName, profile?.renderer, log)
+
         // 0) RootFS de FEX (solo 64 bits, si FEX está instalado).
         if (is64Bit) runCatching { ensureFexRootfsExtracted(onLog) }
 
@@ -1461,7 +1479,10 @@ class WineManager(
         if (startAudio()) log("[AUDIO] PulseAudio listo (AAudio)") else log("[AUDIO] PulseAudio no arrancó")
 
         // 4) Ejecución
-        return runGame(prefixName, exeHost, args, profile, is64Bit, dllOverrides, displayConfig, onLog)
+        return runGameOnIo(
+            prefixName, exeHost, args, profile, is64Bit,
+            dllOverrides, displayConfig, onLog, verifiedGpu,
+        )
     }
 
     // ------------------------------------------------------------------
