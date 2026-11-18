@@ -490,7 +490,7 @@ class WineManager(
             // wineboot -i ya fue completado en la instalación inicial.
             // No volver a recorrer la resolución del kit y las DLL al iniciar
             // juegos x64 si el marcador persistente de Wine es válido.
-            if (is64Bit && prefixName !in setOf("xserver", "system-setup") &&
+            if (is64Bit && prefixName == RuntimeResolver.SHARED_PREFIX_NAME &&
                 isSharedPrefixInitialized()) 0
             else createPrefixOnIo(prefixName, is64Bit, onLog)
         }
