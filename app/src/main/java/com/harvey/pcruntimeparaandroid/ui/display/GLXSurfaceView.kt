@@ -8,6 +8,7 @@ import android.util.Log
 import android.view.MotionEvent
 import com.harvey.pcruntimeparaandroid.data.display.DisplayConfig
 import com.harvey.pcruntimeparaandroid.data.display.FrameBuffer
+import com.harvey.pcruntimeparaandroid.data.display.PointerDeltaAccumulator
 import com.harvey.pcruntimeparaandroid.data.display.X11Input
 import java.io.File
 import java.nio.ByteBuffer
@@ -205,6 +206,7 @@ class GLXSurfaceView(
     private var downTouchX = 0f
     private var downTouchY = 0f
     private var movedEnough = false
+    private val pointerDelta = PointerDeltaAccumulator()
     private val sensitivity = 1.6f * camSensitivity
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -218,6 +220,7 @@ class GLXSurfaceView(
                 lastTouchX = event.x; lastTouchY = event.y
                 downTouchX = event.x; downTouchY = event.y
                 movedEnough = false
+                pointerDelta.reset()
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!movedEnough &&
@@ -229,8 +232,10 @@ class GLXSurfaceView(
                     lastTouchY = downTouchY
                 }
                 if (movedEnough) {
-                    val dx = ((event.x - lastTouchX) / vw * config.width * sensitivity).toInt()
-                    val dy = ((event.y - lastTouchY) / vh * config.height * sensitivity).toInt()
+                    val (dx, dy) = pointerDelta.accumulate(
+                        (event.x - lastTouchX) / vw * config.width * sensitivity,
+                        (event.y - lastTouchY) / vh * config.height * sensitivity,
+                    )
                     if (dx != 0 || dy != 0) input.moveRel(dx, dy)
                     lastTouchX = event.x; lastTouchY = event.y
                 }

@@ -25,6 +25,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.harvey.pcruntimeparaandroid.data.display.DisplayConfig
 import com.harvey.pcruntimeparaandroid.data.controls.ControlPlacement
 import com.harvey.pcruntimeparaandroid.data.display.FrameBuffer
+import com.harvey.pcruntimeparaandroid.data.display.PointerDeltaAccumulator
 import com.harvey.pcruntimeparaandroid.data.display.X11Input
 import java.io.File
 
@@ -148,6 +149,7 @@ class XSurfaceView(
     private var downTouchX = 0f
     private var downTouchY = 0f
     private var movedEnough = false
+    private val pointerDelta = PointerDeltaAccumulator()
     /** Escala base 1.6 multiplicada por la sensibilidad elegida en Ajustes. */
     private val sensitivity = 1.6f * camSensitivity
 
@@ -175,6 +177,7 @@ class XSurfaceView(
                 downTouchX = event.x
                 downTouchY = event.y
                 movedEnough = false
+                pointerDelta.reset()
             }
             MotionEvent.ACTION_MOVE -> {
                 // Hasta superar el umbral NO se mueve la cámara: así un toque para
@@ -191,8 +194,10 @@ class XSurfaceView(
                     lastTouchY = downTouchY
                 }
                 if (movedEnough) {
-                    val dx = ((event.x - lastTouchX) / dw * config.width * sensitivity).toInt()
-                    val dy = ((event.y - lastTouchY) / dh * config.height * sensitivity).toInt()
+                    val (dx, dy) = pointerDelta.accumulate(
+                        (event.x - lastTouchX) / dw * config.width * sensitivity,
+                        (event.y - lastTouchY) / dh * config.height * sensitivity,
+                    )
                     if (dx != 0 || dy != 0) input.moveRel(dx, dy)
                     lastTouchX = event.x
                     lastTouchY = event.y
