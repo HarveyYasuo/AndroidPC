@@ -1305,7 +1305,17 @@ class WineManager(
             put("DISPLAY", ":0")
         }
         if (fast) fastEnv(name, env)
-        return runner.run(cmd, env, timeoutMillis = -1, onLine = log)
+        // A second line of defense: if the game creates a CPU renderer even
+        // after an apparently successful probe, stop it immediately.
+        // In DXVK, "Found device" can list an unused CPU ICD, so only the
+        // actually selected/created device is considered a fatal regression.
+        return runner.run(
+            cmd,
+            env,
+            timeoutMillis = -1,
+            forbiddenOutput = HardwareGpuPolicy::softwareRendererSelected,
+            onLine = log,
+        )
     }
 
     /**
