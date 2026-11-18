@@ -397,7 +397,7 @@ private fun RuntimeGuideCard(
                 Button(
                     onClick = onPrepareGpuTools,
                     enabled = !gpuTools.busy && !busy &&
-                        (auto?.isRunning != true || auto.isDone),
+                        (auto?.isRunning != true || auto?.isDone == true),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Icon(
