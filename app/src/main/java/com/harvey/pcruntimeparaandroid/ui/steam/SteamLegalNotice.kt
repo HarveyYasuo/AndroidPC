@@ -5,7 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -75,7 +75,7 @@ internal fun SteamLegalNotice() {
                 )) {
                     TextButton(onClick = { openExternal(context, url) }) {
                         Text(label, modifier = Modifier.weight(1f, fill = false))
-                        Icon(Icons.Filled.OpenInNew, contentDescription = "Abrir enlace externo")
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Abrir enlace externo")
                     }
                 }
                 Text(
