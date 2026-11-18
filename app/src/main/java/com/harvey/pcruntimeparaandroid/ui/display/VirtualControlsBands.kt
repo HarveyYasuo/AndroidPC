@@ -563,7 +563,7 @@ private fun TactileMouseArea(
                     }
                     if (!dragged) {
                         input.button(1, true)
-                        Thread.sleep(30)
+                        kotlinx.coroutines.delay(30)
                         input.button(1, false)
                     }
                 }
