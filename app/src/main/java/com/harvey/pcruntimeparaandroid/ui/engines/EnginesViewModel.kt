@@ -479,10 +479,11 @@ class EnginesViewModel(
                     val warmConfig = com.harvey.pcruntimeparaandroid.data.display.DisplayConfig(
                         width = 960, height = 540,
                     )
-                    if (!xServerManager.start(warmConfig)) {
+                    if (!withContext(Dispatchers.IO) { xServerManager.start(warmConfig) }) {
                         throw IllegalStateException("No se pudo iniciar Xvfb para preparar Wine")
                     }
                     try {
+                        val warmStartedAt = android.os.SystemClock.elapsedRealtime()
                         val wineCode = wineManager.createPrefix(
                             RuntimeResolver.SHARED_PREFIX_NAME,
                             is64Bit = true,
@@ -494,6 +495,10 @@ class EnginesViewModel(
                         if (wineCode != 0 || !wineManager.isSharedPrefixInitialized()) {
                             throw IllegalStateException("wineboot no terminó correctamente (código $wineCode)")
                         }
+                        val warmElapsedMs = android.os.SystemClock.elapsedRealtime() - warmStartedAt
+                        _runtimeAuto.update { it?.copy(
+                            log = (it.log + "[WARMUP] wineboot inicial completado en ${warmElapsedMs} ms").takeLast(400),
+                        ) }
                     } finally {
                         xServerManager.stop()
                         // stop() cierra Xvfb de forma asíncrona; dejar que libere
@@ -559,8 +564,10 @@ class EnginesViewModel(
                 if (wineManager.isSharedPrefixInitialized()) {
                     step = "Preparando motores en Wine"
                     _runtimeAuto.update { it?.copy(current = step) }
-                    wineManager.ensureOverlays(RuntimeResolver.SHARED_PREFIX_NAME) { line ->
-                        _runtimeAuto.update { it?.copy(log = (it.log + line).takeLast(400)) }
+                    withContext(Dispatchers.IO) {
+                        wineManager.ensureOverlays(RuntimeResolver.SHARED_PREFIX_NAME) { line ->
+                            _runtimeAuto.update { it?.copy(log = (it.log + line).takeLast(400)) }
+                        }
                     }
                 }
                 _runtimeAuto.update { it?.copy(current = "Instalación completa", log = it.log + "\n\n[✓] TODO EL SISTEMA ESTÁ LISTO", isDone = true) }
