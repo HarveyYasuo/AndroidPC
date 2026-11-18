@@ -36,6 +36,7 @@ import com.harvey.pcruntimeparaandroid.data.controls.ControlBinding
 import com.harvey.pcruntimeparaandroid.data.controls.ControlKind
 import com.harvey.pcruntimeparaandroid.data.controls.ControlLayout
 import com.harvey.pcruntimeparaandroid.data.controls.JoystickMode
+import com.harvey.pcruntimeparaandroid.data.display.PointerDeltaAccumulator
 import com.harvey.pcruntimeparaandroid.data.display.X11Input
 
 /**
@@ -259,6 +260,7 @@ private fun CarbonJoystick(
                 val cy = size.height / 2f
                 val r = size.width / 2f
                 var pressed = setOf<Int>()
+                val joystickDelta = PointerDeltaAccumulator()
 
                 fun apply(o: Offset) {
                     var nx = (o.x - cx) / r
@@ -271,7 +273,8 @@ private fun CarbonJoystick(
                     knob = Offset(nx * r * 0.34f, ny * r * 0.34f)
                     if (c.joystickMode == JoystickMode.RELATIVE) {
                         val s = 12f * cameraSensitivity
-                        input.moveRel((nx * s).toInt(), (ny * s).toInt())
+                        val (dx, dy) = joystickDelta.accumulate(nx * s, ny * s)
+                        if (dx != 0 || dy != 0) input.moveRel(dx, dy)
                     } else {
                         val dz = 0.35f
                         val want = buildSet {
@@ -380,6 +383,7 @@ private fun CarbonTouchpad(c: ControlBinding, input: X11Input, place: Modifier, 
         modifier = place.clip(CircleShape).pointerInput(c.id) {
             awaitEachGesture {
                 val first = awaitFirstDown()
+                val touchDelta = PointerDeltaAccumulator()
                 Thread({ input.focusGameWindow() }, "xfocus").start()
                 last = first.position
                 down = first.position
@@ -395,8 +399,10 @@ private fun CarbonTouchpad(c: ControlBinding, input: X11Input, place: Modifier, 
                         last = down
                     }
                     if (moved) {
-                        val dx = ((position.x - last.x) * sensitivity).toInt()
-                        val dy = ((position.y - last.y) * sensitivity).toInt()
+                        val (dx, dy) = touchDelta.accumulate(
+                            (position.x - last.x) * sensitivity,
+                            (position.y - last.y) * sensitivity,
+                        )
                         if (dx != 0 || dy != 0) input.moveRel(dx, dy)
                         last = position
                     }
@@ -404,7 +410,7 @@ private fun CarbonTouchpad(c: ControlBinding, input: X11Input, place: Modifier, 
                 }
                 if (!moved) {
                     input.button(1, true)
-                    Thread.sleep(30)
+                    kotlinx.coroutines.delay(30)
                     input.button(1, false)
                 }
             }

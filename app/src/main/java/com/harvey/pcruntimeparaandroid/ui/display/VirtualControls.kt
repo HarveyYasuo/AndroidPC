@@ -35,6 +35,7 @@ import com.harvey.pcruntimeparaandroid.data.controls.ControlBinding
 import com.harvey.pcruntimeparaandroid.data.controls.ControlKind
 import com.harvey.pcruntimeparaandroid.data.controls.ControlLayout
 import com.harvey.pcruntimeparaandroid.data.controls.JoystickMode
+import com.harvey.pcruntimeparaandroid.data.display.PointerDeltaAccumulator
 import com.harvey.pcruntimeparaandroid.data.display.X11Input
 
 /** VK de Windows usados por defecto. */
@@ -224,6 +225,7 @@ private fun JoystickControl(
                     val cy = size.height / 2f
                     val r = size.width / 2f
                     var pressed = setOf<Int>()
+                    val joystickDelta = PointerDeltaAccumulator()
 
                     fun apply(o: Offset) {
                         var nx = (o.x - cx) / r
@@ -233,7 +235,8 @@ private fun JoystickControl(
                         knob = Offset(nx * r * 0.4f, ny * r * 0.4f)
                         if (c.joystickMode == JoystickMode.RELATIVE) {
                             val s = 12f * cameraSensitivity
-                            input.moveRel((nx * s).toInt(), (ny * s).toInt())
+                            val (dx, dy) = joystickDelta.accumulate(nx * s, ny * s)
+                            if (dx != 0 || dy != 0) input.moveRel(dx, dy)
                         } else {
                             val dz = 0.35f
                             val want = buildSet {
