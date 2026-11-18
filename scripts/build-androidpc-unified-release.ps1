@@ -67,9 +67,9 @@ function Find-JarSigner {
                 ForEach-Object { $_.FullName })
         }
     }
-    foreach ($home in $homes) {
-        if (-not $home) { continue }
-        $candidate = Join-Path $home "bin\\jarsigner.exe"
+    foreach ($jdkRootCandidate in $homes) {
+        if (-not $jdkRootCandidate) { continue }
+        $candidate = Join-Path $jdkRootCandidate "bin\\jarsigner.exe"
         if (Test-Path -LiteralPath $candidate -PathType Leaf) {
             return (Resolve-Path -LiteralPath $candidate).Path
         }
