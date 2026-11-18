@@ -4,6 +4,8 @@ import com.harvey.pcruntimeparaandroid.data.audio.PulseAudioManager
 import com.harvey.pcruntimeparaandroid.data.db.GameProfileEntity
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteLibraryPolicy
 import com.harvey.pcruntimeparaandroid.data.display.DisplayConfig
+import com.harvey.pcruntimeparaandroid.data.device.DeviceDetector
+import com.harvey.pcruntimeparaandroid.data.device.GpuFamily
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -1109,6 +1111,16 @@ class WineManager(
         if (preference == "SOFTWARE") throw WineNotReadyException(
             "GPU obligatoria: se ha bloqueado el perfil SOFTWARE. " +
                 "Selecciona Vulkan, OpenGL o Automático."
+        )
+        // The Android presentation surface is GLES; verify it has a real
+        // EGL renderer too. OS Vulkan support alone is not proof of guest GPU.
+        val hostGpu = DeviceDetector(resolver.context).detect().gpu
+        if (hostGpu?.renderer.isNullOrBlank() ||
+            hostGpu?.family == GpuFamily.SOFTWARE ||
+            HardwareGpuPolicy.rejectSoftwareName(hostGpu?.renderer.orEmpty())
+        ) throw WineNotReadyException(
+            "GPU obligatoria: Android EGL/GLES no identificó una GPU de " +
+                "presentación acelerada. No se inicia el juego."
         )
         // A D3D game can use Vulkan only if a D3D-to-Vulkan engine exists.
         // Otherwise Vulkan support alone does NOT prove the game will render
