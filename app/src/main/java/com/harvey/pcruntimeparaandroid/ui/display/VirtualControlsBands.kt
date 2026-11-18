@@ -43,6 +43,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.harvey.pcruntimeparaandroid.data.controls.CONTROL_MOUSE_LEFT
@@ -244,26 +245,33 @@ private fun TactileButton(
         ) {
             Bezel(Color(0x4DFFFFFF), Color(0x8C000000))
             when {
-                // Barra ancha (Space): leyenda a la izquierda, tecla al centro y código a la derecha.
-                isBar && isWide -> Row(
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("⎵ JUMP / DODGE", style = captionStyle(Cyan.copy(alpha = 0.75f)))
-                    Spacer(Modifier.weight(1f))
-                    Text(control.label, style = labelStyle(13))
-                    Spacer(Modifier.weight(1f))
-                    Text("0x20", style = captionStyle(Slate))
-                }
+                // Barra ancha: mostrar la tecla que configuró el usuario,
+                // no un código hexadecimal ni una acción específica del juego.
+                isBar && isWide -> Text(
+                    text = "⎵  " + control.label.ifBlank { "Espacio" },
+                    style = labelStyle(12),
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                )
                 // Clics de ratón: etiqueta + subtítulo del spec.
                 isLeftClick || isRightClick -> Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Text(control.label, style = labelStyle(11), textAlign = TextAlign.Center)
                     Text(
-                        if (isLeftClick) "ATAQUE P." else "HABILIDAD",
-                        style = captionStyle(if (isLeftClick) Cyan else Amber),
+                        control.label,
+                        style = labelStyle(10),
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        if (isLeftClick) "Ataque" else "Acción",
+                        style = captionStyle(if (isLeftClick) Cyan else Amber, 8),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 else -> Text(control.label, style = labelStyle(14), textAlign = TextAlign.Center)

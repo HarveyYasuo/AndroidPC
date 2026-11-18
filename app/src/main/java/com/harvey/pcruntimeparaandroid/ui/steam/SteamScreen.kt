@@ -149,12 +149,12 @@ fun SteamScreen(
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                     )
-                    Text("Juegos desde Steam", style = MaterialTheme.typography.titleLarge)
+                    Text("Steam Lite · Biblioteca", style = MaterialTheme.typography.titleLarge)
                 }
                 Text(
-                    "Accede a tus juegos, consulta depots y administra instalaciones " +
-                        "verificadas. Para jugar, utiliza la biblioteca y el runtime " +
-                        "que ya tiene AndroidPC.",
+                    "Tus juegos de Steam y AndroidPC, juntos en una sola biblioteca. " +
+                        "Consulta tus títulos, descarga los archivos autorizados " +
+                        "y ejecútalos con el runtime Wine/Box64 de AndroidPC.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Surface(

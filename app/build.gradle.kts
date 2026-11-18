@@ -2,8 +2,7 @@ import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 // Firma release: lee keystore.properties (ignorado por git) o variables de
-// entorno. Si no hay datos válidos, cae a la clave de debug para no romper el
-// build local.
+// entorno. Una compilación para Google Play NUNCA usa una clave de depuración.
 val keystoreProps = Properties().apply {
     val f = rootProject.file("keystore.properties")
     if (f.exists()) f.inputStream().use { load(it) }
@@ -16,10 +15,14 @@ val releaseKeyAlias: String? =
     keystoreProps.getProperty("keyAlias") ?: System.getenv("KEY_ALIAS")
 val releaseKeyPassword: String? =
     keystoreProps.getProperty("keyPassword") ?: System.getenv("KEY_PASSWORD")
-val hasReleaseKeystore = !releaseStorePath.isNullOrBlank() &&
+val resolvedReleaseStoreFile = releaseStorePath?.takeIf { it.isNotBlank() }?.let { path ->
+    val configured = java.io.File(path)
+    if (configured.isAbsolute) configured else rootProject.file(path)
+}
+val hasReleaseKeystore = resolvedReleaseStoreFile?.isFile == true &&
     !releaseStorePassword.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
-    file(releaseStorePath).exists()
+    !releaseKeyPassword.isNullOrBlank()
 
 // Anuncios (AdMob): IDs en `ads.properties` (ignorado por git) o variables de
 // entorno. Si no hay datos, se usan los IDs de PRUEBA de Google, que muestran
@@ -88,11 +91,12 @@ android {
         // (PRoot/Box64/Xvfb) empaquetados en jniLibs y bindeados a /usr/bin, y
         // (2) Wine 10.10 recompilado (fallback anónimo en virtual.c). Ver docs.
         targetSdk = 36
-        versionCode = 16
-        versionName = "0.3.5"
-        // Recomendador de motores con DeepSeek: una sola llamada por dispositivo.
-        // La clave vive en `deepseek.properties` (no versionado) o en el entorno.
-        buildConfigField("String", "DEEPSEEK_API_KEY", "\"${deepseekSecret("DEEPSEEK_API_KEY")}\"")
+        // Candidata unificada: mismo applicationId e instalaciones Steam Lite existentes.
+        versionCode = 17
+        versionName = "0.8.0-rc1"
+        // No distribuir secretos de proveedor IA en DEX/BuildConfig.
+        // Sin clave, EngineAdvisor usa la recomendación local (sin peticiones).
+        buildConfigField("String", "DEEPSEEK_API_KEY", "\"\"")
         buildConfigField(
             "String",
             "DEEPSEEK_BASE_URL",
@@ -120,7 +124,7 @@ android {
     signingConfigs {
         create("release") {
             if (hasReleaseKeystore) {
-                storeFile = file(releaseStorePath!!)
+                storeFile = resolvedReleaseStoreFile!!
                 storePassword = releaseStorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword
@@ -130,18 +134,16 @@ android {
 
     buildTypes {
         debug {
-            // Id propio para poder instalar en paralelo a la versión de Play
-            // (firmada por Google, no sobrescribible por sideload).
+            // Las pruebas Debug conservan el identificador de desarrollo previo.
             applicationIdSuffix = ".debug"
+            // Solo para desarrollo local: NUNCA incluir la clave en Release/Benchmark.
+            buildConfigField("String", "DEEPSEEK_API_KEY", "\"${deepseekSecret("DEEPSEEK_API_KEY")}\"")
         }
         release {
-            // Con keystore propia (`keystore.properties`) firma con ella; si no,
-            // cae a la clave de debug para poder instalar y medir en local.
-            signingConfig = if (hasReleaseKeystore) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            // Fail closed: jamás firmar un lanzamiento público con debug.
+            // El script build-androidpc-unified-release.ps1 exige keystore y
+            // verifica la firma del AAB antes de considerarlo publicable.
+            signingConfig = if (hasReleaseKeystore) signingConfigs.getByName("release") else null
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -156,6 +158,7 @@ android {
             initWith(getByName("release"))
             applicationIdSuffix = ".debug"
             signingConfig = signingConfigs.getByName("debug")
+            buildConfigField("String", "DEEPSEEK_API_KEY", "\"\"")
             isDebuggable = false
             // Dependencies which only publish release/debug variants can resolve.
             matchingFallbacks += listOf("release", "debug")

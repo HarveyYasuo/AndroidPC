@@ -112,7 +112,7 @@ fun SettingsScreen(
                             }
                         }
                         Text(
-                            text = "El estilo es solo visual: las teclas y el mapeo no cambian.",
+                            text = "El modo define la presentación; las asignaciones y perfiles guardados se conservan.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
