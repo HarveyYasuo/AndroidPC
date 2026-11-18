@@ -1125,17 +1125,23 @@ class WineManager(
         // A D3D game can use Vulkan only if a D3D-to-Vulkan engine exists.
         // Otherwise Vulkan support alone does NOT prove the game will render
         // with Vulkan; allow proven OpenGL/WineD3D instead.
-        val hasVulkanTranslation = resolver.pick(RuntimeResolver.dxvkKind) != null ||
-            resolver.pick(RuntimeResolver.vkd3dKind) != null
+        val dxvkReady = resolver.pick(RuntimeResolver.dxvkKind) != null
+        val vkd3dReady = resolver.pick(RuntimeResolver.vkd3dKind) != null
         val candidates = when (preference) {
             "OPENGL" -> listOf(HardwareGraphicsApi.OPENGL)
-            "VULKAN", "DXVK", "VKD3D" -> {
-                if (!hasVulkanTranslation) throw WineNotReadyException(
-                    "Vulkan necesita DXVK o VKD3D instalado para este juego."
+            "DXVK", "VULKAN" -> {
+                if (!dxvkReady) throw WineNotReadyException(
+                    "Vulkan/DXVK requiere que instales DXVK antes de iniciar el juego."
                 )
                 listOf(HardwareGraphicsApi.VULKAN)
             }
-            "AUTO" -> if (hasVulkanTranslation) {
+            "VKD3D" -> {
+                if (!vkd3dReady) throw WineNotReadyException(
+                    "Vulkan/VKD3D requiere que instales VKD3D antes de iniciar el juego."
+                )
+                listOf(HardwareGraphicsApi.VULKAN)
+            }
+            "AUTO" -> if (dxvkReady) {
                 listOf(HardwareGraphicsApi.VULKAN, HardwareGraphicsApi.OPENGL)
             } else listOf(HardwareGraphicsApi.OPENGL)
             else -> throw WineNotReadyException(
