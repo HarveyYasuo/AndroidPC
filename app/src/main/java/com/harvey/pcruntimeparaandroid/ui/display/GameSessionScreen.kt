@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -102,6 +103,10 @@ fun GameSessionScreen(
     // Controles en pantalla (se pueden ocultar) y su panel de ajuste rápido.
     var controlsVisible by remember { mutableStateOf(true) }
     var showControlsConfig by remember { mutableStateOf(false) }
+    var showKeyboard by remember { mutableStateOf(false) }
+    LaunchedEffect(hidden) {
+        if (hidden) showKeyboard = false
+    }
 
     // La sesión de juego gira a horizontal automáticamente. Al minimizar o salir
     // se vuelve a la orientación del sensor (la biblioteca queda en vertical).
@@ -116,7 +121,7 @@ fun GameSessionScreen(
     }
 
     // "Atrás" no debe cerrar la app (mataría el juego): minimiza la sesión.
-    if (!hidden) BackHandler { onMinimize() }
+    if (!hidden) BackHandler(enabled = !showKeyboard && !showControlsConfig) { onMinimize() }
 
     // Inyector X compartido por la superficie de vídeo y los controles. Es de la
     // SESIÓN: se mantiene conectado aunque la sesión se minimice porque hace de
@@ -281,6 +286,16 @@ fun GameSessionScreen(
                     tint = if (controlsVisible) Color(0xFF22C55E) else Color.White,
                 )
             }
+            IconButton(
+                onClick = { showKeyboard = true },
+                enabled = input?.ready == true,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Keyboard,
+                    contentDescription = "Abrir teclado de Android para Wine",
+                    tint = Color.White,
+                )
+            }
             IconButton(onClick = { showLog = !showLog }) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.List,
@@ -309,6 +324,13 @@ fun GameSessionScreen(
                     tint = Color.White,
                 )
             }
+        }
+
+        if (showKeyboard && input != null) {
+            GameKeyboardDialog(
+                input = input,
+                onDismiss = { showKeyboard = false },
+            )
         }
 
         // Ajuste rápido de controles **sin salir de la partida**: el estilo cambia
