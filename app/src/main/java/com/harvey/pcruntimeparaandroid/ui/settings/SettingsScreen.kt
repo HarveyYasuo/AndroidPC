@@ -242,13 +242,11 @@ fun SettingsScreen(
                             checked = settings.autoScanOnStart,
                             onCheckedChange = viewModel::setAutoScan,
                         )
-                        SwitchRow(
-                            title = "Renderer GLES (experimental)",
-                            subtitle = "Sube el frame a una textura GPU en vez de pintarlo por software. " +
-                                "Medido en este dispositivo: mismo coste total, por eso está desactivado. " +
-                                "Actívalo solo para comparar.",
-                            checked = settings.glesRenderer,
-                            onCheckedChange = viewModel::setGlesRenderer,
+                        Text(
+                            "Presentación GLES por GPU obligatoria durante el juego. " +
+                                "Si no se verifica una GPU acelerada, AndroidPC bloqueará " +
+                                "el lanzamiento en vez de utilizar Canvas por software.",
+                            style = MaterialTheme.typography.bodySmall,
                         )
                     }
                 }
