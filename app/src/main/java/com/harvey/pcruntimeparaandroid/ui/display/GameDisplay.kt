@@ -49,8 +49,8 @@ fun GameDisplay(
     framebuffer: File,
     input: X11Input,
     modifier: Modifier = Modifier,
-    /** Renderer GLES experimental (medido sin mejora neta; software por defecto). */
-    gles: Boolean = false,
+    /** Renderer GLES/GPU por defecto; no se usa software en sesiones reales. */
+    gles: Boolean = true,
     /** Multiplicador de sensibilidad del táctil (cámara). */
     cameraSensitivity: Float = com.harvey.pcruntimeparaandroid.data.repo.DEFAULT_CAMERA_SENSITIVITY,
     /** Modo marco: porcentaje de alto disponible al renderizar (null = legacy). */
