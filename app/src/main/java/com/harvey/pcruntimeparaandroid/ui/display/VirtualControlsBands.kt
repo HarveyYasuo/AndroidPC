@@ -571,9 +571,14 @@ private fun TactileMouseArea(
                         change.consume()
                     }
                     if (!dragged) {
-                        input.button(1, true)
-                        kotlinx.coroutines.delay(30)
-                        input.button(1, false)
+                        clickScope.launch {
+                            input.button(1, true)
+                            try {
+                                kotlinx.coroutines.delay(30)
+                            } finally {
+                                input.button(1, false)
+                            }
+                        }
                     }
                 }
             },
