@@ -966,6 +966,9 @@ class WineManager(
                 "libxkbcommon0", "libegl1", "libgles2", "libgl1", "libglx-mesa0",
                 "libgl1-mesa-dri", "libgbm1", "libvulkan1", "mesa-vulkan-drivers",
                 "libfreetype6", "libfontconfig1", "squashfs-tools",
+                // Diagnóstico obligatorio de GPU en el invitado (antes de Wine).
+                // Vulkan/OpenGL no se consideran acelerados sin una prueba real.
+                "vulkan-tools", "mesa-utils",
                 // NO se instala el paquete `xvfb`: `/usr/bin/Xvfb` es un bind de
                 // PRoot (nuestro libxvfb.so) y dpkg falla al intentar reemplazarlo
                 // ("unable to make backup link ... Operation not permitted").
