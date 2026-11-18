@@ -1,4 +1,4 @@
-# AndroidPC + Steam Lite: build one Play-compatible signed AAB and release APK.
+﻿# AndroidPC + Steam Lite: build one Play-compatible signed AAB and release APK.
 # This script NEVER uninstalls the application, never changes its applicationId,
 # and refuses to produce a publishable artifact without explicit release signing.
 [CmdletBinding()]
@@ -32,10 +32,61 @@ if (-not (Test-Path -LiteralPath (Join-Path $root "ads.properties")) -and
 }
 
 $zipPath = (Resolve-Path -LiteralPath $ArtifactZip -ErrorAction Stop).Path
-$jarsigner = Get-Command "jarsigner" -ErrorAction SilentlyContinue
-if ($null -eq $jarsigner) {
-    throw "No se encontró jarsigner del JDK. Configura JAVA_HOME/PATH antes de generar el AAB."
+# Resolve JDK tools even when Android Studio's bundled JBR is not in PATH.
+# A Java runtime alone is not sufficient: release signing needs jarsigner.exe.
+function Find-JarSigner {
+    $command = Get-Command "jarsigner.exe" -ErrorAction SilentlyContinue
+    if ($command -and $command.Source -and
+        (Test-Path -LiteralPath $command.Source -PathType Leaf)) {
+        return $command.Source
+    }
+
+    $homes = @(
+        $env:JAVA_HOME,
+        $env:JDK_HOME,
+        $env:STUDIO_JDK,
+        $env:ANDROID_STUDIO_JDK,
+        (Join-Path $env:ProgramFiles "Android\\Android Studio\\jbr"),
+        (Join-Path $env:LOCALAPPDATA "Programs\\Android Studio\\jbr")
+    )
+    $java = Get-Command "java.exe" -ErrorAction SilentlyContinue
+    if ($java -and $java.Source) {
+        $homes += (Split-Path -Parent (Split-Path -Parent $java.Source))
+    }
+    $vendors = @(
+        (Join-Path $env:ProgramFiles "Java"),
+        (Join-Path $env:ProgramFiles "Eclipse Adoptium"),
+        (Join-Path $env:ProgramFiles "Microsoft"),
+        (Join-Path $env:ProgramFiles "Amazon Corretto"),
+        (Join-Path $env:ProgramFiles "Zulu")
+    )
+    foreach ($vendor in $vendors) {
+        if (Test-Path -LiteralPath $vendor -PathType Container) {
+            $homes += @(Get-ChildItem -LiteralPath $vendor -Directory -ErrorAction SilentlyContinue |
+                Sort-Object Name -Descending |
+                ForEach-Object { $_.FullName })
+        }
+    }
+    foreach ($home in $homes) {
+        if (-not $home) { continue }
+        $candidate = Join-Path $home "bin\\jarsigner.exe"
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            return (Resolve-Path -LiteralPath $candidate).Path
+        }
+    }
+    return $null
 }
+$jarsignerPath = Find-JarSigner
+if (-not $jarsignerPath) {
+    throw "No se encontro jarsigner.exe. Instala un JDK, o configura JAVA_HOME con la carpeta del JDK (no la carpeta bin)."
+}
+# If Java is not configured, let Gradle use the same JDK we found.
+if (-not $env:JAVA_HOME -or
+    -not (Test-Path -LiteralPath (Join-Path $env:JAVA_HOME "bin\\java.exe") -PathType Leaf)) {
+    $env:JAVA_HOME = Split-Path -Parent (Split-Path -Parent $jarsignerPath)
+    $env:PATH = (Join-Path $env:JAVA_HOME "bin") + ";" + $env:PATH
+}
+Write-Host "[JDK] jarsigner: $jarsignerPath"
 
 # Reutiliza el verificador ARM64 existente sin generar un APK de depuración.
 $installScript = Join-Path $PSScriptRoot "install-steam-lite-artifact.ps1"
@@ -76,7 +127,7 @@ try {
 } finally {
     $archive.Dispose()
 }
-& $jarsigner.Source "-verify" $bundle
+& $jarsignerPath "-verify" $bundle
 if ($LASTEXITCODE -ne 0) {
     throw "La verificación de firma del AAB falló. No subir a Google Play."
 }
