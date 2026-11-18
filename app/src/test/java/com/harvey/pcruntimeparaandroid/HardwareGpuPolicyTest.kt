@@ -27,6 +27,37 @@ GPU0:
         assertEquals("Adreno (TM) 740", result?.deviceName)
     }
 
+    @Test fun rejectsVirtualGpuWithoutProofOfPhysicalHardware() {
+        val log = """GPU0:
+    deviceType = PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU
+    deviceName = Generic VirtIO
+    driverName = virtual"""
+        assertNull(HardwareGpuPolicy.vulkan(log, 0))
+    }
+
+    @Test fun findsRealHardwareEvenWhenUnusedCpuIcdIsListedFirst() {
+        val log = """GPU0:
+    deviceType = PHYSICAL_DEVICE_TYPE_CPU
+    deviceName = llvmpipe (LLVM 20)
+    driverName = llvmpipe
+GPU1:
+    deviceType = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+    deviceName = Mali-G78
+    driverName = PanVK"""
+        assertEquals("Mali-G78", HardwareGpuPolicy.vulkan(log, 0)?.deviceName)
+    }
+
+    @Test fun rejectsActualCpuDeviceButNotItsEnumeration() {
+        assertEquals(
+            true,
+            HardwareGpuPolicy.softwareRendererSelected("info: Creating device: llvmpipe"),
+        )
+        assertEquals(
+            false,
+            HardwareGpuPolicy.softwareRendererSelected("info: Found device: llvmpipe"),
+        )
+    }
+
     @Test fun rejectsSoftwareDisguisedAsGpu() {
         val log = """GPU0:
     deviceType = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
