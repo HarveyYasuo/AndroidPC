@@ -853,9 +853,18 @@ class WineManager(
 
     /** Diagnósticos de Vulkan/OpenGL disponibles dentro del RootFS arm64. */
     fun gpuProbeToolsInstalled(): Boolean {
+        // glxinfo en Ubuntu puede ser un symlink a glxinfo.aarch64-linux-gnu.
+        // Un symlink absoluto resuelto desde Android podría parecer inexistente,
+        // aunque dentro de PRoot sí funcione. La comprobación definitiva de
+        // ejecutabilidad se realiza al ejecutar el sondeo en el guest.
         val root = resolver.rootfsDir
-        return File(root, "usr/bin/vulkaninfo").isFile &&
-            File(root, "usr/bin/glxinfo").isFile
+        fun present(name: String): Boolean {
+            val path = File(root, "usr/bin/$name")
+            return path.isFile || runCatching {
+                java.nio.file.Files.isSymbolicLink(path.toPath())
+            }.getOrDefault(false)
+        }
+        return present("vulkaninfo") && present("glxinfo")
     }
 
     /**
@@ -1222,7 +1231,6 @@ class WineManager(
                 "GPU obligatoria: modo gráfico no reconocido ($preference)."
             )
         }
-        val root = resolver.rootfsDir
         val candidatesText = mutableListOf<String>()
         for (api in candidates) {
             coroutineContext.ensureActive()
@@ -1230,11 +1238,8 @@ class WineManager(
                 HardwareGraphicsApi.VULKAN -> "vulkaninfo"
                 HardwareGraphicsApi.OPENGL -> "glxinfo"
             }
-            val program = File(root, "usr/bin/$tool")
-            if (!program.isFile) {
-                candidatesText += "$tool ausente"
-                continue
-            }
+            // No usar File.isFile aquí: las rutas absolutas de symlinks
+            // pueden resolverse solo dentro del guest PRoot.
             // Try an installed hardware engine first, then the system loader.
             // The result records the exact ICD that actually passed the probe;
             // a failed candidate must never be silently forced into game env.
@@ -1285,7 +1290,13 @@ class WineManager(
                     log("[GPU] ${selected.api}: ${selected.deviceName} (hardware verificado)")
                     return selected
                 }
-                candidatesText += "$tool: GPU no confirmada (código $code)"
+                val missing = code != 0 && (
+                    output.contains("No such file or directory", ignoreCase = true) ||
+                        output.contains("not found", ignoreCase = true)
+                    )
+                candidatesText += if (missing) {
+                    "$tool no disponible o no ejecutable dentro de PRoot"
+                } else "$tool: GPU no confirmada (código $code)"
             }
         }
         val message = candidatesText.joinToString("; ")
