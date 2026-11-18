@@ -93,8 +93,8 @@ android {
         // (2) Wine 10.10 recompilado (fallback anónimo en virtual.c). Ver docs.
         targetSdk = 36
         // Candidata unificada: mismo applicationId e instalaciones Steam Lite existentes.
-        versionCode = 19
-        versionName = "0.8.0-rc3"
+        versionCode = 20
+        versionName = "0.8.0-rc4"
         // No distribuir secretos de proveedor IA en DEX/BuildConfig.
         // Sin clave, EngineAdvisor usa la recomendación local (sin peticiones).
         buildConfigField("String", "DEEPSEEK_API_KEY", "\"\"")
