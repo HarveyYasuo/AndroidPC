@@ -1,3 +1,5 @@
+> **Actualización:** existe la candidata posterior `0.8.0-rc2` (versionCode 18), con preparación Wine y mouse optimizado. Ver [ANDROIDPC_STARTUP_POINTER_081.md](ANDROIDPC_STARTUP_POINTER_081.md). Este documento describe el estado previo `0.8.0-rc1`.
+
 # AndroidPC 0.8.0-rc1 — candidata unificada para Google Play
 
 **Estado: CANDIDATA, NO CERTIFICADA.**
