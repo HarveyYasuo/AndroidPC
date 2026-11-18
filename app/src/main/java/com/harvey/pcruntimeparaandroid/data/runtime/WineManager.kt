@@ -46,13 +46,17 @@ class WineManager(
     // Serializamos wineboot para no corromper su registro ni su directorio.
     private val prefixBootstrapMutex = Mutex()
 
-    /** El prefijo común ya pasó wineboot con el backend x64 y se puede reutilizar. */
-    fun isSharedPrefixInitialized(): Boolean {
-        val dir = resolver.prefixDir(RuntimeResolver.SHARED_PREFIX_NAME)
-        val backend = File(dir, ".wine-backend")
+    /** Prefijo existente marcado como completo con el backend indicado. */
+    private fun isPrefixInitialized(prefixName: String, backend: String): Boolean {
+        val dir = resolver.prefixDir(prefixName)
+        val marker = File(dir, ".wine-backend")
         return File(dir, "drive_c").isDirectory &&
-            runCatching { backend.readText().trim() == "x64" }.getOrDefault(false)
+            runCatching { marker.readText().trim() == backend }.getOrDefault(false)
     }
+
+    /** El prefijo compartido ya pasó wineboot con el backend x64. */
+    fun isSharedPrefixInitialized(): Boolean =
+        isPrefixInitialized(RuntimeResolver.SHARED_PREFIX_NAME, "x64")
 
     /** Nunca convertir ni borrar automáticamente un prefijo activo de otro backend. */
     fun hasOtherSharedPrefixBackend(): Boolean {
@@ -487,11 +491,10 @@ class WineManager(
         onLog: (String) -> Unit = {},
     ): Int = withContext(Dispatchers.IO) {
         prefixBootstrapMutex.withLock {
-            // wineboot -i ya fue completado en la instalación inicial.
-            // No volver a recorrer la resolución del kit y las DLL al iniciar
-            // juegos x64 si el marcador persistente de Wine es válido.
-            if (is64Bit && prefixName == RuntimeResolver.SHARED_PREFIX_NAME &&
-                isSharedPrefixInitialized()) 0
+            // Cada juego/perfil tiene su propio prefijo. Evitar los sondeos
+            // de Wine en los prefijos x64 YA inicializados; nunca confundirlos
+            // con el prefijo global ni saltarse wineboot para un prefijo nuevo.
+            if (is64Bit && isPrefixInitialized(prefixName, "x64")) 0
             else createPrefixOnIo(prefixName, is64Bit, onLog)
         }
     }
