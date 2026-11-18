@@ -1131,52 +1131,58 @@ class WineManager(
                 candidatesText += "$tool ausente"
                 continue
             }
-            val env = envFor(null).toMutableMap().apply {
-                // Revoke profile overrides which could force a CPU renderer.
-                put("LIBGL_ALWAYS_SOFTWARE", "0")
-                put("VK_LOADER_DRIVERS_DISABLE", "*lvp*,*lavapipe*,*swrast*")
-                remove("VK_DRIVER_FILES")
-                remove("VK_ADD_DRIVER_FILES")
-                remove("VK_ICD_FILENAMES")
-                if (api == HardwareGraphicsApi.OPENGL) {
+            // Try an installed hardware engine first, then the system loader.
+            // The result records the exact ICD that actually passed the probe;
+            // a failed candidate must never be silently forced into game env.
+            val knownIcd = if (api == HardwareGraphicsApi.VULKAN) {
+                findIcdInner()?.takeUnless(HardwareGpuPolicy::rejectSoftwareName)
+            } else null
+            val icdCandidates: List<String?> =
+                if (api == HardwareGraphicsApi.VULKAN) listOf(knownIcd, null).distinct()
+                else listOf(null)
+            for (chosenIcd in icdCandidates) {
+                coroutineContext.ensureActive()
+                val env = envFor(null).toMutableMap().apply {
+                    put("LIBGL_ALWAYS_SOFTWARE", "0")
+                    put("VK_LOADER_DRIVERS_DISABLE", "*lvp*,*lavapipe*,*swrast*")
+                    remove("VK_DRIVER_FILES")
+                    remove("VK_ADD_DRIVER_FILES")
+                    remove("VK_ICD_FILENAMES")
                     remove("GALLIUM_DRIVER")
                     remove("MESA_LOADER_DRIVER_OVERRIDE")
+                    if (chosenIcd != null) put("VK_ICD_FILENAMES", chosenIcd)
                 }
-            }
-            if (api == HardwareGraphicsApi.VULKAN) {
-                // The selected ICD may come from a verified engine; do not
-                // force an unverified manifest into the probe's environment.
-                val installedIcd = findIcdInner()
-                if (installedIcd != null &&
-                    !HardwareGpuPolicy.rejectSoftwareName(installedIcd)
-                ) env["VK_ICD_FILENAMES"] = installedIcd
-            }
-            val cmd = prootBase(prefixName, emptyList(), "/").apply {
-                // A PRoot guest program observes precisely the same driver
-                // mount namespace as Wine's compatibility path.
-                add("/usr/bin/$tool")
-                addAll(if (api == HardwareGraphicsApi.VULKAN) listOf("--summary") else listOf("-B"))
-            }
-            val output = StringBuilder()
-            val code = try {
-                runner.run(cmd, env, timeoutMillis = 15_000) { line ->
-                    if (output.length < 128_000) output.appendLine(line.take(2000))
+                val cmd = prootBase(prefixName, emptyList(), "/").apply {
+                    add("/usr/bin/$tool")
+                    addAll(
+                        if (api == HardwareGraphicsApi.VULKAN) listOf("--summary")
+                        else listOf("-B")
+                    )
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                candidatesText += "$tool: ${e.javaClass.simpleName}"
-                continue
+                val output = StringBuilder()
+                val code = try {
+                    runner.run(cmd, env, timeoutMillis = 15_000) { line ->
+                        if (output.length < 128_000) output.appendLine(line.take(2000))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    candidatesText += "$tool: ${e.javaClass.simpleName}"
+                    continue
+                }
+                val detected = when (api) {
+                    HardwareGraphicsApi.VULKAN ->
+                        HardwareGpuPolicy.vulkan(output.toString(), code)
+                    HardwareGraphicsApi.OPENGL ->
+                        HardwareGpuPolicy.opengl(output.toString(), code)
+                }
+                if (detected != null) {
+                    val selected = detected.copy(icdPath = chosenIcd)
+                    log("[GPU] ${selected.api}: ${selected.deviceName} (hardware verificado)")
+                    return selected
+                }
+                candidatesText += "$tool: GPU no confirmada (código $code)"
             }
-            val detected = when (api) {
-                HardwareGraphicsApi.VULKAN -> HardwareGpuPolicy.vulkan(output.toString(), code)
-                HardwareGraphicsApi.OPENGL -> HardwareGpuPolicy.opengl(output.toString(), code)
-            }
-            if (detected != null) {
-                log("[GPU] ${detected.api}: ${detected.deviceName} (hardware verificado)")
-                return detected
-            }
-            candidatesText += "$tool: GPU no confirmada (código $code)"
         }
         val message = candidatesText.joinToString("; ")
         log("[GPU] Bloqueado: $message")
@@ -1278,10 +1284,7 @@ class WineManager(
             put("LIBGL_ALWAYS_SOFTWARE", "0")
             put("VK_LOADER_DRIVERS_DISABLE", "*lvp*,*lavapipe*,*swrast*")
             if (vulkan) {
-                val installedIcd = findIcdInner()
-                if (installedIcd != null && !HardwareGpuPolicy.rejectSoftwareName(installedIcd)) {
-                    put("VK_ICD_FILENAMES", installedIcd)
-                }
+                selectedGpu.icdPath?.let { put("VK_ICD_FILENAMES", it) }
                 put("DXVK_FILTER_DEVICE_NAME", selectedGpu.deviceName)
                 remove("GALLIUM_DRIVER")
                 remove("MESA_LOADER_DRIVER_OVERRIDE")
