@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +36,7 @@ import kotlinx.coroutines.launch
 internal fun SteamLiteQuickInstallSection(
     game: SteamLiteGamePreview?,
     language: String,
+    onLanguageChange: (String) -> Unit,
     connected: Boolean,
     otherNativeJobRunning: Boolean,
     onBusyChange: (Boolean) -> Unit,
@@ -61,7 +63,7 @@ internal fun SteamLiteQuickInstallSection(
     Card(Modifier.fillMaxWidth()) {
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
         ) {
             Text(
                 "Descarga automática",
@@ -72,6 +74,16 @@ internal fun SteamLiteQuickInstallSection(
                     "y prepara la descarga. Podrás revisar la selección antes de transferir.",
                 style = MaterialTheme.typography.bodySmall,
             )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    enabled = !busy && !otherNativeJobRunning,
+                    onClick = { proposal = null; onLanguageChange("es") },
+                ) { Text(if (language == "es") "Español ✓" else "Español") }
+                OutlinedButton(
+                    enabled = !busy && !otherNativeJobRunning,
+                    onClick = { proposal = null; onLanguageChange("en") },
+                ) { Text(if (language == "en") "Inglés ✓" else "Inglés") }
+            }
             Button(
                 enabled = game != null && connected && !busy && !otherNativeJobRunning,
                 modifier = Modifier.fillMaxWidth(),
