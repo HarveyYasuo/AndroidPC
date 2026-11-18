@@ -507,6 +507,20 @@ class EnginesViewModel(
                     }
                 }
                 val warmReady = wineManager.isSharedPrefixInitialized()
+                if (warmReady) {
+                    step = "Optimizando lanzamiento rápido"
+                    _runtimeAuto.update { it?.copy(current = step) }
+                    val fast = wineManager.prepareFastLaunch { line ->
+                        _runtimeAuto.update { it?.copy(log = (it.log + line).takeLast(400)) }
+                    }
+                    _runtimeAuto.update { it?.copy(
+                        log = (it.log + if (fast) {
+                            "[FAST] Wine directo comprobado; resultado guardado para próximos inicios."
+                        } else {
+                            "[FAST] Se conserva el modo compatible con PRoot; sin pruebas repetidas al jugar."
+                        }).takeLast(400),
+                    ) }
+                }
                 val warmNote = when {
                     warmReady -> "[✓] Prefijo Wine inicializado y reutilizable."
                     wineManager.hasOtherSharedPrefixBackend() ->
