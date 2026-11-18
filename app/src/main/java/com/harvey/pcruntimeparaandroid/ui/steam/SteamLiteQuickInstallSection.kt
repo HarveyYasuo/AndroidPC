@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -178,6 +179,9 @@ internal fun SteamLiteQuickInstallSection(
                 ) { Text("Confirmar descarga e instalación") }
             }
 
+            if (busy) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
             status?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall)
             }
