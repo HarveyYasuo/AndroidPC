@@ -561,7 +561,7 @@ class EnginesViewModel(
 
                 // Si acabamos de instalar DXVK/VKD3D, copiarlos al prefijo
                 // una vez, sin esperar al lanzamiento del primer juego.
-                if (wineManager.isSharedPrefixInitialized()) {
+                if (wineManager.isSharedPrefixInitialized() && !xServerManager.isRunning()) {
                     step = "Preparando motores en Wine"
                     _runtimeAuto.update { it?.copy(current = step) }
                     withContext(Dispatchers.IO) {
