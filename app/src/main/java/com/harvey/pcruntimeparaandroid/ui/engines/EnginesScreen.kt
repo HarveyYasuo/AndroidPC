@@ -89,6 +89,7 @@ fun EnginesScreen(
     val runtimeBusy by viewModel.runtimeBusy.collectAsState()
     val runtimeKitInstall by viewModel.runtimeKitInstall.collectAsState()
     val runtimeAuto by viewModel.runtimeAuto.collectAsState()
+    val gpuTools by viewModel.gpuTools.collectAsState()
     val advice by viewModel.advice.collectAsState()
     var uninstallTarget by remember { mutableStateOf<Pair<EngineKind, String>?>(null) }
 
@@ -138,6 +139,7 @@ fun EnginesScreen(
                     ).mapNotNull { viewModel.runtimeComponent(it) },
                     kitInstall = runtimeKitInstall,
                     auto = runtimeAuto,
+                    gpuTools = gpuTools,
                     installedVersion = viewModel::installedComponentVersion,
                     onRefresh = viewModel::refreshRuntime,
                     onDownload = viewModel::installRuntimeComponent,
@@ -147,6 +149,7 @@ fun EnginesScreen(
                     onCancelAuto = viewModel::cancelRuntimeAuto,
                     onPrepareRootfs = viewModel::prepareRootfs,
                     onTestWine = viewModel::testWine,
+                    onPrepareGpuTools = viewModel::prepareGpuTools,
                 )
             }
             if (advice != null || viewModel.advisorLabel != null) {
@@ -295,6 +298,7 @@ private fun RuntimeGuideCard(
     components: List<RuntimeKitRelease>,
     kitInstall: RuntimeKitInstallUi?,
     auto: RuntimeAutoUi?,
+    gpuTools: GpuToolsUi,
     installedVersion: (RuntimeKitRelease) -> String?,
     onRefresh: () -> Unit,
     onDownload: (RuntimeKitRelease) -> Unit,
@@ -304,6 +308,7 @@ private fun RuntimeGuideCard(
     onCancelAuto: () -> Unit,
     onPrepareRootfs: () -> Unit = {},
     onTestWine: () -> Unit = {},
+    onPrepareGpuTools: () -> Unit,
 ) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -380,6 +385,53 @@ private fun RuntimeGuideCard(
             }
 
             HorizontalDivider()
+
+            if (gpuTools.ready) {
+                Text(
+                    "Herramientas GPU listas: Vulkan y OpenGL se comprobarán " +
+                        "al iniciar cada juego.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            } else {
+                Button(
+                    onClick = onPrepareGpuTools,
+                    enabled = !gpuTools.busy && !busy &&
+                        (auto?.isRunning != true || auto.isDone),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        Icons.Filled.Settings,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (gpuTools.busy) "Preparando verificación GPU…"
+                        else "Preparar verificación GPU",
+                    )
+                }
+                Text(
+                    "Instala vulkaninfo y glxinfo sin reinstalar Wine ni los juegos. " +
+                        "No instala un driver gráfico: solo permite verificar " +
+                        "que Vulkan/OpenGL usen una GPU real.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (gpuTools.busy) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            gpuTools.message?.let { message ->
+                Text(message, style = MaterialTheme.typography.bodySmall)
+            }
+            gpuTools.error?.let { error ->
+                Text(
+                    error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
 
             RuntimeAutoSection(
                 auto = auto,
