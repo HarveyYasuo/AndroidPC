@@ -1089,6 +1089,101 @@ class WineManager(
         runGameOnIo(prefixName, exeHost, args, profile, is64Bit, dllOverrides, displayConfig, onLog)
     }
 
+    /**
+     * Mandatory PRE-LAUNCH GPU check. The software Vulkan loader can return a
+     * successful VkDevice (llvmpipe/lavapipe), so a nonzero exit check alone
+     * is insufficient. Run the probe inside the same PRoot/X11 environment as
+     * Wine, then constrain DXVK to the proven Vulkan physical device name.
+     *
+     * No probe tools, no GPU output or uncertain backend => no game launch.
+     */
+    private suspend fun requireHardwareGpu(
+        prefixName: String,
+        rendererPreference: String?,
+        log: (String) -> Unit,
+    ): VerifiedHardwareGpu {
+        val preference = rendererPreference?.uppercase()?.ifBlank { "AUTO" } ?: "AUTO"
+        if (preference == "SOFTWARE") throw WineNotReadyException(
+            "GPU obligatoria: se ha bloqueado el perfil SOFTWARE. " +
+                "Selecciona Vulkan, OpenGL o Automático."
+        )
+        val candidates = when (preference) {
+            "OPENGL" -> listOf(HardwareGraphicsApi.OPENGL)
+            "VULKAN", "DXVK", "VKD3D" -> listOf(HardwareGraphicsApi.VULKAN)
+            "AUTO" -> listOf(HardwareGraphicsApi.VULKAN, HardwareGraphicsApi.OPENGL)
+            else -> throw WineNotReadyException(
+                "GPU obligatoria: modo gráfico no reconocido ($preference)."
+            )
+        }
+        val root = resolver.rootfsDir
+        val candidatesText = mutableListOf<String>()
+        for (api in candidates) {
+            coroutineContext.ensureActive()
+            val tool = when (api) {
+                HardwareGraphicsApi.VULKAN -> "vulkaninfo"
+                HardwareGraphicsApi.OPENGL -> "glxinfo"
+            }
+            val program = File(root, "usr/bin/$tool")
+            if (!program.isFile) {
+                candidatesText += "$tool ausente"
+                continue
+            }
+            val env = envFor(null).toMutableMap().apply {
+                // Revoke profile overrides which could force a CPU renderer.
+                put("LIBGL_ALWAYS_SOFTWARE", "0")
+                put("VK_LOADER_DRIVERS_DISABLE", "*lvp*,*lavapipe*,*swrast*")
+                remove("VK_DRIVER_FILES")
+                remove("VK_ADD_DRIVER_FILES")
+                remove("VK_ICD_FILENAMES")
+                if (api == HardwareGraphicsApi.OPENGL) {
+                    remove("GALLIUM_DRIVER")
+                    remove("MESA_LOADER_DRIVER_OVERRIDE")
+                }
+            }
+            if (api == HardwareGraphicsApi.VULKAN) {
+                // The selected ICD may come from a verified engine; do not
+                // force an unverified manifest into the probe's environment.
+                val installedIcd = findIcdInner()
+                if (installedIcd != null &&
+                    !HardwareGpuPolicy.rejectSoftwareName(installedIcd)
+                ) env["VK_ICD_FILENAMES"] = installedIcd
+            }
+            val cmd = prootBase(prefixName, emptyList(), "/").apply {
+                // A PRoot guest program observes precisely the same driver
+                // mount namespace as Wine's compatibility path.
+                add("/usr/bin/$tool")
+                addAll(if (api == HardwareGraphicsApi.VULKAN) listOf("--summary") else listOf("-B"))
+            }
+            val output = StringBuilder()
+            val code = try {
+                runner.run(cmd, env, timeoutMillis = 15_000) { line ->
+                    if (output.length < 128_000) output.appendLine(line.take(2000))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                candidatesText += "$tool: ${e.javaClass.simpleName}"
+                continue
+            }
+            val detected = when (api) {
+                HardwareGraphicsApi.VULKAN -> HardwareGpuPolicy.vulkan(output.toString(), code)
+                HardwareGraphicsApi.OPENGL -> HardwareGpuPolicy.opengl(output.toString(), code)
+            }
+            if (detected != null) {
+                log("[GPU] ${detected.api}: ${detected.deviceName} (hardware verificado)")
+                return detected
+            }
+            candidatesText += "$tool: GPU no confirmada (código $code)"
+        }
+        val message = candidatesText.joinToString("; ")
+        log("[GPU] Bloqueado: $message")
+        throw WineNotReadyException(
+            "Juego bloqueado: no se verificó una GPU acelerada dentro de Wine. " +
+                "$message. Prepara herramientas vulkan-tools/mesa-utils y un " +
+                "driver Vulkan/OpenGL real; llvmpipe/lavapipe no están permitidos."
+        )
+    }
+
     private suspend fun runGameOnIo(
         prefixName: String,
         exeHost: File,
@@ -1134,9 +1229,10 @@ class WineManager(
         // fallan y la ventana queda negra. Un desktop fijo (1280x720) estabiliza
         // el swapchain. El exe se pasa como ruta Windows (Z:\game\...).
         val desktop = displayConfig?.let { "${it.width}x${it.height}" } ?: "1280x720"
-        // Modo rápido: box64+wine directos (sin ptrace). Si el preflight falla,
-        // se usa el camino PRoot de siempre.
-        val fast = !useHangover && fastPreflight(log)
+        // GPU estricta: la ruta rápida Bionic no comparte necesariamente el
+        // mismo loader Vulkan del entorno PRoot. Hasta poder probar ambos por
+        // separado, el juego usa el backend que sí se verificará abajo.
+        val fast = false
         val winPath = if (fast) {
             "Z:" + exeHost.absolutePath.replace('/', '\\')
         } else {
@@ -1160,18 +1256,43 @@ class WineManager(
                 addAll(args)
             }
         }
-        // Si DXVK/VKD3D están instalados, forzar su uso (native) aunque el
-        // perfil no lo especifique; si no, Wine carga wined3d builtin.
-        val dxvkInstalled = runCatching { resolver.pick(RuntimeResolver.dxvkKind) }.getOrNull() != null
-        val vkd3dInstalled = runCatching { resolver.pick(RuntimeResolver.vkd3dKind) }.getOrNull() != null
+        val selectedGpu = requireHardwareGpu(name, profile?.renderer, log)
+        val vulkan = selectedGpu.api == HardwareGraphicsApi.VULKAN
+        val dxvkInstalled = resolver.pick(RuntimeResolver.dxvkKind) != null
+        val vkd3dInstalled = resolver.pick(RuntimeResolver.vkd3dKind) != null
         val effectiveOverrides = buildList {
-            addAll(dllOverrides)
-            if (dxvkInstalled) addAll(DXVK_OVERRIDES)
-            if (vkd3dInstalled) addAll(VKD3D_OVERRIDES)
+            if (vulkan) {
+                addAll(dllOverrides)
+                if (dxvkInstalled) addAll(DXVK_OVERRIDES)
+                if (vkd3dInstalled) addAll(VKD3D_OVERRIDES)
+            }
         }
-        if (dxvkInstalled) log("[OVERLAY] DXVK instalado: d3d9/10/11/dxgi = native")
         val env = envFor(profile, effectiveOverrides).toMutableMap().apply {
-            runCatching { rendererEnv(profile?.renderer) }.getOrDefault(emptyMap()).forEach { (k, v) -> put(k, v) }
+            // Never inherit software-selected rendering from a game profile.
+            remove("VK_ICD_FILENAMES")
+            remove("VK_DRIVER_FILES")
+            remove("VK_ADD_DRIVER_FILES")
+            put("LIBGL_ALWAYS_SOFTWARE", "0")
+            put("VK_LOADER_DRIVERS_DISABLE", "*lvp*,*lavapipe*,*swrast*")
+            if (vulkan) {
+                val installedIcd = findIcdInner()
+                if (installedIcd != null && !HardwareGpuPolicy.rejectSoftwareName(installedIcd)) {
+                    put("VK_ICD_FILENAMES", installedIcd)
+                }
+                put("DXVK_FILTER_DEVICE_NAME", selectedGpu.deviceName)
+                remove("GALLIUM_DRIVER")
+                remove("MESA_LOADER_DRIVER_OVERRIDE")
+                if (dxvkInstalled) log("[GPU] DXVK usa exclusivamente la GPU validada.")
+            } else {
+                // WineD3D/OpenGL built-in, not native DXVK/VKD3D.
+                put("WINEDLLOVERRIDES", (
+                    REDIST_BUILTIN_OVERRIDES + MONO_DISABLE_OVERRIDES +
+                        listOf("d3d9=b", "d3d10=b", "d3d10_1=b", "d3d11=b", "dxgi=b", "d3d12=b")
+                    ).joinToString(";"))
+                remove("DXVK_FILTER_DEVICE_NAME")
+                remove("MESA_LOADER_DRIVER_OVERRIDE")
+                remove("GALLIUM_DRIVER")
+            }
             // WINEARCH se deja SIEMPRE en win64: el Wine WoW64 de WineHQ no
             // admite 'win32' (los juegos de 32 bits corren por WoW64 dentro del
             // prefijo de 64 bits). Forzarlo causaba "WINEARCH is set to 'win32'
