@@ -1,0 +1,75 @@
+package com.harvey.pcruntimeparaandroid.data.runtime
+
+/** No CPU renderer is permitted in public game launch paths. */
+internal enum class HardwareGraphicsApi { VULKAN, OPENGL }
+
+internal data class VerifiedHardwareGpu(
+    val api: HardwareGraphicsApi,
+    val deviceName: String,
+)
+
+/**
+ * Fail-closed interpretation of the renderer selected inside the guest.
+ *
+ * Android's FEATURE_VULKAN_HARDWARE_VERSION indicates an OS capability, not
+ * that Wine/Box64/DXVK sees that GPU. Only a successful guest-side probe is
+ * eligible. Vulkaninfo must enumerate a real GPU; glxinfo must explicitly
+ * report accelerated OpenGL. Unknown/missing output is NOT success.
+ */
+internal object HardwareGpuPolicy {
+    private val software = Regex(
+        """llvmpipe|lavapipe|softpipe|swrast|softwar[e]|swiftshader|virgl.*soft|mesa.*cpu|\bwarp\b|\blvp\b|\bllvmpipe\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val hardwareVulkanType = setOf(
+        "PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU",
+        "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU",
+        "PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU",
+        "INTEGRATED_GPU", "DISCRETE_GPU", "VIRTUAL_GPU",
+    )
+    private val gpuHeading = Regex("""(?m)^\s*GPU\d+:\s*$""")
+    private val attr = Regex("""(?m)^\s*([A-Za-z][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$""")
+    private val renderer = Regex("""(?im)^\s*OpenGL renderer string:\s*(.+?)\s*$""")
+    private val acceleration = Regex("""(?im)^\s*Accelerated:\s*(yes|no)\s*$""")
+
+    private fun keyValue(block: String, key: String): String? =
+        attr.findAll(block).firstOrNull { it.groupValues[1] == key }
+            ?.groupValues?.get(2)?.trim()
+
+    fun vulkan(output: String, exitCode: Int): VerifiedHardwareGpu? {
+        if (exitCode != 0 || output.length > 512_000) return null
+        val groups = gpuHeading.findAll(output).toList()
+        if (groups.isEmpty()) return null
+        // vulkaninfo can expose multiple ICDs. A positive device type AND a
+        // non-software device/driver are mandatory; don't trust the GPU name alone.
+        for ((index, group) in groups.withIndex()) {
+            val end = groups.getOrNull(index + 1)?.range?.first ?: output.length
+            val section = output.substring(group.range.last + 1, end)
+            val type = keyValue(section, "deviceType")?.uppercase() ?: continue
+            val name = keyValue(section, "deviceName") ?: continue
+            val driver = keyValue(section, "driverName").orEmpty()
+            val driverId = keyValue(section, "driverID").orEmpty()
+            if (name.isBlank() || type !in hardwareVulkanType ||
+                software.containsMatchIn(name) ||
+                software.containsMatchIn(driver) ||
+                software.containsMatchIn(driverId)
+            ) continue
+            // Filter DXVK to precisely this GPU name. An unavailable device
+            // must fail to create D3D, not silently select a CPU Vulkan ICD.
+            return VerifiedHardwareGpu(HardwareGraphicsApi.VULKAN, name)
+        }
+        return null
+    }
+
+    fun opengl(output: String, exitCode: Int): VerifiedHardwareGpu? {
+        if (exitCode != 0 || output.length > 256_000) return null
+        val name = renderer.find(output)?.groupValues?.get(1)?.trim() ?: return null
+        if (name.isBlank() || software.containsMatchIn(name)) return null
+        if (!acceleration.find(output).let { it?.groupValues?.get(1)?.equals("yes", true) == true }) {
+            return null
+        }
+        return VerifiedHardwareGpu(HardwareGraphicsApi.OPENGL, name)
+    }
+
+    fun rejectSoftwareName(value: String): Boolean = software.containsMatchIn(value)
+}
