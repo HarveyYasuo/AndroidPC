@@ -83,11 +83,10 @@ private val RAM_OPTIONS = listOf(
 /** Código guardado -> etiqueta mostrada. "Auto" usa lo que haya instalado. */
 private val GRAPHICS_MODES = listOf(
     "Auto" to "Automático",
-    "Vulkan" to "Vulkan (Turnip)",
-    "OpenGL" to "OpenGL (Zink)",
+    "Vulkan" to "Vulkan (GPU)",
+    "OpenGL" to "OpenGL (GPU)",
     "DXVK" to "Vulkan + DXVK",
     "VKD3D" to "Vulkan + VKD3D",
-    "Software" to "Software (llvmpipe)",
 )
 
 private val BOX64_LOG_OPTIONS = listOf(
@@ -413,7 +412,11 @@ private fun ProfileEditorForm(
     var height by remember(profile) { mutableStateOf((profile?.resolutionHeight ?: 0).toString()) }
     var fps by remember(profile) { mutableStateOf(profile?.fpsLimit ?: 60) }
     var ram by remember(profile) { mutableStateOf(profile?.virtualRamGb ?: 6) }
-    var renderer by remember(profile) { mutableStateOf(profile?.renderer ?: "Auto") }
+    var renderer by remember(profile) {
+        mutableStateOf(
+            profile?.renderer?.takeUnless { it.equals("Software", ignoreCase = true) } ?: "Auto"
+        )
+    }
     var wine by remember(profile) { mutableStateOf(profile?.wineVersion.orEmpty()) }
     var box64 by remember(profile) { mutableStateOf(profile?.box64Version.orEmpty()) }
     var dxvk by remember(profile) { mutableStateOf(profile?.dxvkVersion.orEmpty()) }
@@ -490,7 +493,8 @@ private fun ProfileEditorForm(
             renderer = GRAPHICS_MODES.firstOrNull { it.second == label }?.first ?: "Auto"
         }
         Text(
-            text = "Vulkan usa el ICD de Mesa/Turnip instalado. DXVK/VKD3D traducen Direct3D a Vulkan; Software fuerza llvmpipe.",
+            text = "Solo GPU real: se prueba Vulkan primero y OpenGL acelerado después. " +
+                "Si el driver no supera la comprobación, el juego no arrancará.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
