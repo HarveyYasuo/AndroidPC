@@ -120,10 +120,9 @@ object SteamLiteQuickInstall {
         for ((index, depotId) in choice.depotIds.withIndex()) {
             val prefix = "Componente ${index + 1}/${choice.depotIds.size}"
             progress("$prefix: verificando archivos existentes…")
-            val planned = withContext(Dispatchers.IO) {
+            startWithShortRetry {
                 SteamLiteEngine.depotManagerBegin(context, appId, depotId, execute = false)
             }
-            if (!planned) fail(prefix, "PLAN_REJECTED")
             waitForDepot(appId, depotId, "depot_plan", "planned", PREPARE_TIMEOUT_MS)
 
             progress("$prefix: descargando y verificando contenido autorizado…")
@@ -137,10 +136,9 @@ object SteamLiteQuickInstall {
 
         progress("Comprobando recibos y preparando instalación…")
         val ids = choice.depotIds
-        if (!withContext(Dispatchers.IO) {
-                SteamLiteEngine.installationBegin(context, appId, ids, execute = false)
-            }
-        ) fail("Plan de instalación", "PLAN_REJECTED")
+        startWithShortRetry {
+            SteamLiteEngine.installationBegin(context, appId, ids, execute = false)
+        }
         awaitInstallation(appId, "planned", ASSEMBLY_TIMEOUT_MS)
 
         progress("Ensamblando el juego verificado en AndroidPC…")
