@@ -74,8 +74,8 @@ data class LibraryUiState(
     val displayConfig: DisplayConfig? = null,
     /** Controles virtuales (overlay) del perfil activo. */
     val controlLayout: ControlLayout? = null,
-    /** Renderer de presentación (software por defecto; GLES experimental). */
-    val glesRenderer: Boolean = false,
+    /** Presentación acelerada GLES obligatoria en sesiones de juego. */
+    val glesRenderer: Boolean = true,
     /** Estilo visual de los controles virtuales en sesión. */
     val controlsStyle: com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle =
         com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.NEON,
@@ -377,7 +377,7 @@ class LibraryViewModel(
         if (_state.value.runBusy) return
         viewModelScope.launch {
             val launchSettings = runCatching { settingsRepository.settings.first() }.getOrNull()
-            val gles = launchSettings?.glesRenderer ?: false
+            val gles = true // El renderizador Canvas por CPU no es una opción de juego.
             val style = launchSettings?.controlsStyle
                 ?: com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.NEON
             val camSens = launchSettings?.cameraSensitivity
@@ -513,7 +513,7 @@ class LibraryViewModel(
             }
             // Layout de controles: el del perfil activo o el de por defecto del estilo.
             val launchSettings = runCatching { settingsRepository.settings.first() }.getOrNull()
-            val gles = launchSettings?.glesRenderer ?: false
+            val gles = true // El renderizador Canvas por CPU no es una opción de juego.
             val style = launchSettings?.controlsStyle
                 ?: com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.NEON
             val storedLayout = runCatching {
