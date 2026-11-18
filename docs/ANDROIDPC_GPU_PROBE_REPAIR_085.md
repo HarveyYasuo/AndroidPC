@@ -8,6 +8,10 @@
 
 En una instalación creada antes de `0.8.0-rc4`, puede existir Wine/Box64
 sin los ejecutables `/usr/bin/vulkaninfo` y `/usr/bin/glxinfo`.
+También puede ocurrir un **falso negativo**: `glxinfo` es un enlace
+simbólico que solo se resuelve correctamente dentro de PRoot. La
+candidata deja de usar `File.isFile` para rechazar el sondeo y ejecuta
+los comandos directamente en el invitado.
 
 En modo GPU estricto se rechaza cualquier intento de ejecutar un juego
 si no se puede comprobar que Vulkan/OpenGL del **guest** use GPU real.
@@ -19,7 +23,8 @@ por sí misma un controlador gráfico acelerado.
 
 1. Abrir **Motores y descargas**.
 2. Pulsar **Preparar verificación GPU**.
-3. AndroidPC comprueba los dos ejecutables. Si faltan, ejecuta únicamente
+3. AndroidPC comprueba ambos ejecutables dentro de PRoot (incluidos
+   los enlaces simbólicos). Si faltan o no son ejecutables, ejecuta únicamente
    `apt-get install -y --no-install-recommends vulkan-tools mesa-utils`
    dentro del RootFS existente; si falla una vez, actualiza los índices
    de APT y reintenta. Requiere conexión y repositorios apt funcionales.
