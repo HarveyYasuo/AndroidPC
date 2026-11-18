@@ -288,7 +288,7 @@ fun GameSessionScreen(
             }
             IconButton(
                 onClick = { showKeyboard = true },
-                enabled = input?.ready == true,
+                enabled = input != null,
             ) {
                 Icon(
                     imageVector = Icons.Filled.Keyboard,
