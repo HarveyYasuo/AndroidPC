@@ -25,6 +25,8 @@ class WineRunner {
         env: Map<String, String> = emptyMap(),
         cwd: File? = null,
         timeoutMillis: Long = 5 * 60 * 1000,
+        /** Reject a software renderer while a game is initializing. */
+        forbiddenOutput: ((String) -> Boolean)? = null,
         onLine: (String) -> Unit = {},
     ): Int = withContext(Dispatchers.IO) {
         val process = runCatching {
@@ -46,24 +48,37 @@ class WineRunner {
             while (true) {
                 val line = reader.readLine() ?: break
                 onLine(line)
+                if (forbiddenOutput?.invoke(line) == true) {
+                    throw WineNotReadyException(
+                        "GPU obligatoria: el juego intentó usar un renderizador " +
+                            "por CPU. Se detuvo el proceso antes de continuar."
+                    )
+                }
             }
         }
 
-        val result = if (timeoutMillis > 0) {
-            withTimeoutOrNull(timeoutMillis) {
+        try {
+            if (timeoutMillis > 0) {
+                withTimeoutOrNull(timeoutMillis) {
+                    consume()
+                    process.waitFor()
+                } ?: run {
+                    process.destroy()
+                    try { process.waitFor() } catch (_: InterruptedException) { }
+                    -1
+                }
+            } else {
                 consume()
                 process.waitFor()
-            } ?: run {
-                process.destroy()
-                try { process.waitFor() } catch (e: InterruptedException) { }
-                -1
             }
-        } else {
-            consume()
-            process.waitFor()
+        } finally {
+            // On a renderer rejection (or cancellation) ensure no Windows
+            // process keeps running after the launcher reports a blocked game.
+            runCatching { reader.close() }
+            if (process.isAlive) {
+                process.destroy()
+                if (process.isAlive) process.destroyForcibly()
+            }
         }
-
-        try { reader.close() } catch (e: Exception) { }
-        result
     }
 }
