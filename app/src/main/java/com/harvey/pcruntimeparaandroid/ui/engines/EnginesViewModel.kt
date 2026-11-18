@@ -52,6 +52,14 @@ data class RuntimeKitInstallUi(
     val error: String? = null,
 )
 
+/** Reparación específica de las utilidades para verificar GPU, sin reinstalar Wine. */
+data class GpuToolsUi(
+    val busy: Boolean = false,
+    val ready: Boolean = false,
+    val message: String? = null,
+    val error: String? = null,
+)
+
 /** Estado del plan automático del kit de ejecución (RootFS + PRoot + binarios). */
 data class RuntimeAutoUi(
     val total: Int,
@@ -139,6 +147,12 @@ class EnginesViewModel(
     private val _runtimeAuto = MutableStateFlow<RuntimeAutoUi?>(null)
     val runtimeAuto: StateFlow<RuntimeAutoUi?> = _runtimeAuto.asStateFlow()
     private var runtimeAutoJob: Job? = null
+
+    private val _gpuTools = MutableStateFlow(
+        GpuToolsUi(ready = wineManager.gpuProbeToolsInstalled())
+    )
+    val gpuTools: StateFlow<GpuToolsUi> = _gpuTools.asStateFlow()
+    private var gpuToolsJob: Job? = null
 
     /** Recomendación de motores por IA (null = plan local). */
     private val _advice = MutableStateFlow<EngineAdvice?>(null)
@@ -636,6 +650,54 @@ class EnginesViewModel(
     /** Cierra el panel de progreso (tras terminar o cancelar). */
     fun dismissRuntimeAuto() {
         _runtimeAuto.value = null
+    }
+
+    /** Una acción reparadora para instalaciones existentes: no descargar RootFS. */
+    fun prepareGpuTools() {
+        if (gpuToolsJob?.isActive == true || runtimeAutoJob?.isActive == true) return
+        if (xServerManager.isRunning()) {
+            _gpuTools.value = GpuToolsUi(
+                ready = wineManager.gpuProbeToolsInstalled(),
+                error = "Cierra primero el juego o el escritorio Wine antes de preparar GPU.",
+            )
+            return
+        }
+        gpuToolsJob = viewModelScope.launch {
+            _gpuTools.value = GpuToolsUi(
+                busy = true,
+                ready = false,
+                message = "Comprobando vulkaninfo y glxinfo…",
+            )
+            try {
+                val ok = wineManager.prepareGpuProbeTools { line ->
+                    val safeLine = line.take(200)
+                    if (safeLine.contains("[GPU]") ||
+                        safeLine.contains("error", ignoreCase = true)
+                    ) {
+                        _gpuTools.update { it.copy(message = safeLine) }
+                    }
+                }
+                _gpuTools.value = if (ok) GpuToolsUi(
+                    ready = true,
+                    message = "Herramientas listas. Ya puedes probar el juego y verificar la GPU real.",
+                ) else GpuToolsUi(
+                    ready = false,
+                    error = "No se pudieron instalar las herramientas. " +
+                        "Comprueba Internet y los repositorios APT de tu runtime.",
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _gpuTools.value = GpuToolsUi(
+                    ready = false,
+                    error = "Error preparando GPU: ${error.message}",
+                )
+            } finally {
+                if (_gpuTools.value.busy) {
+                    _gpuTools.update { it.copy(busy = false) }
+                }
+            }
+        }
     }
 
     fun install(kind: EngineKind, release: EngineRelease) {
