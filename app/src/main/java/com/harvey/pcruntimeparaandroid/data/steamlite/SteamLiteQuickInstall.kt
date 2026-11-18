@@ -38,7 +38,16 @@ data class SteamLiteQuickSelection(
             ) return null
             val known = snapshot.depots.associateBy { it.depotId }
             val chosen = suggestion.candidateDepotIds.map { known[it] ?: return null }
-            if (chosen.any { it.manifestId.isBlank() }) return null
+            // Metadata proposals are not dependency resolution. Reject clearly
+            // non-Windows or missing-manifest candidates, never guess replacements.
+            if (chosen.any { depot ->
+                    depot.manifestId.isBlank() ||
+                        (depot.osList.isNotEmpty() && depot.osList.none { os ->
+                            os.equals("windows", ignoreCase = true) ||
+                                os.equals("win", ignoreCase = true)
+                        })
+                }
+            ) return null
             return SteamLiteQuickSelection(
                 appId = snapshot.appId,
                 language = suggestion.language,
@@ -79,11 +88,18 @@ object SteamLiteQuickInstall {
         ) fail("Comprobación inicial", preflight.errorCode)
 
         progress("Consultando los archivos Windows de este juego…")
-        val started = withContext(Dispatchers.IO) {
-            SteamLiteEngine.startDepotDiscovery(context, appId)
+        // Reuse a current same-app PICS snapshot; changing generations during
+        // an existing authorized operation would invalidate native leases.
+        val current = withContext(Dispatchers.IO) { SteamLiteEngine.depotSnapshot() }
+        val snapshot = if (current.phase == "ready" && current.appId == appId &&
+            !current.truncated
+        ) current else {
+            val started = withContext(Dispatchers.IO) {
+                SteamLiteEngine.startDepotDiscovery(context, appId)
+            }
+            if (!started) fail("Consulta de componentes", "PICS_NOT_STARTED")
+            waitForDepotList(appId)
         }
-        if (!started) fail("Consulta de componentes", "PICS_NOT_STARTED")
-        val snapshot = waitForDepotList(appId)
 
         progress("Preparando una selección para revisar…")
         val proposal = withContext(Dispatchers.IO) {
