@@ -92,6 +92,8 @@ internal fun SteamLiteAuthenticationCard(
     var sizeBandMenuExpanded by remember { mutableStateOf(false) }
     // Diagnostic / CDN pilot controls are opt-in; do not remove them.
     var showAdvancedTools by remember { mutableStateOf(false) }
+    var showManualInstall by remember { mutableStateOf(false) }
+    var quickBusy by remember { mutableStateOf(false) }
     val sizeBandLabels = listOf(
         "Cualquier tamaño (hasta 8 MiB)",
         "64–256 KiB",
@@ -430,7 +432,7 @@ internal fun SteamLiteAuthenticationCard(
                 )
                 Box {
                     OutlinedButton(
-                        enabled = auth.phase == "ready",
+                        enabled = auth.phase == "ready" && !quickBusy,
                         onClick = { menuExpanded = true },
                     ) {
                         Text(selectedGame?.name ?: "Elegir un juego")
@@ -443,6 +445,7 @@ internal fun SteamLiteAuthenticationCard(
                             DropdownMenuItem(
                                 text = { Text(game.name) },
                                 onClick = {
+                                    if (quickBusy) return@DropdownMenuItem
                                     selectedGame = game
                                     selectedSizeBand = 0
                                     sizeBandMenuExpanded = false
@@ -465,6 +468,31 @@ internal fun SteamLiteAuthenticationCard(
                         }
                     }
                 }
+                SteamLiteQuickInstallSection(
+                    game = selectedGame,
+                    language = preferredDepotLanguage,
+                    onLanguageChange = { preferredDepotLanguage = it },
+                    connected = auth.phase == "ready",
+                    otherNativeJobRunning =
+                        cdnPilot.phase in setOf(
+                            "connecting", "checking_license", "fetching_manifest",
+                            "checking_existing", "downloading",
+                        ) || installation.phase in setOf("planning", "checking", "copying") ||
+                        depotSnapshot.phase in setOf("connecting", "querying_pics"),
+                    onBusyChange = { quickBusy = it },
+                    onRegisterSteamGame = onRegisterSteamGame,
+                )
+                OutlinedButton(
+                    enabled = !quickBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { showManualInstall = !showManualInstall },
+                ) {
+                    Text(
+                        if (showManualInstall) "Ocultar herramientas manuales"
+                        else "Instalación manual y herramientas avanzadas"
+                    )
+                }
+                if (showManualInstall && !quickBusy) {
                 Button(
                     enabled = auth.phase == "ready" && selectedGame != null,
                     onClick = {
@@ -1217,6 +1245,7 @@ internal fun SteamLiteAuthenticationCard(
                         }
                     }
                 }
+                } // Herramientas manuales opcionales
             }
             auth.errorCode?.let { code ->
                 val cdnActive = cdnPilot.phase in setOf(
