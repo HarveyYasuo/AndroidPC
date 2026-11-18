@@ -26,14 +26,20 @@ object GpuClassifier {
         val text = listOfNotNull(vendor, renderer)
             .joinToString(" ")
             .lowercase()
+        // ANGLE puede ser hardware o software. Solo indicar SOFTWARE cuando
+        // el renderer expone explícitamente un rasterizador por CPU.
+        val actualRenderer = renderer.orEmpty().lowercase()
         return when {
+            listOf("llvmpipe", "lavapipe", "softpipe", "swrast", "swiftshader")
+                .any { it in actualRenderer } -> GpuFamily.SOFTWARE
             "adreno" in text -> GpuFamily.ADRENO
             "mali" in text -> GpuFamily.MALI
             "powervr" in text -> GpuFamily.POWERVR
             "tegra" in text -> GpuFamily.TEGRA
             "nvidia" in text -> GpuFamily.NVIDIA
             "intel" in text -> GpuFamily.INTEL
-            "llvmpipe" in text || "swrast" in text || "swiftshader" in text || "angle" in text -> GpuFamily.SOFTWARE
+            listOf("llvmpipe", "lavapipe", "softpipe", "swrast", "swiftshader")
+                .any { it in text } -> GpuFamily.SOFTWARE
             else -> GpuFamily.OTHER
         }
     }
