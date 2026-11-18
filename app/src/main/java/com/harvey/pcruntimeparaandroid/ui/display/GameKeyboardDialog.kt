@@ -140,10 +140,16 @@ internal fun GameKeyboardDialog(
                                     "No se pudo conectar al teclado de Wine. Inténtalo de nuevo."
                                 result.unsupported > 0 ->
                                     "Enviados ${result.sent} caracteres; " +
-                                        "${result.unsupported} no están disponibles en X11."
+                                        "${result.unsupported} no admitidos por X11. " +
+                                        "Vuelve a escribir solo los caracteres que falten."
                                 else -> "${result.sent} caracteres enviados a Wine."
                             }
-                            if (result.connected && result.unsupported == 0) draft = ""
+                            // Evitar duplicar caracteres que ya llegaron al juego.
+                            if (result.sent > 0) draft = ""
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            status = "Error al enviar texto al juego; verifica la conexión."
                         } finally {
                             sending = false
                         }
