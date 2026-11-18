@@ -2,6 +2,10 @@ package com.harvey.pcruntimeparaandroid.ui.display
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedButton
@@ -80,7 +84,10 @@ internal fun GameKeyboardDialog(
         },
         title = { Text("Teclado para Wine") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(androidx.compose.ui.unit.Dp(8f))) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(
                     "Escribe con el teclado de Android y pulsa Enviar para introducir " +
                         "el texto en el juego. El campo de Windows debe estar seleccionado.",
@@ -88,7 +95,7 @@ internal fun GameKeyboardDialog(
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it.take(160); status = null },
-                    modifier = Modifier.focusRequester(focus),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
                     singleLine = true,
                     label = { Text("Texto para el juego") },
                     keyboardOptions = KeyboardOptions(
@@ -96,7 +103,7 @@ internal fun GameKeyboardDialog(
                         imeAction = ImeAction.Done,
                     ),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(androidx.compose.ui.unit.Dp(8f))) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = { tapKey(0x0d) },
                         enabled = !sending,
