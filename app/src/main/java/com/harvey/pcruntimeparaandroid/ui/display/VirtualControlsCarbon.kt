@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +39,7 @@ import com.harvey.pcruntimeparaandroid.data.controls.ControlLayout
 import com.harvey.pcruntimeparaandroid.data.controls.JoystickMode
 import com.harvey.pcruntimeparaandroid.data.display.PointerDeltaAccumulator
 import com.harvey.pcruntimeparaandroid.data.display.X11Input
+import kotlinx.coroutines.launch
 
 /**
  * Overlay alternativo de controles virtuales con el estilo **mate carbón** del
@@ -376,6 +378,7 @@ private fun CarbonMouseArea(c: ControlBinding, input: X11Input, place: Modifier)
 @Composable
 private fun CarbonTouchpad(c: ControlBinding, input: X11Input, place: Modifier, cameraSensitivity: Float) {
     val sensitivity = 1.6f * cameraSensitivity
+    val clickScope = rememberCoroutineScope()
     var last = Offset.Zero
     var down = Offset.Zero
     var moved = false
@@ -409,9 +412,14 @@ private fun CarbonTouchpad(c: ControlBinding, input: X11Input, place: Modifier, 
                     change.consume()
                 }
                 if (!moved) {
-                    input.button(1, true)
-                    kotlinx.coroutines.delay(30)
-                    input.button(1, false)
+                    clickScope.launch {
+                        input.button(1, true)
+                        try {
+                            kotlinx.coroutines.delay(30)
+                        } finally {
+                            input.button(1, false)
+                        }
+                    }
                 }
             }
         },
