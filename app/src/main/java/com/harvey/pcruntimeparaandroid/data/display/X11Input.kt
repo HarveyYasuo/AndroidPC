@@ -9,6 +9,8 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * Cliente X11 mínimo para inyectar puntero y clics en el Xvfb embebido.
@@ -68,6 +70,16 @@ class X11Input(
 
     private val lock = Any()
     private val connectLock = Any()
+
+    // Un solo worker por sesión; los movimientos se fusionan sin una cola
+    // proporcional a la frecuencia de eventos MotionEvent.
+    private val motionLock = Any()
+    private val motionWorker = Executors.newSingleThreadExecutor { job ->
+        Thread(job, "x11-relative-motion").apply { isDaemon = true }
+    }
+    private var pendingRelX = 0L
+    private var pendingRelY = 0L
+    private var motionScheduled = false
 
     val screenWidth: Int get() = screenW
     val screenHeight: Int get() = screenH
@@ -202,7 +214,7 @@ class X11Input(
         val cy = if (screenH > 0) y.coerceIn(0, screenH - 1) else y
         cursorX = cx
         cursorY = cy
-        Log.i(TAG, "warp $cx,$cy")
+        // Evitar logcat por cada movimiento del mouse.
         val o = out ?: return
         synchronized(lock) {
             try {
@@ -214,7 +226,7 @@ class X11Input(
     }
 
     fun button(button: Int, press: Boolean) {
-        Log.i(TAG, "btn $button press=$press at ($cursorX,$cursorY)")
+        // Conserva el orden sincrónico de pulsar/soltar.
         fakeInput(
             if (press) TYPE_BUTTON_PRESS else TYPE_BUTTON_RELEASE,
             button, rootWindow, cursorX, cursorY,
@@ -247,8 +259,46 @@ class X11Input(
      * recentra el cursor ni al alternar entre el táctil y el joystick.
      */
     fun moveRel(dx: Int, dy: Int) {
-        if (dx == 0 && dy == 0) return
-        fakeInput(TYPE_MOTION, 1, rootWindow, dx, dy)
+        if ((dx == 0 && dy == 0) || !ready || closed) return
+        val schedule = synchronized(motionLock) {
+            pendingRelX = (pendingRelX + dx).coerceIn(-MAX_PENDING_DELTA, MAX_PENDING_DELTA)
+            pendingRelY = (pendingRelY + dy).coerceIn(-MAX_PENDING_DELTA, MAX_PENDING_DELTA)
+            if (motionScheduled) false else {
+                motionScheduled = true
+                true
+            }
+        }
+        if (schedule) {
+            try {
+                motionWorker.execute { drainRelativeMotion() }
+            } catch (_: RejectedExecutionException) {
+                synchronized(motionLock) {
+                    pendingRelX = 0L
+                    pendingRelY = 0L
+                    motionScheduled = false
+                }
+            }
+        }
+    }
+
+    /** Un solo trabajo pendiente; cada paquete XTEST conserva límites de 16 bits. */
+    private fun drainRelativeMotion() {
+        while (true) {
+            val delta = synchronized(motionLock) {
+                if (closed || !ready || (pendingRelX == 0L && pendingRelY == 0L)) {
+                    pendingRelX = 0L
+                    pendingRelY = 0L
+                    motionScheduled = false
+                    return
+                }
+                val dx = pendingRelX.coerceIn(-32767L, 32767L).toInt()
+                val dy = pendingRelY.coerceIn(-32767L, 32767L).toInt()
+                pendingRelX -= dx
+                pendingRelY -= dy
+                dx to dy
+            }
+            fakeInput(TYPE_MOTION, 1, rootWindow, delta.first, delta.second)
+        }
     }
 
     /**
@@ -452,6 +502,11 @@ class X11Input(
     /** Cierra definitivamente (fin de sesión). */
     fun close() {
         closed = true
+        motionWorker.shutdownNow()
+        synchronized(motionLock) {
+            pendingRelX = 0L
+            pendingRelY = 0L
+        }
         Log.i(TAG, "close()")
         markBroken()
     }
@@ -472,6 +527,7 @@ class X11Input(
 
     companion object {
         private const val TAG = "XInput"
+        private const val MAX_PENDING_DELTA = 65_536L
         private const val TYPE_KEY_PRESS = 2
         private const val TYPE_KEY_RELEASE = 3
         private const val TYPE_BUTTON_PRESS = 4
