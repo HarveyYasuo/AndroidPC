@@ -41,6 +41,25 @@ class WineManager(
     /** Servidor PulseAudio (AAudio) para el audio de Wine en Android. */
     private val pulseAudio = PulseAudioManager(resolver.context, resolver)
     private val syswow64Mutex = Mutex()
+    // La preparación inicial y el lanzamiento pueden solicitar el mismo prefijo.
+    // Serializamos wineboot para no corromper su registro ni su directorio.
+    private val prefixBootstrapMutex = Mutex()
+
+    /** El prefijo común ya pasó wineboot con el backend x64 y se puede reutilizar. */
+    fun isSharedPrefixInitialized(): Boolean {
+        val dir = resolver.prefixDir(RuntimeResolver.SHARED_PREFIX_NAME)
+        val backend = File(dir, ".wine-backend")
+        return File(dir, "drive_c").isDirectory &&
+            runCatching { backend.readText().trim() == "x64" }.getOrDefault(false)
+    }
+
+    /** Nunca convertir ni borrar automáticamente un prefijo activo de otro backend. */
+    fun hasOtherSharedPrefixBackend(): Boolean {
+        val dir = resolver.prefixDir(RuntimeResolver.SHARED_PREFIX_NAME)
+        if (!File(dir, "drive_c").isDirectory) return false
+        val backend = runCatching { File(dir, ".wine-backend").readText().trim() }.getOrDefault("")
+        return backend.isNotEmpty() && backend != "x64"
+    }
 
     /** Arranca el servidor de audio (idempotente). */
     fun startAudio(): Boolean = runCatching { pulseAudio.start() }.getOrDefault(false)
@@ -466,7 +485,9 @@ class WineManager(
         is64Bit: Boolean = true,
         onLog: (String) -> Unit = {},
     ): Int = withContext(Dispatchers.IO) {
-        createPrefixOnIo(prefixName, is64Bit, onLog)
+        prefixBootstrapMutex.withLock {
+            createPrefixOnIo(prefixName, is64Bit, onLog)
+        }
     }
 
     private suspend fun createPrefixOnIo(
@@ -484,20 +505,22 @@ class WineManager(
         migrateLegacyPrefix(prefixHost)
         val backend = if (useHangover) "arm64" else "x64"
         val backendMarker = File(prefixHost, ".wine-backend")
+        val log = teeLog(name, onLog)
         if (File(prefixHost, "drive_c").isDirectory) {
             val existing = runCatching { backendMarker.readText().trim() }.getOrDefault("")
             // Igual que 0.2.8: si el prefijo lo creó este backend, se reutiliza.
             if (existing == backend) return 0
-            // Prefijo de OTRO backend: se invalida para no mezclar entornos.
+            // Prefijo de OTRO backend: NO borrar datos del usuario.
+            // Es más seguro avisar y evitar la preparación que destruir drive_c.
             if (existing.isNotEmpty()) {
-                runCatching { File(prefixHost, "drive_c").deleteRecursively() }
-                runCatching { backendMarker.delete() }
+                log("[WINEBOOT] backend $existing incompatible con $backend; " +
+                    "se preserva el prefijo sin modificar. Selecciona un backend compatible.")
+                return -7
             }
             // Marcador AUSENTE = boot anterior interrumpido: NO se borra (borrar
             // aquí dejaba el prefijo vacío en cada reintento) y se reintenta
             // `wineboot` encima, que ahora puede continuar y terminar.
         }
-        val log = teeLog(name, onLog)
         prefixHost.mkdirs()
         ensureBox64CacheDirs(prefixHost)
         ensureFexConfig(prefixHost)

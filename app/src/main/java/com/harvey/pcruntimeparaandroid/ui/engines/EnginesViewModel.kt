@@ -411,13 +411,14 @@ class EnginesViewModel(
             )
             val kitComponents = plan.filter { it.kind in postSetup }
             val beforeSetup = plan.filter { it.kind !in postSetup }
-            val total = plan.size + 1
+            // APT y wineboot cuentan como pasos reales del primer inicio.
+            val total = plan.size + 2
             _runtimeAuto.value = RuntimeAutoUi(
                 total = total,
                 done = 0,
                 current = null,
                 log = listOf(
-                    "Pasos del plan: $total (${plan.size} piezas pendientes + 1 entorno apt).",
+                    "Pasos del plan: $total (${plan.size} piezas pendientes + APT + Wine).",
                     if (plan.isEmpty()) {
                         "No falta ninguna pieza del kit; solo se refresca el entorno."
                     } else {
@@ -464,9 +465,56 @@ class EnginesViewModel(
                     _runtimeAuto.update { it?.copy(done = done) }
                 }
 
-                // El kit ya está completo: a partir de aquí el usuario YA puede jugar.
-                // Los motores (DXVK/Mesa/VKD3D) son opcionales y pueden tardar mucho
-                // según la conexión, así que se anuncian como tales y se pueden saltar.
+                // Warm-up: realizar el lento wineboot durante la primera instalación,
+                // no cuando el usuario pulse por primera vez «Jugar».
+                // Xvfb se usa de forma temporal; nunca mostramos el escritorio de Wine.
+                step = "Preparando Wine por primera vez"
+                _runtimeAuto.update { it?.copy(
+                    current = "Inicializando Wine (primera vez)…",
+                    fraction = null, writtenBytes = null, totalBytes = null,
+                ) }
+                val alreadyPrepared = wineManager.isSharedPrefixInitialized()
+                val skipWarmup = wineManager.hasOtherSharedPrefixBackend() || xServerManager.isRunning()
+                if (!alreadyPrepared && !skipWarmup) {
+                    val warmConfig = com.harvey.pcruntimeparaandroid.data.display.DisplayConfig(
+                        width = 960, height = 540,
+                    )
+                    if (!xServerManager.start(warmConfig)) {
+                        throw IllegalStateException("No se pudo iniciar Xvfb para preparar Wine")
+                    }
+                    try {
+                        val wineCode = wineManager.createPrefix(
+                            RuntimeResolver.SHARED_PREFIX_NAME,
+                            is64Bit = true,
+                        ) { line ->
+                            _runtimeAuto.update { it?.copy(
+                                log = (it.log + line).takeLast(400),
+                            ) }
+                        }
+                        if (wineCode != 0 || !wineManager.isSharedPrefixInitialized()) {
+                            throw IllegalStateException("wineboot no terminó correctamente (código $wineCode)")
+                        }
+                    } finally {
+                        xServerManager.stop()
+                        // stop() cierra Xvfb de forma asíncrona; dejar que libere
+                        // el socket :0 antes de permitir iniciar una partida.
+                        kotlinx.coroutines.delay(700)
+                    }
+                }
+                val warmReady = wineManager.isSharedPrefixInitialized()
+                val warmNote = when {
+                    warmReady -> "[✓] Prefijo Wine inicializado y reutilizable."
+                    wineManager.hasOtherSharedPrefixBackend() ->
+                        "[i] Prefijo de otro backend conservado; no se modificó."
+                    else -> "[i] Xvfb ocupado: Wine se preparará al iniciar el juego."
+                }
+                done++
+                _runtimeAuto.update { it?.copy(
+                    done = done,
+                    log = (it.log + warmNote).takeLast(400),
+                ) }
+
+                // Los motores gráficos son opcionales; Wine ya quedó preparado.
                 runCatching { refreshRuntime() }
                 _runtimeAuto.update {
                     it?.copy(
@@ -475,9 +523,8 @@ class EnginesViewModel(
                         fraction = null,
                         writtenBytes = null,
                         totalBytes = null,
-                        log = it.log + "\n\n[✓] Kit de ejecución listo: YA PUEDES JUGAR." +
-                            "\n[i] Ahora se descargan los motores gráficos recomendados (opcional)." +
-                            "\n[i] Puedes pulsar «Instalar luego» y ponerlos cuando quieras desde «Motores».",
+                        log = it.log + "\n\n[✓] Kit de ejecución instalado." +
+                            "\n[i] Motores gráficos recomendados: instalación opcional.",
                     )
                 }
 
@@ -507,6 +554,15 @@ class EnginesViewModel(
                     awaitDone(kind.id)
                 }
 
+                // Si acabamos de instalar DXVK/VKD3D, copiarlos al prefijo
+                // una vez, sin esperar al lanzamiento del primer juego.
+                if (wineManager.isSharedPrefixInitialized()) {
+                    step = "Preparando motores en Wine"
+                    _runtimeAuto.update { it?.copy(current = step) }
+                    wineManager.ensureOverlays(RuntimeResolver.SHARED_PREFIX_NAME) { line ->
+                        _runtimeAuto.update { it?.copy(log = (it.log + line).takeLast(400)) }
+                    }
+                }
                 _runtimeAuto.update { it?.copy(current = "Instalación completa", log = it.log + "\n\n[✓] TODO EL SISTEMA ESTÁ LISTO", isDone = true) }
             } catch (e: Exception) {
                 _runtimeAuto.update {
