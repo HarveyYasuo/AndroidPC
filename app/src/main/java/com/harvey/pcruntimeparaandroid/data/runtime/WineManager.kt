@@ -41,6 +41,7 @@ class WineManager(
     /** Servidor PulseAudio (AAudio) para el audio de Wine en Android. */
     private val pulseAudio = PulseAudioManager(resolver.context, resolver)
     private val syswow64Mutex = Mutex()
+    private val fastPreflightMutex = Mutex()
     // La preparación inicial y el lanzamiento pueden solicitar el mismo prefijo.
     // Serializamos wineboot para no corromper su registro ni su directorio.
     private val prefixBootstrapMutex = Mutex()
@@ -486,7 +487,11 @@ class WineManager(
         onLog: (String) -> Unit = {},
     ): Int = withContext(Dispatchers.IO) {
         prefixBootstrapMutex.withLock {
-            createPrefixOnIo(prefixName, is64Bit, onLog)
+            // wineboot -i ya fue completado en la instalación inicial.
+            // No volver a recorrer la resolución del kit y las DLL al iniciar
+            // juegos x64 si el marcador persistente de Wine es válido.
+            if (is64Bit && isSharedPrefixInitialized()) 0
+            else createPrefixOnIo(prefixName, is64Bit, onLog)
         }
     }
 
@@ -602,7 +607,55 @@ class WineManager(
     // ------------------------------------------------------------------
 
     @Volatile
-    private var fastPreflightResult: Boolean? = null
+    private var fastPreflightResult: Pair<String, Boolean>? = null
+
+    // Only runtime metadata is cached; NEVER credentials or Steam session data.
+    // A negative fast-path result expires after 12 hours; changed binaries
+    // invalidate either result immediately on the next check.
+    private fun fastPreflightFingerprint(): String? {
+        val native = resolver.nativeBinary("libbox64bionic.so") ?: return null
+        val root = resolver.rootfsDir
+        val files = listOf(
+            native,
+            File(root, "opt/wine/bin/wine"),
+            File(root, "opt/wine/lib/wine/x86_64-unix/ntdll.so"),
+            resolver.wineAndroidMarkerFile(),
+            resolver.wlRootfsMarkerFile(),
+        )
+        if (files.take(3).any { !it.isFile }) return null
+        return files.joinToString("|") { file ->
+            "${file.absolutePath}:${file.length()}:${file.lastModified()}"
+        }
+    }
+
+    private fun readFastPreflightCache(fingerprint: String): Boolean? = runCatching {
+        val file = File(resolver.runtimeDir, ".fast-preflight.cache")
+        val parts = file.readText().lines()
+        if (parts.size < 3 || parts[0] != fingerprint) return@runCatching null
+        val last = parts[2].toLongOrNull() ?: return@runCatching null
+        val age = System.currentTimeMillis() - last
+        if (age < 0 || age > if (parts[1] == "true") 3 * 86_400_000L else 12 * 3_600_000L) {
+            return@runCatching null
+        }
+        when (parts[1]) {
+            "true" -> true
+            "false" -> false
+            else -> null
+        }
+    }.getOrNull()
+
+    private fun writeFastPreflightCache(fingerprint: String, supported: Boolean) {
+        runCatching {
+            File(resolver.runtimeDir, ".fast-preflight.cache").apply {
+                parentFile?.mkdirs()
+                writeText("$fingerprint\n$supported\n${System.currentTimeMillis()}\n")
+            }
+        }
+    }
+
+    /** Probe once during runtime setup; launch uses the same cached result. */
+    suspend fun prepareFastLaunch(onLog: (String) -> Unit = {}): Boolean =
+        withContext(Dispatchers.IO) { fastPreflight(onLog) }
 
     /** ¿Están todos los binarios para intentar el arranque sin PRoot? */
     private fun fastLaunchReady(): Boolean {
@@ -670,39 +723,49 @@ class WineManager(
      * Comprueba una vez por proceso que Wine arranca sin PRoot (`--version`,
      * no necesita X). Si falla, se usa PRoot como siempre.
      */
-    private suspend fun fastPreflight(log: (String) -> Unit): Boolean {
-        fastPreflightResult?.let { return it }
-        if (!fastLaunchReady()) {
-            fastPreflightResult = false
-            return false
-        }
-        val rootfs = resolver.rootfsDir.absolutePath
-        val env = fastEnv(RuntimeResolver.SHARED_PREFIX_NAME, envFor(null).toMutableMap())
+    private suspend fun fastPreflight(log: (String) -> Unit): Boolean =
+        fastPreflightMutex.withLock {
+            val fingerprint = fastPreflightFingerprint() ?: return@withLock false
+            fastPreflightResult?.takeIf { it.first == fingerprint }?.let {
+                return@withLock it.second
+            }
+            if (!fastLaunchReady()) {
+                fastPreflightResult = fingerprint to false
+                return@withLock false
+            }
+            readFastPreflightCache(fingerprint)?.let { cached ->
+                fastPreflightResult = fingerprint to cached
+                log("[FAST] Resultado reutilizado para el runtime actual: $cached")
+                return@withLock cached
+            }
+            val rootfs = resolver.rootfsDir.absolutePath
+            val env = fastEnv(RuntimeResolver.SHARED_PREFIX_NAME, envFor(null).toMutableMap())
 
-        suspend fun step(name: String, cmd: List<String>): Int {
-            val out = StringBuilder()
-            val code = runCatching {
-                runner.run(cmd, env, timeoutMillis = 45_000) { line -> out.appendLine(line) }
-            }.onFailure { e ->
-                log("[FAST] $name excepción: ${e.javaClass.simpleName}: ${e.message}")
-            }.getOrDefault(-999)
-            log("[FAST] $name -> $code")
-            out.lines().filter { it.isNotBlank() }.takeLast(4).forEach { log("[FAST]   $it") }
-            return code
-        }
+            suspend fun step(name: String, cmd: List<String>): Int {
+                val out = StringBuilder()
+                val code = runCatching {
+                    runner.run(cmd, env, timeoutMillis = 45_000) {
+                        line -> out.appendLine(line)
+                    }
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    log("[FAST] $name excepción: ${e.javaClass.simpleName}")
+                }.getOrDefault(-999)
+                log("[FAST] $name -> $code")
+                return code
+            }
 
-        // 1) box64 nativo (Bionic)  2) wine --version a través de él.
-        if (step("box64 --version", fastCommand(listOf("--version"))) != 0) {
-            fastPreflightResult = false
-            return false
+            // No cache a successful fast path unless BOTH commands succeed.
+            val supported =
+                step("box64 --version", fastCommand(listOf("--version"))) == 0 &&
+                step(
+                    "wine --version",
+                    fastCommand(listOf("$rootfs/opt/wine/bin/wine", "--version")),
+                ) == 0
+            fastPreflightResult = fingerprint to supported
+            writeFastPreflightCache(fingerprint, supported)
+            supported
         }
-        val code = step(
-            "wine --version",
-            fastCommand(listOf("$rootfs/opt/wine/bin/wine", "--version")),
-        )
-        fastPreflightResult = code == 0
-        return code == 0
-    }
 
     /**
      * Aplica ediciones de registro con `wine reg import` sobre un fichero .reg
