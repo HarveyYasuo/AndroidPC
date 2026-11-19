@@ -384,9 +384,18 @@ hashes verificados. La prueba del Pixel selecciona el paquete PanVK del
 APK sin activar un controlador persistente. Cada sonda comprueba primero
 las dependencias glibc, después exige la GPU esperada dentro de PRoot y
 finalmente comprueba los 16 frames y ambos píxeles de DXVK en Xvfb.
-En el OnePlus, Mesa transfiere los píxeles renderizados por la GPU a Xvfb
-por la ruta X11 de copia. La activación automática sigue condicionada al
-perfil validado del A50.
+La prueba configura en el OnePlus la ruta X11 de copia de Mesa para
+presentar en Xvfb. La activación automática sigue condicionada al perfil
+validado del A50.
+
+En la matriz aislada, el OnePlus 11 cargó DD-Turnip en PRoot y DXVK 3.0.2
+creó el dispositivo D3D11 sobre la Adreno 740 (nivel de características
+11_0). La primera lectura de su backbuffer devolvió verde (`#00ff00`).
+El script salió con código 26 sin recibir el resultado final de
+presentación. La lectura confirma el backbuffer de D3D11, mientras que
+los fotogramas de la ventana en Xvfb quedan pendientes de validar.
+La sonda registra por separado la entrada y el retorno de cada
+`Present`, y conserva los errores de DXVK y Xvfb al fallar.
 
 ## Criterios de aceptación
 

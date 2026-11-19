@@ -1438,7 +1438,16 @@ class WineManager(
             !evidence.containsAll(listOf("D3D11_READBACK rgb=#00ff00", "D3D11_READBACK rgb=#ff00ff",
                 "D3D11_PRESENT_OK frames=16", "PANVK_D3D11_PIXELS_OK"))
         ) {
+            val lastPresent = output.lineSequence().lastOrNull {
+                it.startsWith("D3D11_PRESENT_BEGIN ") || it.startsWith("D3D11_PRESENT_RETURN ")
+            }
+            val graphicsErrors = output.lineSequence().map { it.trim() }.filter {
+                it.startsWith("err:") || it.startsWith("warn:") || it.startsWith("(EE)") ||
+                    it.contains("VK_ERROR_") || it.contains("X Error", ignoreCase = true)
+            }.distinct().take(4).joinToString(" | ") { it.take(180) }
             log("$logTag RECHAZADO: Direct3D 11/DXVK (exit=$code). ${probeFailure(output)}")
+            if (lastPresent != null) log("$logTag Última llamada: $lastPresent")
+            if (graphicsErrors.isNotEmpty()) log("$logTag DXVK/X11: $graphicsErrors")
             return false
         }
         log("$logTag DXVK presentó 16 frames Direct3D 11 y Xvfb observó ambos colores.")
@@ -1598,6 +1607,7 @@ class WineManager(
                 kill "${'$'}launcher" 2>/dev/null || true
                 wait "${'$'}launcher" 2>/dev/null || true
                 if test -s "${'$'}report" && grep -q '^D3D11_PRESENT_OK ' "${'$'}report"; then exit 0; fi
+                tail -n 6 "${'$'}work/server.log"
                 echo PANVK_D3D11_DESKTOP_NO_PRESENT
                 exit 26
             fi

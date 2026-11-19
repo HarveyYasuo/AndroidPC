@@ -107,7 +107,10 @@ int main() {
                 const unsigned expected = colorIndex == 0 ? 0x00ff00 : 0xff00ff;
                 if (rgb != expected) return fail("backbuffer pixel", E_FAIL);
             }
+            const int frameNumber = colorIndex * 8 + frame + 1;
+            std::printf("D3D11_PRESENT_BEGIN frame=%d\n", frameNumber);
             if ((hr = swapchain->Present(1, 0)) != S_OK) return fail("Present", hr);
+            std::printf("D3D11_PRESENT_RETURN frame=%d\n", frameNumber);
             Sleep(150);
         }
     }
