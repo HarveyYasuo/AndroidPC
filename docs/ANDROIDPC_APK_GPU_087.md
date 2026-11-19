@@ -23,7 +23,9 @@ git switch --track origin/feature/androidpc-apk-gpu-path-087
 El script compila por defecto **únicamente** `:app:assembleQa`; no invoca `bundleRelease`,
 no crea AAB, no invoca `jarsigner` y **por defecto no ejecuta tests**.
 La variante QA utiliza el mismo applicationId y firma local de Release, pero
-no ejecuta minificación R8 ni reducción de recursos.
+no ejecuta minificación R8 ni reducción de recursos. También reutiliza el
+Gradle Daemon en compilaciones consecutivas para evitar reinicios innecesarios
+(se puede desactivar con `-NoDaemon`).
 Su salida queda en `app/build/outputs/apk/qa/app-qa.apk`.
 Comprueba que el APK contiene `lib/arm64-v8a/libsteam_lite.so` y SHA-256.
 
