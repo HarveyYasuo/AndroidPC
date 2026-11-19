@@ -1,0 +1,103 @@
+# AndroidPC + Steam Lite: fast APK-only device-test builds.
+# No bundleRelease, no AAB, no jarsigner, no Google Play upload.
+# PowerShell 5.1+; by default preserves the release package/signing key.
+[CmdletBinding()]
+param(
+    [ValidateSet("Release", "Benchmark", "Debug")]
+    [string]$Variant = "Release",
+
+    # First build: supply the validated Rust ARM64 artifact ZIP.
+    # Later builds: omit and reuse the already-imported library.
+    [string]$ArtifactZip,
+
+    # Tests are deliberately opt-in during quick device iterations.
+    [switch]$RunTests
+)
+
+$ErrorActionPreference = "Stop"
+$root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$jniLibrary = Join-Path $root "app\src\main\jniLibs\arm64-v8a\libsteam_lite.so"
+$variantLower = $Variant.ToLowerInvariant()
+$apk = Join-Path $root "app\build\outputs\apk\$variantLower\app-$variantLower.apk"
+$keystoreProps = Join-Path $root "keystore.properties"
+
+if ($Variant -eq "Release") {
+    $hasKeystore = (Test-Path -LiteralPath $keystoreProps -PathType Leaf) -or [bool](
+        $env:KEYSTORE_FILE -and $env:KEYSTORE_PASSWORD -and
+        $env:KEY_ALIAS -and $env:KEY_PASSWORD
+    )
+    if (-not $hasKeystore) {
+        throw "Release requiere la misma clave de carga que AndroidPC instalado. Configura keystore.properties. Para pruebas separadas usa -Variant Debug o Benchmark."
+    }
+}
+
+if ($ArtifactZip) {
+    $zipPath = (Resolve-Path -LiteralPath $ArtifactZip -ErrorAction Stop).Path
+    & (Join-Path $PSScriptRoot "install-steam-lite-artifact.ps1") -ArtifactZip $zipPath
+    if (-not (Test-Path -LiteralPath $jniLibrary -PathType Leaf)) {
+        throw "La importación de Steam Lite no generó libsteam_lite.so."
+    }
+} elseif (-not (Test-Path -LiteralPath $jniLibrary -PathType Leaf)) {
+    throw "Falta libsteam_lite.so. Indica -ArtifactZip con el ZIP ARM64 verificado."
+}
+
+# Check native architecture even when using a previously imported artifact.
+$stream = [System.IO.File]::OpenRead($jniLibrary)
+try {
+    $header = New-Object byte[] 20
+    if ($stream.Read($header, 0, 20) -ne 20 -or
+        $header[0] -ne 127 -or $header[1] -ne 69 -or
+        $header[2] -ne 76 -or $header[3] -ne 70 -or
+        $header[4] -ne 2 -or $header[5] -ne 1 -or
+        [System.BitConverter]::ToUInt16($header, 18) -ne 183) {
+        throw "Steam Lite no contiene ELF AArch64 válido."
+    }
+} finally {
+    $stream.Dispose()
+}
+
+if (Test-Path -LiteralPath $apk -PathType Leaf) {
+    Remove-Item -LiteralPath $apk -Force
+}
+
+Push-Location $root
+try {
+    $tasks = @()
+    if ($RunTests) { $tasks += ":app:testDebugUnitTest" }
+    $tasks += ":app:assemble$Variant"
+    Write-Host "[APK] Variante $Variant; sin AAB y sin tareas bundleRelease."
+    & ".\gradlew.bat" @tasks "--no-daemon"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Gradle falló. No se generó un APK de pruebas válido."
+    }
+} finally {
+    Pop-Location
+}
+
+if (-not (Test-Path -LiteralPath $apk -PathType Leaf)) {
+    throw "El APK esperado no existe: $apk"
+}
+
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [System.IO.Compression.ZipFile]::OpenRead($apk)
+try {
+    $native = $archive.GetEntry("lib/arm64-v8a/libsteam_lite.so")
+    if ($null -eq $native -or $native.Length -lt 1024) {
+        throw "APK inválido: falta el motor Steam Lite ARM64."
+    }
+} finally {
+    $archive.Dispose()
+}
+
+Write-Host "[OK] APK de AndroidPC + Steam Lite verificado, SIN crear AAB."
+Write-Host "APK: $apk"
+Write-Host ("APK SHA256: " + (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash)
+if ($Variant -eq "Release") {
+    Write-Host "Instalación sobre com.harvey.androidpc: adb install -r `"$apk`""
+    Write-Host "No desinstales la app. Si falla la actualización por firma, verifica la clave de carga."
+} else {
+    Write-Host "Esta variante usa com.harvey.androidpc.debug y NO reemplaza los datos de la app Play."
+    Write-Host "Instalación: adb install -r `"$apk`""
+}
+Write-Host "APK exclusivamente para pruebas de dispositivo; no es evidencia de autorización Valve."
