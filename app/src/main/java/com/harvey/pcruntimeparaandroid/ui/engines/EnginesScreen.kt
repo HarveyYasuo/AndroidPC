@@ -388,8 +388,8 @@ private fun RuntimeGuideCard(
 
             if (gpuTools.ready) {
                 Text(
-                    "Herramientas GPU detectadas. Puedes comprobarlas dentro " +
-                        "de PRoot cuando sea necesario.",
+                    "vulkaninfo y glxinfo detectados. Esto NO significa que Wine " +
+                        "tenga acceso a la GPU del teléfono.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -409,14 +409,15 @@ private fun RuntimeGuideCard(
                 Text(
                     when {
                         gpuTools.busy -> "Preparando verificación GPU…"
-                        gpuTools.ready -> "Comprobar herramientas GPU"
+                        gpuTools.ready -> "Revisar herramientas GPU"
                         else -> "Preparar verificación GPU"
                     },
                 )
             }
             Text(
-                "Instala o repara vulkaninfo y glxinfo sin reinstalar Wine ni juegos. " +
-                    "No instala un controlador gráfico; se seguirá exigiendo GPU real.",
+                "Comprueba o repara las herramientas sin reinstalar Wine. " +
+                    "Al iniciar un juego, busca [GPU-DIAG] en el registro " +
+                    "para ver el controlador real o el error Vulkan.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
