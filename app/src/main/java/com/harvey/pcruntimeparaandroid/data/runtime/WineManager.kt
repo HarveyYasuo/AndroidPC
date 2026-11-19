@@ -1202,7 +1202,7 @@ class WineManager(
         runGameOnIo(prefixName, exeHost, args, profile, is64Bit, dllOverrides, displayConfig, onLog)
     }
 
-    /** Staged PanVK is inert until a manual guest-side probe succeeds. */
+    /** Staged PanVK is only available to the manual guest-side probe. */
     fun stagedPanvkId(): String? = PanvkDriverSandbox(resolver).stagedId()?.take(12)
     fun activePanvkId(): String? = PanvkDriverSandbox(resolver).activeId()?.take(12)
 
@@ -1234,41 +1234,126 @@ class WineManager(
                 return@withContext false
             }
             val env = envFor(null).toMutableMap().apply {
-                remove("VK_DRIVER_FILES")
-                remove("VK_ADD_DRIVER_FILES")
+                keys.removeAll { it.startsWith("VK_") }
+                remove("LD_PRELOAD")
+                // Enumerate headless; the X11 smoke test sets its own display.
+                remove("DISPLAY")
+                remove("WAYLAND_DISPLAY")
                 put("VK_ICD_FILENAMES", candidate.manifest)
-                put("VK_LOADER_DRIVERS_DISABLE", "*lvp*,*lavapipe*,*swrast*")
+                put("VK_LOADER_LAYERS_DISABLE", "*")
                 put("LIBGL_ALWAYS_SOFTWARE", "0")
+                put("MESA_SHADER_CACHE_DISABLE", "true")
             }
-            val command = prootBase("system-setup", emptyList(), "/").apply {
-                add("/usr/bin/vulkaninfo")
-                add("--summary")
-            }
-            val output = StringBuilder()
-            val code = try {
-                runner.run(command, env, timeoutMillis = 20_000) { line ->
-                    if (output.length < 128_000) output.appendLine(line.take(2000))
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                log("[PANVK] Prueba no ejecutable: ${e.javaClass.simpleName}")
+            val guestLibrary = candidate.manifest.substringBeforeLast('/') + "/libvulkan_panfrost.so"
+            val dependencyDir = candidate.guestDependencyDir
+            val (linkCode, linkOutput) = panvkProbeCommand(
+                listOf("/lib/ld-linux-aarch64.so.1", "--list", guestLibrary), env, dependencyDir,
+            )
+            if (linkCode != 0) {
+                val error = linkOutput.lineSequence().filter {
+                    it.contains("error", ignoreCase = true) || it.contains("not found", ignoreCase = true)
+                }.distinct().take(3).joinToString(" | ").take(450)
+                log("[PANVK] RECHAZADO: dependencias glibc (exit=$linkCode). $error")
                 return@withContext false
             }
-            val detected = HardwareGpuPolicy.vulkan(output.toString(), code, requirePanvk = true)
-            if (detected != null) {
-                log("[PANVK] GPU física enumerada en PRoot: ${detected.deviceName}. " +
-                    "Falta comprobar creación de dispositivo, presentación X11 y DXVK. " +
-                    "El candidato sigue desactivado para juegos.")
-            } else {
+            log("[PANVK] Dependencias glibc resueltas (SHA ${candidate.sha256.take(12)}).")
+
+            val (code, output) = panvkProbeCommand(
+                listOf("/usr/bin/vulkaninfo", "--summary"), env, dependencyDir,
+            )
+            val detected = HardwareGpuPolicy.vulkan(output, code, requirePanvk = true)
+            if (detected == null) {
                 log("[PANVK] RECHAZADO: " + HardwareGpuPolicy.failureSummary(
-                    HardwareGraphicsApi.VULKAN, output.toString(), code,
+                    HardwareGraphicsApi.VULKAN, output, code,
                 ))
-                log("[PANVK] No se activó el controlador: " +
-                    "falta GPU física Mali, driver PanVK o ejecución exitosa.")
+                return@withContext false
             }
-            detected != null
+            log("[PANVK] GPU física enumerada en PRoot: ${detected.deviceName}.")
+            val (wsiCode, wsiOutput) = probePanvkX11(env, dependencyDir)
+            if (wsiCode != 0 || wsiOutput.lineSequence().none { it == "PANVK_X11_FRAME_CHANGED" }) {
+                val note = wsiOutput.lineSequence().filter {
+                    it.contains("PANVK_X11_") || it.contains("error", ignoreCase = true) ||
+                        it.contains("failed", ignoreCase = true) || it.contains("vkCreate", ignoreCase = true)
+                }.distinct().take(4).joinToString(" | ").take(450)
+                log("[PANVK] RECHAZADO: presentación X11 (exit=$wsiCode). $note")
+                return@withContext false
+            }
+            log("[PANVK] vkcube terminó y se observaron píxeles nuevos en Xvfb. Falta validar DXVK.")
+            true
         }
+
+    private suspend fun panvkProbeCommand(
+        args: List<String>,
+        env: Map<String, String>,
+        dependencyDir: String?,
+    ): Pair<Int, String> {
+        val command = prootBase("system-setup", emptyList(), "/").apply {
+            // A guest watchdog can terminate vulkaninfo even while its pipe is idle.
+            addAll(listOf("/usr/bin/timeout", "-k", "2", "30"))
+            // Set this in the guest after PRoot's own Bionic loader has started.
+            if (dependencyDir != null) {
+                addAll(listOf("/usr/bin/env", "LD_LIBRARY_PATH=$dependencyDir"))
+            }
+            addAll(args)
+        }
+        val output = StringBuilder()
+        val code = runner.run(command, env, timeoutMillis = 35_000) { line ->
+            if (output.length < 64_000) output.appendLine(line.take(1000))
+        }
+        return code to output.toString()
+    }
+
+    /** Use a separate X display to leave the game server and its framebuffer alone. */
+    private suspend fun probePanvkX11(
+        env: Map<String, String>,
+        dependencyDir: String?,
+    ): Pair<Int, String> {
+        val tmp = File(resolver.runtimeDir, "tmp").apply { mkdirs() }
+        val scratch = java.nio.file.Files.createTempDirectory(tmp.toPath(), "panvk-x11-").toFile()
+        val script = """
+            set -eu
+            work="${'$'}1"
+            display=:87
+            if ! test -x /usr/bin/vkcube; then echo PANVK_X11_CUBE_MISSING; exit 20; fi
+            if test -e /tmp/.X87-lock || test -e /tmp/.X11-unix/X87; then
+                echo PANVK_X11_DISPLAY_BUSY; exit 21
+            fi
+            /usr/bin/timeout -k 2 25 /usr/bin/Xvfb "${'$'}display" -ac -noreset -nolisten tcp \
+                -screen 0 512x512x24 -extension GLX -fbdir "${'$'}work" >"${'$'}work/server.log" 2>&1 &
+            xpid=${'$'}!
+            trap 'kill "${'$'}xpid" 2>/dev/null || true; wait "${'$'}xpid" 2>/dev/null || true' EXIT
+            frame="${'$'}work/Xvfb_screen0"
+            ready=no
+            for attempt in 1 2 3 4 5 6 7 8 9 10; do
+                if test -S /tmp/.X11-unix/X87 && test -s "${'$'}frame"; then ready=yes; break; fi
+                sleep 0.2
+            done
+            if test "${'$'}ready" != yes; then
+                echo PANVK_X11_SERVER_FAILED; tail -n 4 "${'$'}work/server.log"; exit 22
+            fi
+            pixel_checksum() { tail -c 1048576 "${'$'}frame" | cksum; }
+            before=${'$'}(pixel_checksum)
+            DISPLAY="${'$'}display" /usr/bin/timeout -k 2 18 /usr/bin/vkcube --c 60 &
+            cube=${'$'}!
+            changed=no
+            while kill -0 "${'$'}cube" 2>/dev/null; do
+                if test "${'$'}(pixel_checksum)" != "${'$'}before"; then changed=yes; break; fi
+                sleep 0.03
+            done
+            wait "${'$'}cube"
+            if test "${'$'}changed" != yes; then echo PANVK_X11_NO_PIXEL_CHANGE; exit 23; fi
+            echo PANVK_X11_FRAME_CHANGED
+        """.trimIndent()
+        return try {
+            panvkProbeCommand(
+                listOf("/bin/sh", "-c", script, "panvk-x11", "/tmp/${scratch.name}"),
+                env,
+                dependencyDir,
+            )
+        } finally {
+            scratch.deleteRecursively()
+        }
+    }
 
     /**
      * Mandatory PRE-LAUNCH GPU check. The software Vulkan loader can return a

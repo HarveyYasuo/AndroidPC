@@ -717,15 +717,15 @@ class EnginesViewModel(
                 val valid = wineManager.testStagedPanvk { line ->
                     if (line.contains("[PANVK]")) {
                         notes.add(line.take(180))
+                        android.util.Log.i("AndroidPC-GPU", line)
                     }
                 }
                 _panvk.value = PanvkUi(
                     staged = wineManager.stagedPanvkId(),
                     active = wineManager.activePanvkId(),
                     message = if (valid) {
-                        "PRoot enumeró la GPU Mali con PanVK. Faltan las pruebas " +
-                            "de creación del dispositivo, presentación X11 y DXVK. " +
-                            "El controlador sigue desactivado para juegos."
+                        "PanVK ejecutó vkcube en X11 y cambió el framebuffer. " +
+                            "DXVK queda pendiente y el controlador sigue aislado."
                     } else {
                         notes.firstOrNull { it.contains("RECHAZADO") } ?:
                             notes.lastOrNull() ?: "PanVK no pasó el sondeo; sigue desactivado."

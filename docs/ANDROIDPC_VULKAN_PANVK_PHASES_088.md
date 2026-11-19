@@ -45,12 +45,16 @@ No modificar `/vendor`, SELinux, nodos del kernel, prefijos Wine ni depots de St
 - Los ZIP de **Android Bionic / AdrenoTools** (por ejemplo `meta.json` +
   `libvulkan_panfrost.so` compilado para Android) no sirven como ICD glibc
   de Ubuntu y deben rechazarse.
+- El ZIP de diagnóstico puede incluir dependencias glibc ARM64 permitidas
+  cuando el ICD las declara en `DT_NEEDED`. Se verifican junto con el ICD,
+  y su ruta solo se pasa a los procesos de la prueba en PRoot.
 - La importación **NO carga ni habilita** el driver. Para probarlo el usuario
   debe confirmar por separado un aviso de riesgo de bloqueo del kernel/GPU.
-- El test inicia únicamente `vulkaninfo --summary` dentro de PRoot con un
-  manifiesto ICD aislado y rechaza código distinto de 0, dispositivo CPU o
-  nombre que no sea Mali / controlador que no se identifique como PanVK.
-- Un resultado positivo comprueba enumeración Mali/PanVK. El ICD experimental
+- El test ejecuta `ld-linux-aarch64.so.1 --list` para verificar dependencias y
+  `vulkaninfo --summary` sin pantalla para comprobar la enumeración Mali/PanVK.
+  Si esa comprobación pasa, ejecuta `vkcube` en un Xvfb separado (:87) y
+  exige salida correcta y un cambio en los píxeles del framebuffer.
+- El ICD experimental
   queda fuera de las sesiones Wine, incluso si una versión anterior dejó una
   referencia activa. La pantalla permite limpiar esa referencia.
 
@@ -92,6 +96,42 @@ por el usuario. No instalar un ZIP Bionic de Winlator en el runtime Ubuntu.
   compilación para el RootFS objetivo sin esas rutas del host de build y con las
   dependencias disponibles en el invitado. El artefacto se inspeccionó sin cargarlo.
 
+### Sondeo autorizado en el Galaxy A50
+
+Se preparó una copia de diagnóstico del artefacto v26.3.1. Solo se retiró
+la entrada `DT_RUNPATH` de su tabla dinámica. Se conservaron los 18
+`DT_NEEDED` y los símbolos del ICD. SHA-256 de la copia:
+`86d60f5a3c42adad5599f119877b95cc7332562ae988c53231b839be6cddce4f`.
+
+1. El primer intento terminó con código 127: el RootFS no tenía
+   `libSPIRV-Tools.so`. Se enlazó esa biblioteca localmente a partir del
+   [paquete ARM64 de Ubuntu Noble](https://packages.ubuntu.com/noble-updates/arm64/spirv-tools)
+   y se comprobaron las cinco exportaciones requeridas por el ICD. SHA-256:
+   `262fd5eaed3d35b54da19624c7bb4646a12b236355ae4e6b2d240460c2872635`.
+2. Con SPIRV aislado, el cargador resolvió los nombres de las dependencias, pero
+   `vkCreateInstance` falló porque Wayland no exportaba `wl_fixes_interface`.
+   Se verificó el símbolo en
+   [Wayland 1.24, Ubuntu ARM64](https://packages.ubuntu.com/resolute/arm64/libwayland-client0)
+   y se incluyeron las bibliotecas DRI3 y Present de Debian ARM64 que exportan
+   `xcb_dri3_import_syncobj_checked` y `xcb_present_pixmap_synced`.
+3. Con las cuatro dependencias aisladas se superó la resolución de bibliotecas.
+   El primer `vulkaninfo` se detuvo buscando el display :0 heredado del entorno
+   Wine. La enumeración se separó de la prueba X11 y se ejecuta sin `DISPLAY`.
+4. En el A50, la QA instalada comprobó las dependencias del paquete
+   `703c61c88a03…` y enumeró **Mali-G72 MC3** con PanVK. `vkcube --c 60`
+   terminó con código 0 en el display :87 y cambió el checksum de los
+   píxeles del framebuffer. Tras el sondeo no quedaron procesos
+   `vulkaninfo`, `vkcube` o `Xvfb` activos.
+
+El ZIP probado tiene SHA-256
+`fc78958beaa5085422de23c701366f52248d1513b7cf01b4a02e4737333f7bb9`.
+Las bibliotecas extraídas se verificaron con metadatos ARM64 de cada
+distribución. Las versiones XCB usadas fueron `1.17.0-2+b1` de Debian Trixie.
+
+Las dependencias se cargan directamente del paquete de prueba. El RootFS
+conserva sus bibliotecas instaladas. Este paquete se generó localmente y no
+forma parte del APK ni de los archivos del repositorio.
+
 ## Fase 3 — Validación GPU dentro de Wine y DXVK
 
 - El runtime ya contiene el filtro de GPU física mediante `vulkaninfo` y
@@ -100,10 +140,9 @@ por el usuario. No instalar un ZIP Bionic de Winlator en el runtime Ubuntu.
   `DXVK_FILTER_DEVICE_NAME` pide a DXVK seleccionar el nombre detectado. La
   selección efectiva se confirma en el registro de DXVK.
 - Si el runtime solo ve llvmpipe o Vulkan sin GPU real, se bloquea el juego.
-- **Pendiente de comprobación en hardware:** que el ICD glibc exponga las
-  funciones Vulkan requeridas por DXVK y tenga integración Xlib/X11 WSI real
-  con Xvfb. `vulkaninfo --summary` confirma enumeración, no presentación.
-  No se habilita un fallback CPU para salvar ese problema.
+- X11 WSI pasó con `vkcube` en el A50. Queda comprobar las funciones necesarias
+  para DXVK y presentar un frame Direct3D desde Wine/Box64. La prueba de
+  `vulkaninfo --summary` se usa para identificar la GPU en el invitado.
 
 ### Punto de ruptura en el A50
 
@@ -179,10 +218,11 @@ rechaza `adb install -r`, NO desinstalar ni borrar datos.
 - [x] La build QA compila Kotlin + C/NDK en Windows sin errores.
 - [x] `Probar Vulkan nativo` devuelve nombre, tipo y versión de un
       `VkPhysicalDevice` en el Galaxy A50 (o un error real).
-- [ ] Un PanVK glibc compatible se importa con SHA-256; ZIP Bionic se rechaza.
-- [ ] El usuario confirma una prueba explícita. `vulkaninfo` debe enumerar
+- [x] El paquete glibc de prueba se verificó, importó y mantuvo aislado.
+- [x] El usuario confirma una prueba explícita. `vulkaninfo` debe enumerar
       Mali y reportar `panvk`, sin llvmpipe ni dispositivos CPU.
-- [ ] Se prueba X11 WSI y las extensiones Vulkan requeridas por DXVK.
+- [x] X11 WSI se prueba con cambio observable en el framebuffer de Xvfb.
+- [ ] Se comprueban las extensiones Vulkan requeridas por DXVK.
 - [ ] Se realiza un ensayo de juego ligero; después Avakin Life, comparando
       arranque, FPS y fallos de Vulkan. No afirmarlo antes.
 - [ ] El control de activación anterior se puede limpiar sin borrar los archivos importados.

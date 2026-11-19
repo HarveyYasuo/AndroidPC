@@ -30,6 +30,7 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
     data class Candidate(
         val sha256: String,
         val manifest: String,
+        val guestDependencyDir: String?,
     )
 
     fun stagedId(): String? = stagedRef.readTextOrNull()
@@ -45,6 +46,7 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
     suspend fun importFrom(uri: Uri): Candidate = withContext(Dispatchers.IO) {
         root.mkdirs()
         val temp = File.createTempFile(".panvk-staging-", ".so", resolver.context.cacheDir)
+        val dependencies = mutableMapOf<String, File>()
         try {
             val source = resolver.context.contentResolver.openInputStream(uri)
                 ?: error("No se pudo abrir el archivo del controlador.")
@@ -68,7 +70,18 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
                             val name = entry.name
                             require(!name.contains("..") && !name.startsWith("/") &&
                                 !name.contains('\\')) { "Ruta ZIP no permitida." }
-                            if (!entry.isDirectory &&
+                            val fileName = name.substringAfterLast('/')
+                            if (!entry.isDirectory && fileName in ALLOWED_DEPENDENCIES) {
+                                require(fileName !in dependencies) { "Dependencia repetida: $fileName" }
+                                val dependencyTemp = File.createTempFile(
+                                    ".panvk-dependency-", ".so", resolver.context.cacheDir,
+                                )
+                                dependencies[fileName] = dependencyTemp
+                                FileOutputStream(dependencyTemp).use { dest ->
+                                    copyLimited(zip, dest, MAX_DEPENDENCY_SIZE)
+                                }
+                                require(dependencyTemp.length() > 0) { "Dependencia vacía: $fileName" }
+                            } else if (!entry.isDirectory &&
                                 name.substringAfterLast('/').contains("panfrost", true) &&
                                 name.endsWith(".so", true)
                             ) {
@@ -96,19 +109,29 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
                     FileOutputStream(temp).use { dest -> copyLimited(buffered, dest) }
                 }
             }
-            require(PanvkElf.neededLibraries(temp) != null) {
+            val driverDeps = requireNotNull(PanvkElf.neededLibraries(temp)) {
                 "Se requiere una biblioteca ELF ARM64 con dependencia glibc, " +
                     "sin RPATH/RUNPATH ni bibliotecas Android Bionic."
             }
-            val hash = sha256(temp)
+            require(validDependencies(dependencies, driverDeps)) {
+                "El paquete trae una dependencia incompatible con el controlador."
+            }
+            val hash = bundleId(temp, dependencies)
             val dir = File(root, hash.take(16))
             dir.mkdirs()
             val dest = File(dir, "libvulkan_panfrost.so")
-            if (!dest.isFile || sha256(dest) != hash) {
+            if (!dest.isFile || sha256(dest) != sha256(temp)) {
                 FileInputStream(temp).use { src ->
                     FileOutputStream(dest).use { dst -> src.copyTo(dst) }
                 }
             }
+            val dependencyDir = if (dependencies.isNotEmpty()) {
+                val localDir = File(dir, "deps").apply { mkdirs() }
+                dependencies.forEach { (name, file) ->
+                    file.copyTo(File(localDir, name), overwrite = true)
+                }
+                "/engines/androidpc-panvk/${hash.take(16)}/deps"
+            } else null
             val manifestHost = File(dir, "panvk_icd.aarch64.json")
             val manifestGuest = "/engines/androidpc-panvk/${hash.take(16)}/panvk_icd.aarch64.json"
             val soGuest = "/engines/androidpc-panvk/${hash.take(16)}/libvulkan_panfrost.so"
@@ -123,9 +146,10 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
             // Import only changes the reference used by the manual probe.
             currentCoroutineContext().ensureActive()
             stagedRef.writeText(hash)
-            Candidate(hash, manifestGuest)
+            Candidate(hash, manifestGuest, dependencyDir)
         } finally {
             temp.delete()
+            dependencies.values.forEach { it.delete() }
         }
     }
 
@@ -134,9 +158,11 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
         val dir = File(root, id.take(16))
         val file = File(dir, "libvulkan_panfrost.so")
         val manifest = File(dir, "panvk_icd.aarch64.json")
+        val dependencies = File(dir, "deps").listFiles().orEmpty().associateBy { it.name }
+        val needed = PanvkElf.neededLibraries(file) ?: return null
+        if (!validDependencies(dependencies, needed)) return null
         if (!file.isFile || !manifest.isFile ||
-            !runCatching { sha256(file) == id }.getOrDefault(false) ||
-            PanvkElf.neededLibraries(file) == null
+            !runCatching { bundleId(file, dependencies) == id }.getOrDefault(false)
         ) return null
         val guestDir = "/engines/androidpc-panvk/${id.take(16)}"
         val icd = runCatching {
@@ -149,6 +175,7 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
         return Candidate(
             id,
             "$guestDir/panvk_icd.aarch64.json",
+            if (dependencies.isNotEmpty()) "$guestDir/deps" else null,
         )
     }
 
@@ -156,7 +183,17 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
         runCatching { if (length() in 64L..66L) readText().trim() else null }.getOrNull()
 
     companion object {
-        private suspend fun copyLimited(input: java.io.InputStream, out: java.io.OutputStream) {
+        private val ALLOWED_DEPENDENCIES = setOf(
+            "libSPIRV-Tools.so", "libwayland-client.so.0",
+            "libxcb-dri3.so.0", "libxcb-present.so.0",
+        )
+        private const val MAX_DEPENDENCY_SIZE = 16L * 1024 * 1024
+
+        private suspend fun copyLimited(
+            input: java.io.InputStream,
+            out: java.io.OutputStream,
+            limit: Long = PanvkElf.MAX_SIZE,
+        ) {
             val buffer = ByteArray(64 * 1024)
             var total = 0L
             while (true) {
@@ -164,9 +201,26 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
                 val n = input.read(buffer)
                 if (n < 0) break
                 total += n
-                require(total <= PanvkElf.MAX_SIZE) { "Controlador demasiado grande." }
+                require(total <= limit) { "Archivo del controlador demasiado grande." }
                 out.write(buffer, 0, n)
             }
+        }
+
+        private fun validDependencies(dependencies: Map<String, File>, needed: List<String>): Boolean =
+            dependencies.all { (name, file) ->
+                name in ALLOWED_DEPENDENCIES && name in needed &&
+                    file.length() in 1L..MAX_DEPENDENCY_SIZE && PanvkElf.neededLibraries(file) != null
+            }
+
+        private fun bundleId(driver: File, dependencies: Map<String, File>): String {
+            val driverHash = sha256(driver)
+            if (dependencies.isEmpty()) return driverHash
+            val hashes = dependencies.toSortedMap().entries.joinToString(":") { (name, file) ->
+                "$name=${sha256(file)}"
+            }
+            val digest = MessageDigest.getInstance("SHA-256")
+            return digest.digest("$driverHash:$hashes".toByteArray())
+                .joinToString("") { String.format(Locale.US, "%02x", it.toInt() and 0xff) }
         }
 
         private fun sha256(file: File): String {
