@@ -44,7 +44,7 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
     }
 
     fun activate(candidate: Candidate) {
-        val verified = candidate(candidate.sha256)
+        val verified = this.candidate(candidate.sha256)
         require(verified?.driver?.canonicalPath == candidate.driver.canonicalPath) {
             "El controlador importado cambió; vuelve a importarlo."
         }
