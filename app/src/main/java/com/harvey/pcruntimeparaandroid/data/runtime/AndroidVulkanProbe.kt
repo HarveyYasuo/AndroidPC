@@ -26,7 +26,6 @@ internal object AndroidVulkanProbe {
         }
     }
 
-    @JvmStatic
     private external fun runNative(): String
 
     fun probe(): AndroidVulkanResult {
