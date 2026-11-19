@@ -679,7 +679,7 @@ class EnginesViewModel(
                 }
                 _gpuTools.value = if (ok) GpuToolsUi(
                     ready = true,
-                    message = "Herramientas listas. Ya puedes probar el juego y verificar la GPU real.",
+                    message = "Verificadores listos. La aceleración real se comprueba al iniciar el juego.",
                 ) else GpuToolsUi(
                     ready = false,
                     error = "No se pudieron instalar las herramientas. " +
