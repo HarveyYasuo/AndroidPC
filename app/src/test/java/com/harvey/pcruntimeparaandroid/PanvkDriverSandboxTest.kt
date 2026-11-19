@@ -1,17 +1,35 @@
 package com.harvey.pcruntimeparaandroid
 
 import com.harvey.pcruntimeparaandroid.data.runtime.PanvkElf
+import com.harvey.pcruntimeparaandroid.data.runtime.PanvkDriverSandbox
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class PanvkDriverSandboxTest {
     @get:Rule val temp = TemporaryFolder()
+
+    @Test
+    fun automaticPanvkRequiresTheValidatedModelAndKernelBuild() {
+        val release = "4.14.194 - Mint Beta 1413"
+        val version = "#1 SMP PREEMPT Wed Jul 30 03:56:26 PST 2025"
+        fun supported(model: String = "SM-A505F", board: String = "exynos9611",
+                      sdk: Int = 34, kernelVersion: String = version) =
+            PanvkDriverSandbox.supportsDefaultDevice(model, board, "exynos9610", sdk, release, kernelVersion)
+
+        assertTrue(supported())
+        assertFalse(supported(model = "SM-A505FN"))
+        assertFalse(supported(board = "other"))
+        assertFalse(supported(sdk = 35))
+        assertFalse(supported(kernelVersion = "#1 SMP PREEMPT other"))
+    }
 
     // A sectionless ELF fixture: the loader uses program headers, not section names.
     private fun elf(vararg dependencies: String): ByteBuffer {

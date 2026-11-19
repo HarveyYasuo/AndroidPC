@@ -3,7 +3,7 @@
 **Rama:** `feature/androidpc-vulkan-panvk-stages-088`  
 **Aplicación:** AndroidPC con Steam Lite integrado, sin apps separadas.  
 **Modo de entrega:** exclusivamente APK QA, `versionCode=23`. **NO generar AAB para estas pruebas.**  
-**Estado de la ruta invitada:** PanVK queda aislado para diagnóstico manual. Wine requiere una ruta acelerada comprobada.
+**Estado de la ruta invitada:** el APK incluye PanVK como controlador predeterminado para la configuración validada del A50. El sondeo de controladores importados sigue disponible en QA.
 
 ## 0. Restricciones de seguridad
 
@@ -54,9 +54,9 @@ No modificar `/vendor`, SELinux, nodos del kernel, prefijos Wine ni depots de St
   `vulkaninfo --summary` sin pantalla para comprobar la enumeración Mali/PanVK.
   Si esa comprobación pasa, ejecuta `vkcube` en un Xvfb separado (:87) y
   exige salida correcta y un cambio en los píxeles del framebuffer.
-- El ICD experimental
-  queda fuera de las sesiones Wine, incluso si una versión anterior dejó una
-  referencia activa. La pantalla permite limpiar esa referencia.
+- La importación manual se reserva a pruebas explícitas, incluso si una
+  versión anterior dejó una referencia activa. La pantalla permite limpiar
+  esa referencia.
 
 ### Referencias técnicas
 
@@ -77,10 +77,9 @@ No modificar `/vendor`, SELinux, nodos del kernel, prefijos Wine ni depots de St
   — la ruta Android Bionic requiere un wrapper WSI; la ruta glibc tiene un
   ICD separado, y **Wine + Box64/FEX no queda automáticamente verificado**.
 
-**No se incluye ni descarga automáticamente ningún driver PanVK de terceros**
-en esta rama. Para probar la fase 2 con hardware real se necesita un ELF
-glibc ARM64 de PanVK compilado/obtenido de una fuente validada y confirmado
-por el usuario. No instalar un ZIP Bionic de Winlator en el runtime Ubuntu.
+La prueba manual usa un ELF glibc ARM64 confirmado por el usuario.
+El controlador predeterminado usa exclusivamente el paquete glibc del APK
+con SHA-256 fijo y su propia carpeta en `filesDir/engines`.
 
 ### Artefacto glibc v26.3.1 inspeccionado en Windows
 
@@ -267,6 +266,29 @@ un manifiesto, falta un archivo o Steam requiere autenticación, AndroidPC
 informa del problema antes de iniciar Wine.
 Se comprobó con Avakin Life en dos inicios en frío del Galaxy A50 y desde
 Biblioteca, con la sesión guardada y la instalación existente.
+
+### PanVK predeterminado
+
+Al usar **Iniciar** en un juego x64, AndroidPC selecciona el paquete
+incluido si coinciden el modelo **SM-A505F**, Android 14, la placa
+`exynos9611`, el hardware `exynos9610` y la compilación probada del kernel
+**4.14.194 Mint Beta 1413**. La app comprueba que el renderer de Android
+sea Mali-G72 y que el sondeo en PRoot encuentre **Mali-G72 MC3** con PanVK.
+La selección automática se aplica a perfiles Automático, DXVK y Vulkan.
+Se usa el prefijo habitual y se respeta la resolución configurada.
+Si el sondeo falla, se aplica la comprobación habitual de GPU por hardware.
+
+En el A50, el arranque normal de Avakin Life registró el ICD incluido
+`703c61c88a03…`, DXVK 3.0.2, Mali-G72 MC3 y la creación de la cadena
+de presentación. El juego mostró su pantalla de novedades. El paquete
+incluye los avisos de licencia y el origen de los componentes en
+`assets/panvk-notices`.
+
+Firebase Test Lab ofrece teléfonos físicos para ampliar la cobertura.
+Para comparar GPU y controladores en dispositivos de su catálogo, la carga
+útil es la sonda reproducible de Direct3D 11, con el runtime Ubuntu/Wine
+preparado en la propia prueba. La comprobación del kernel personalizado
+se hizo localmente por ADB. [Catálogo y consulta con gcloud](https://firebase.google.com/docs/test-lab/android/available-testing-devices) · [Pruebas de instrumentación](https://firebase.google.com/docs/test-lab/android/instrumentation-test)
 
 La script comprueba que el APK final incluye tanto `libsteam_lite.so`
 como `libandroidpc_gpu_probe.so` (ARM64). No se ejecuta `bundleRelease`,

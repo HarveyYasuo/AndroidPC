@@ -4,6 +4,8 @@ import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -15,15 +17,15 @@ import java.util.Locale
 import java.util.zip.ZipInputStream
 
 /**
- * Opt-in staging of a user-provided glibc AArch64 PanVK ICD.
- *
- * Never installs a Bionic Android driver in Ubuntu and never loads an
- * unverified .so. The candidate stays out of the default Wine environment.
- * Third-party GPU drivers may trigger kernel faults. Explicit QA tests require
- * user confirmation in the UI.
+ * Keeps imported PanVK separate from the pinned controller in the APK.
+ * Only the pinned bundle is eligible for automatic use.
  */
-internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
-    private val root get() = File(resolver.enginesHost, "androidpc-panvk")
+internal class PanvkDriverSandbox(
+    private val resolver: RuntimeResolver,
+    private val bundled: Boolean = false,
+) {
+    private val directoryName get() = if (bundled) "androidpc-panvk-system" else "androidpc-panvk"
+    private val root get() = File(resolver.enginesHost, directoryName)
     private val stagedRef get() = File(root, "staged.sha")
     private val activeRef get() = File(root, "active.sha")
 
@@ -44,12 +46,26 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
     }
 
     suspend fun importFrom(uri: Uri): Candidate = withContext(Dispatchers.IO) {
+        val source = resolver.context.contentResolver.openInputStream(uri)
+            ?: error("No se pudo abrir el archivo del controlador.")
+        source.use { install(it) }
+    }
+
+    suspend fun bundledCandidate(): Candidate = withContext(Dispatchers.IO) {
+        check(bundled)
+        bundledInstall.withLock {
+            candidate(BUNDLED_HASH) ?: resolver.context.assets.open(BUNDLED_ASSET).use {
+                install(it, expectedHash = BUNDLED_HASH)
+                checkNotNull(candidate(BUNDLED_HASH)) { "No se pudo confirmar la copia instalada de PanVK." }
+            }
+        }
+    }
+
+    private suspend fun install(source: java.io.InputStream, expectedHash: String? = null): Candidate {
         root.mkdirs()
         val temp = File.createTempFile(".panvk-staging-", ".so", resolver.context.cacheDir)
         val dependencies = mutableMapOf<String, File>()
-        try {
-            val source = resolver.context.contentResolver.openInputStream(uri)
-                ?: error("No se pudo abrir el archivo del controlador.")
+        return try {
             source.use { input ->
                 val buffered = BufferedInputStream(input)
                 buffered.mark(4)
@@ -117,6 +133,7 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
                 "El paquete trae una dependencia incompatible con el controlador."
             }
             val hash = bundleId(temp, dependencies)
+            require(expectedHash == null || hash == expectedHash) { "La huella del paquete PanVK no coincide." }
             val dir = File(root, hash.take(16))
             dir.mkdirs()
             val dest = File(dir, "libvulkan_panfrost.so")
@@ -130,11 +147,11 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
                 dependencies.forEach { (name, file) ->
                     file.copyTo(File(localDir, name), overwrite = true)
                 }
-                "/engines/androidpc-panvk/${hash.take(16)}/deps"
+                "/engines/$directoryName/${hash.take(16)}/deps"
             } else null
             val manifestHost = File(dir, "panvk_icd.aarch64.json")
-            val manifestGuest = "/engines/androidpc-panvk/${hash.take(16)}/panvk_icd.aarch64.json"
-            val soGuest = "/engines/androidpc-panvk/${hash.take(16)}/libvulkan_panfrost.so"
+            val manifestGuest = "/engines/$directoryName/${hash.take(16)}/panvk_icd.aarch64.json"
+            val soGuest = "/engines/$directoryName/${hash.take(16)}/libvulkan_panfrost.so"
             manifestHost.writeText(
                 JSONObject().put("file_format_version", "1.0.0").put(
                     "ICD",
@@ -145,7 +162,7 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
             File(dir, "sha256.txt").writeText(hash)
             // Import only changes the reference used by the manual probe.
             currentCoroutineContext().ensureActive()
-            stagedRef.writeText(hash)
+            if (!bundled) stagedRef.writeText(hash)
             Candidate(hash, manifestGuest, dependencyDir)
         } finally {
             temp.delete()
@@ -164,7 +181,7 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
         if (!file.isFile || !manifest.isFile ||
             !runCatching { bundleId(file, dependencies) == id }.getOrDefault(false)
         ) return null
-        val guestDir = "/engines/androidpc-panvk/${id.take(16)}"
+        val guestDir = "/engines/$directoryName/${id.take(16)}"
         val icd = runCatching {
             if (manifest.length() !in 1L..4096L) return null
             JSONObject(manifest.readText()).getJSONObject("ICD")
@@ -183,6 +200,20 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
         runCatching { if (length() in 64L..66L) readText().trim() else null }.getOrNull()
 
     companion object {
+        private const val BUNDLED_ASSET = "panvk-a50.zip"
+        private const val BUNDLED_HASH = "703c61c88a030139201220774ca5d8620d00bb979d343f90b312759073f86c4f"
+        private val bundledInstall = Mutex()
+
+        internal fun supportsDefaultDevice(
+            model: String,
+            board: String,
+            hardware: String,
+            sdk: Int,
+            kernelRelease: String,
+            kernelVersion: String,
+        ): Boolean = model == "SM-A505F" && board == "exynos9611" && hardware == "exynos9610" &&
+            sdk == 34 && kernelRelease == "4.14.194 - Mint Beta 1413" &&
+            kernelVersion == "#1 SMP PREEMPT Wed Jul 30 03:56:26 PST 2025"
         private val ALLOWED_DEPENDENCIES = setOf(
             "libSPIRV-Tools.so", "libwayland-client.so.0",
             "libxcb-dri3.so.0", "libxcb-present.so.0",

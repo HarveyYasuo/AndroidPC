@@ -580,6 +580,8 @@ class LibraryViewModel(
                 DisplayConfig(width = 960, height = 540)
             } else if ((profile?.resolutionWidth ?: 0) > 0 && (profile?.resolutionHeight ?: 0) > 0) {
                 DisplayConfig(width = profile!!.resolutionWidth, height = profile.resolutionHeight)
+            } else if (wineManager.prefersDefaultPanvk(game.is64Bit, profile?.renderer)) {
+                DisplayConfig(width = 960, height = 540)
             } else {
                 xServerManager.autoDisplayConfig(
                     when {
@@ -631,8 +633,9 @@ class LibraryViewModel(
                         displayConfig = displayConfig,
                         testPanvk = testPanvk,
                     ) { line ->
-                        if (testPanvk && (line.startsWith("[PANVK") || line.startsWith("[GPU") ||
-                                line.startsWith("info:") || line.startsWith("err:"))
+                        if (line.startsWith("[PANVK") || ((testPanvk ||
+                                wineManager.prefersDefaultPanvk(game.is64Bit, profile?.renderer)) &&
+                                (line.startsWith("[GPU") || line.startsWith("info:") || line.startsWith("err:")))
                         ) android.util.Log.i("AndroidPC-GPU", line.take(500))
                         _state.update { s -> s.copy(runLog = (s.runLog + line).takeLast(300)) }
                         runCatching {
