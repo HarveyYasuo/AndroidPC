@@ -62,8 +62,8 @@ int main() {
     if (FAILED(hr = adapter->GetDesc1(&info))) return fail("GetDesc1", hr);
     std::printf("D3D11_ADAPTER name=%ls vendor=0x%04x flags=0x%x feature=0x%x\n",
         info.Description, info.VendorId, info.Flags, static_cast<unsigned>(feature));
-    if ((info.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) || info.VendorId != 0x13b5)
-        return fail("hardware ARM adapter", E_FAIL);
+    if ((info.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) || info.VendorId == 0)
+        return fail("hardware adapter", E_FAIL);
 
     ComPtr<ID3D11Texture2D> backBuffer;
     ComPtr<ID3D11RenderTargetView> view;

@@ -2,6 +2,8 @@ import java.io.File
 import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
+val firebaseInstrumentation = providers.gradleProperty("androidpcFirebaseTest").orNull == "true"
+
 // Firma release: lee keystore.properties (ignorado por git) o variables de
 // entorno. Una compilación para Google Play NUNCA usa una clave de depuración.
 val keystoreProps = Properties().apply {
@@ -112,7 +114,11 @@ android {
         manifestPlaceholders["admobAppId"] = admobAppId
         buildConfigField("String", "ADMOB_APP_OPEN_UNIT", "\"$admobAppOpenUnit\"")
 
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = if (firebaseInstrumentation) {
+            "com.harvey.pcruntimeparaandroid.FirebaseGraphicsRunner"
+        } else {
+            "androidx.test.runner.AndroidJUnitRunner"
+        }
 
         // El runtime (RootFS/PRoot/Box64/Wine/Xvfb) es arm64: el APK/AAB debe ser
         // solo arm64-v8a para que Play no lo sirva a dispositivos x86/32-bit,
@@ -121,6 +127,8 @@ android {
             abiFilters += listOf("arm64-v8a")
         }
     }
+
+    if (firebaseInstrumentation) testBuildType = "qa"
 
     signingConfigs {
         create("release") {

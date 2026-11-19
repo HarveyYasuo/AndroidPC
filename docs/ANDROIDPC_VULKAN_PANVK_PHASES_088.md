@@ -290,6 +290,28 @@ Para comparar GPU y controladores en dispositivos de su catálogo, la carga
 preparado en la propia prueba. La comprobación del kernel personalizado
 se hizo localmente por ADB. [Catálogo y consulta con gcloud](https://firebase.google.com/docs/test-lab/android/available-testing-devices) · [Pruebas de instrumentación](https://firebase.google.com/docs/test-lab/android/instrumentation-test)
 
+### APK de instrumentación para Firebase Test Lab
+
+```powershell
+.\scripts\build-dxvk-smoke.ps1
+.\gradlew.bat -PandroidpcFirebaseTest=true :app:assembleQa :app:assembleQaAndroidTest
+```
+
+En la prueba de **instrumentación** se carga `app-qa.apk` en el campo de
+la app y `app-qa-androidTest.apk`, en `app/build/outputs/apk/androidTest/qa/`,
+en el campo del APK de prueba. El runner selecciona el caso
+`FirebaseGraphicsTest`. Para la primera matriz, usar teléfonos físicos
+ARM64, orientación vertical, idioma español y hasta 30 minutos para
+permitir que el instalador descargue y prepare el runtime.
+
+La prueba abre AndroidPC, comprueba el bloqueo de anuncios en Test Lab,
+crea un dispositivo Vulkan de hardware en Android y prepara el kit con
+el instalador habitual. Luego ejecuta una sonda D3D11 x64 con Wine y DXVK
+que exige el adaptador de hardware detectado dentro de PRoot, 16 llamadas
+exitosas a `Present` y ambos colores en el framebuffer Xvfb. Los pasos
+quedan en logcat bajo `AndroidPC-TestLab`. La sonda usa su propio prefijo
+temporal y se ejecuta sin cuentas de Steam o Avakin Life.
+
 La script comprueba que el APK final incluye tanto `libsteam_lite.so`
 como `libandroidpc_gpu_probe.so` (ARM64). No se ejecuta `bundleRelease`,
 no se crea AAB ni se activa CI. Instalar NDK/CMake desde Android SDK Manager

@@ -1280,55 +1280,81 @@ class WineManager(
             }
             log("[PANVK] GPU física enumerada en PRoot: ${detected.deviceName}.")
             val smoke = if (withDxvk) resolveDxvkTools(log) ?: return@withContext false else null
-            val (wsiCode, wsiOutput) = probePanvkX11(env, dependencyDir, smoke, log)
-            val adapter = wsiOutput.lineSequence().firstOrNull {
-                it.startsWith("D3D11_ADAPTER name=") &&
-                    it.contains(detected.deviceName, ignoreCase = true) && it.contains("vendor=0x13b5")
+            if (smoke != null) {
+                return@withContext verifyDxvkPresentation(detected, env, dependencyDir, smoke, log)
             }
-            val version = wsiOutput.lineSequence().firstOrNull {
-                Regex("""\bDXVK:\s+v?\d+\.\d+""").containsMatchIn(it)
-            }
-            val presented = wsiOutput.lineSequence().any { it == "D3D11_PRESENT_OK frames=16" }
-            val readback = wsiOutput.lineSequence().filter { it.startsWith("D3D11_READBACK rgb=") }
-                .toSet()
-            if (withDxvk) {
-                if (version != null) log("[PANVK] ${version.trim()}")
-                if (adapter != null) log("[PANVK] $adapter")
-                if (readback.isNotEmpty()) log("[PANVK] ${readback.joinToString(" | ")}")
-                if (presented) log("[PANVK] D3D11_PRESENT_OK frames=16")
-            }
-            val frameMarker = if (withDxvk) "PANVK_D3D11_PIXELS_OK" else "PANVK_X11_FRAME_CHANGED"
-            if (wsiCode != 0 || wsiOutput.lineSequence().none { it == frameMarker }) {
-                val lines = wsiOutput.lineSequence().filter {
-                    it.contains("PANVK_X11_") || it.contains("error", ignoreCase = true) ||
-                        it.contains("failed", ignoreCase = true) || it.contains("vkCreate", ignoreCase = true) ||
-                        it.startsWith("err:") || it.startsWith("D3D11_FAIL") ||
-                        it.startsWith("D3D11_ADAPTER") || it.startsWith("PANVK_D3D11_")
-                }.distinct().toList()
-                val note = lines.sortedBy {
-                    when {
-                        it.startsWith("D3D11_FAIL") -> 0
-                        it.startsWith("PANVK_D3D11_") && !it.endsWith("_OK") -> 1
-                        else -> 2
-                    }
-                }.take(4).joinToString(" | ").take(450)
-                val stage = if (withDxvk) "Direct3D 11/DXVK" else "presentación X11"
-                log("[PANVK] RECHAZADO: $stage (exit=$wsiCode). $note")
+            val (wsiCode, wsiOutput) = probePanvkX11(env, dependencyDir, null, log)
+            if (wsiCode != 0 || wsiOutput.lineSequence().none { it == "PANVK_X11_FRAME_CHANGED" }) {
+                log("[PANVK] RECHAZADO: presentación X11 (exit=$wsiCode). ${probeFailure(wsiOutput)}")
                 return@withContext false
             }
-            if (withDxvk) {
-                if (adapter == null || version == null || !presented ||
-                    !readback.containsAll(listOf("D3D11_READBACK rgb=#00ff00", "D3D11_READBACK rgb=#ff00ff"))
-                ) {
-                    log("[PANVK] RECHAZADO: faltan evidencias de DXVK, adaptador Mali, render o Present.")
-                    return@withContext false
-                }
-                log("[PANVK] DXVK presentó 16 frames Direct3D 11 y Xvfb observó ambos colores.")
-            } else {
-                log("[PANVK] vkcube terminó y se observaron píxeles nuevos en Xvfb. Falta validar DXVK.")
-            }
+            log("[PANVK] vkcube terminó y se observaron píxeles nuevos en Xvfb. Falta validar DXVK.")
             true
         }
+
+    /** Exercises D3D11 with the normal, hardware-only guest configuration. */
+    internal suspend fun testGuestDxvk(onLog: (String) -> Unit): Boolean = withContext(Dispatchers.IO) {
+        check(com.harvey.pcruntimeparaandroid.BuildConfig.BUILD_TYPE == "qa")
+        val env = envFor(null).toMutableMap().apply {
+            keys.removeAll { it.startsWith("VK_") }
+            remove("LD_PRELOAD")
+            remove("DISPLAY")
+            remove("WAYLAND_DISPLAY")
+            put("LIBGL_ALWAYS_SOFTWARE", "0")
+            put("VK_LOADER_LAYERS_DISABLE", "*")
+            put("VK_LOADER_DRIVERS_DISABLE", "*lvp*,*lavapipe*,*swrast*")
+        }
+        val panvk = if (prefersDefaultPanvk(true, "DXVK")) {
+            PanvkDriverSandbox(resolver, bundled = true).bundledCandidate()
+        } else null
+        val gpu = if (panvk != null) verifyPanvkGameGpu(panvk, resolve(), requireG72 = true)
+            else requireHardwareGpu("system-setup", "DXVK", onLog, vulkanHeadless = true)
+        gpu.icdPath?.let { env["VK_ICD_FILENAMES"] = it }
+        val tools = resolveDxvkTools(onLog) ?: return@withContext false
+        verifyDxvkPresentation(gpu, env, panvk?.guestDependencyDir, tools, onLog)
+    }
+
+    private suspend fun verifyDxvkPresentation(
+        gpu: VerifiedHardwareGpu,
+        env: Map<String, String>,
+        dependencyDir: String?,
+        tools: DxvkSmoke,
+        log: (String) -> Unit,
+    ): Boolean {
+        val (code, output) = probePanvkX11(env, dependencyDir, tools, log, gpu.deviceName)
+        val adapter = output.lineSequence().firstOrNull {
+            it.startsWith("D3D11_ADAPTER name=") &&
+                it.substringAfter("name=").substringBefore(" vendor=").equals(gpu.deviceName, ignoreCase = true)
+        }
+        val version = output.lineSequence().firstOrNull { Regex("""\bDXVK:\s+v?\d+\.\d+""").containsMatchIn(it) }
+        val evidence = output.lineSequence().filter {
+            it.startsWith("D3D11_READBACK rgb=") || it == "D3D11_PRESENT_OK frames=16" ||
+                it == "PANVK_D3D11_PIXELS_OK"
+        }.toSet()
+        if (version != null) log("[PANVK] ${version.trim()}")
+        if (adapter != null) log("[PANVK] $adapter")
+        evidence.forEach { log("[PANVK] $it") }
+        if (code != 0 || version == null || adapter == null ||
+            !evidence.containsAll(listOf("D3D11_READBACK rgb=#00ff00", "D3D11_READBACK rgb=#ff00ff",
+                "D3D11_PRESENT_OK frames=16", "PANVK_D3D11_PIXELS_OK"))
+        ) {
+            log("[PANVK] RECHAZADO: Direct3D 11/DXVK (exit=$code). ${probeFailure(output)}")
+            return false
+        }
+        log("[PANVK] DXVK presentó 16 frames Direct3D 11 y Xvfb observó ambos colores.")
+        return true
+    }
+
+    private fun probeFailure(output: String): String = output.lineSequence().filter {
+        it.startsWith("D3D11_") || it.startsWith("PANVK_") || it.startsWith("err:") ||
+            it.contains("failed", ignoreCase = true) || it.contains("error", ignoreCase = true)
+    }.distinct().sortedBy {
+        when {
+            it.startsWith("D3D11_FAIL") -> 0
+            it.startsWith("PANVK_") && !it.endsWith("_OK") -> 1
+            else -> 2
+        }
+    }.take(4).joinToString(" | ").take(450)
 
     private data class DxvkSmoke(
         val box64: String,
@@ -1393,6 +1419,7 @@ class WineManager(
         dependencyDir: String?,
         dxvk: DxvkSmoke?,
         log: (String) -> Unit,
+        deviceName: String = "",
     ): Pair<Int, String> {
         val tmp = File(resolver.runtimeDir, "tmp").apply { mkdirs() }
         val scratch = java.nio.file.Files.createTempDirectory(tmp.toPath(), "panvk-x11-").toFile()
@@ -1450,7 +1477,7 @@ class WineManager(
                 export DXVK_LOG_LEVEL=info DXVK_LOG_PATH="${'$'}win_work"
                 export DXVK_CONFIG_FILE="${'$'}win_work\\empty.conf"
                 export ANDROIDPC_D3D11_REPORT="${'$'}win_work\\present.txt"
-                export DXVK_FILTER_DEVICE_NAME=Mali
+                export DXVK_FILTER_DEVICE_NAME="${'$'}ANDROIDPC_DXVK_DEVICE"
                 /usr/bin/timeout -k 2 31 "${'$'}3" "${'$'}4" explorer /desktop=shell,512x512 \
                     "${'$'}win_work\\androidpc-dxvk-smoke.exe" >"${'$'}work/explorer.log" 2>&1 &
                 launcher=${'$'}!
@@ -1501,6 +1528,7 @@ class WineManager(
                 ensureSyswow64(File(scratch, "prefix"), log)
                 File(scratch, "empty.conf").createNewFile()
                 probeEnv.keys.removeAll { it.startsWith("DXVK_") }
+                probeEnv["ANDROIDPC_DXVK_DEVICE"] = deviceName
                 args.addAll(listOf("dxvk", dxvk.box64, dxvk.wine, dxvk.wineserver))
             }
             if (dxvk == null) {
@@ -1627,6 +1655,7 @@ class WineManager(
         prefixName: String,
         rendererPreference: String?,
         log: (String) -> Unit,
+        vulkanHeadless: Boolean = false,
     ): VerifiedHardwareGpu {
         val preference = rendererPreference?.uppercase()?.ifBlank { "AUTO" } ?: "AUTO"
         if (preference == "SOFTWARE") throw WineNotReadyException(
@@ -1699,6 +1728,10 @@ class WineManager(
                     remove("VK_ICD_FILENAMES")
                     remove("GALLIUM_DRIVER")
                     remove("MESA_LOADER_DRIVER_OVERRIDE")
+                    if (vulkanHeadless && api == HardwareGraphicsApi.VULKAN) {
+                        remove("DISPLAY")
+                        remove("WAYLAND_DISPLAY")
+                    }
                     if (chosenIcd != null) put("VK_ICD_FILENAMES", chosenIcd)
                 }
                 val cmd = prootBase(prefixName, emptyList(), "/").apply {
