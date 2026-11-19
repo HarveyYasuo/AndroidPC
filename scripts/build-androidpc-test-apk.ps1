@@ -90,6 +90,10 @@ try {
     if ($null -eq $native -or $native.Length -lt 1024) {
         throw "APK inválido: falta el motor Steam Lite ARM64."
     }
+    $gpuProbe = $archive.GetEntry("lib/arm64-v8a/libandroidpc_gpu_probe.so")
+    if ($null -eq $gpuProbe -or $gpuProbe.Length -lt 1024) {
+        throw "APK inválido: falta el verificador Vulkan Android ARM64 (NDK/CMake)."
+    }
 } finally {
     $archive.Dispose()
 }
