@@ -1,6 +1,6 @@
 # AndroidPC + Steam Lite: fast APK-only device-test builds.
 # No bundleRelease, no AAB, no jarsigner, no Google Play upload.
-# PowerShell 5.1+; by default preserves the release package/signing key.
+# PowerShell 5.1+; by default uses the production package ID and local release key.
 [CmdletBinding()]
 param(
     [ValidateSet("Release", "Benchmark", "Debug")]
@@ -27,7 +27,7 @@ if ($Variant -eq "Release") {
         $env:KEY_ALIAS -and $env:KEY_PASSWORD
     )
     if (-not $hasKeystore) {
-        throw "Release requiere la misma clave de carga que AndroidPC instalado. Configura keystore.properties. Para pruebas separadas usa -Variant Debug o Benchmark."
+        throw "Release exige una clave de firma local valida (keystore.properties). Si quieres probar sin ella usa -Variant Debug; utiliza un paquete separado."
     }
 }
 
@@ -94,8 +94,9 @@ Write-Host "[OK] APK de AndroidPC + Steam Lite verificado, SIN crear AAB."
 Write-Host "APK: $apk"
 Write-Host ("APK SHA256: " + (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash)
 if ($Variant -eq "Release") {
-    Write-Host "Instalación sobre com.harvey.androidpc: adb install -r `"$apk`""
-    Write-Host "No desinstales la app. Si falla la actualización por firma, verifica la clave de carga."
+    Write-Host "El APK tiene applicationId com.harvey.androidpc; instalar con: adb install -r `"$apk`""
+    Write-Host "ADVERTENCIA: Play App Signing puede usar una firma distinta a tu clave de carga."
+    Write-Host "Si Android rechaza la actualizacion por firma, NO desinstales ni borres datos."
 } else {
     Write-Host "Esta variante usa com.harvey.androidpc.debug y NO reemplaza los datos de la app Play."
     Write-Host "Instalación: adb install -r `"$apk`""
