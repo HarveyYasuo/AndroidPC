@@ -152,6 +152,17 @@ android {
                 "proguard-rules.pro",
             )
         }
+        create("qa") {
+            // APK-only diagnostic builds with the same applicationId/signing as
+            // local Release, but without slow R8 minification/resource shrink.
+            // Never upload this test variant to Google Play.
+            initWith(getByName("release"))
+            isMinifyEnabled = false
+            isShrinkResources = false
+            signingConfig = if (hasReleaseKeystore) signingConfigs.getByName("release") else null
+            isDebuggable = false
+            matchingFallbacks += listOf("release", "debug")
+        }
         create("benchmark") {
             // Same optimized code path as release, but safe to install over
             // com.harvey.androidpc.debug: same package, same debug signing key.
