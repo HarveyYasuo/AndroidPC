@@ -1315,22 +1315,34 @@ class WineManager(
                     log("[GPU] ${selected.api}: ${selected.deviceName} (hardware verificado)")
                     return selected
                 }
+                val report = HardwareGpuPolicy.failureSummary(
+                    api, output.toString(), code,
+                )
+                val source = chosenIcd ?: "ICD predeterminado"
+                log("[GPU-DIAG] $tool ($source): $report")
                 val missing = code != 0 && (
                     output.contains("No such file or directory", ignoreCase = true) ||
                         output.contains("not found", ignoreCase = true)
                     )
-                candidatesText += if (missing) {
-                    "$tool no disponible o no ejecutable dentro de PRoot"
-                } else "$tool: GPU no confirmada (código $code)"
+                val softwareRenderer = api == HardwareGraphicsApi.OPENGL &&
+                    HardwareGpuPolicy.rejectSoftwareName(output.lineSequence()
+                        .firstOrNull {
+                            it.trim().startsWith("OpenGL renderer string:", ignoreCase = true)
+                        }.orEmpty())
+                candidatesText += when {
+                    missing -> "$tool: no se pudo ejecutar dentro de PRoot"
+                    softwareRenderer -> "$tool: detectó renderizador por CPU"
+                    else -> "$tool: GPU no confirmada (código $code)"
+                }
             }
         }
         val message = candidatesText.joinToString("; ")
         log("[GPU] Bloqueado: $message")
         throw WineNotReadyException(
-            "Juego bloqueado: no se verificó una GPU acelerada dentro de Wine. " +
-                "$message. Si faltan vulkaninfo o glxinfo, abre Motores y pulsa " +
-                "«Preparar verificación GPU» (no reinstala Wine). Esto no instala " +
-                "un controlador GPU; llvmpipe/lavapipe continúan bloqueados."
+            "Juego bloqueado: no se verificó aceleración por GPU dentro de Wine. " +
+                "$message. Abre el registro del juego y busca [GPU-DIAG]: " +
+                "incluye el renderer OpenGL y el error Vulkan. Las herramientas " +
+                "de prueba ya están instaladas; llvmpipe/lavapipe siguen prohibidos."
         )
     }
 
