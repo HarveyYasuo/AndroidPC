@@ -68,6 +68,15 @@ data class NativeGpuUi(
     val result: AndroidVulkanResult? = null,
 )
 
+/** Experimental PanVK glibc driver is isolated until manually tested. */
+data class PanvkUi(
+    val busy: Boolean = false,
+    val staged: String? = null,
+    val active: String? = null,
+    val message: String? = null,
+    val error: String? = null,
+)
+
 /** Estado del plan automático del kit de ejecución (RootFS + PRoot + binarios). */
 data class RuntimeAutoUi(
     val total: Int,
@@ -165,6 +174,12 @@ class EnginesViewModel(
     private val _nativeGpu = MutableStateFlow(NativeGpuUi())
     val nativeGpu: StateFlow<NativeGpuUi> = _nativeGpu.asStateFlow()
     private var nativeGpuJob: Job? = null
+
+    private val _panvk = MutableStateFlow(
+        PanvkUi(staged = wineManager.stagedPanvkId(), active = wineManager.activePanvkId())
+    )
+    val panvk: StateFlow<PanvkUi> = _panvk.asStateFlow()
+    private var panvkJob: Job? = null
 
     /** Recomendación de motores por IA (null = plan local). */
     private val _advice = MutableStateFlow<EngineAdvice?>(null)
@@ -662,6 +677,79 @@ class EnginesViewModel(
     /** Cierra el panel de progreso (tras terminar o cancelar). */
     fun dismissRuntimeAuto() {
         _runtimeAuto.value = null
+    }
+
+    /** Import only; an unknown driver is never executed by this method. */
+    fun importPanvk(uri: android.net.Uri) {
+        if (panvkJob?.isActive == true) return
+        panvkJob = viewModelScope.launch {
+            _panvk.update { it.copy(busy = true, error = null, message = "Inspeccionando ELF glibc…") }
+            try {
+                val id = wineManager.importPanvkCandidate(uri)
+                _panvk.value = PanvkUi(
+                    staged = id, active = wineManager.activePanvkId(),
+                    message = "PanVK aislado (SHA $id). NO está habilitado. " +
+                        "Para probarlo, confirma el riesgo experimental."
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _panvk.value = PanvkUi(
+                    staged = wineManager.stagedPanvkId(),
+                    active = wineManager.activePanvkId(),
+                    error = error.message ?: "Paquete PanVK incompatible."
+                )
+            } finally {
+                _panvk.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    /** Runs untrusted experimental GPU code only after explicit UI consent. */
+    fun testPanvk() {
+        if (panvkJob?.isActive == true || xServerManager.isRunning() ||
+            runtimeAutoJob?.isActive == true
+        ) return
+        panvkJob = viewModelScope.launch {
+            _panvk.update { it.copy(busy = true, error = null, message = "Probando GPU en PRoot…") }
+            try {
+                val notes = mutableListOf<String>()
+                val valid = wineManager.testStagedPanvk { line ->
+                    if (line.contains("[PANVK]")) {
+                        notes.add(line.take(180))
+                    }
+                }
+                _panvk.value = PanvkUi(
+                    staged = wineManager.stagedPanvkId(),
+                    active = wineManager.activePanvkId(),
+                    message = if (valid) {
+                        "PanVK superó el sondeo físico en PRoot; la compatibilidad " +
+                            "con X11/DXVK debe validarse al lanzar un juego ligero."
+                    } else {
+                        notes.lastOrNull() ?: "PanVK no pasó el sondeo; sigue desactivado."
+                    }
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _panvk.value = PanvkUi(
+                    staged = wineManager.stagedPanvkId(),
+                    active = wineManager.activePanvkId(),
+                    error = error.message ?: "La prueba de PanVK falló."
+                )
+            } finally {
+                _panvk.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    fun disablePanvk() {
+        if (panvkJob?.isActive == true) return
+        wineManager.disablePanvkCandidate()
+        _panvk.value = PanvkUi(
+            staged = wineManager.stagedPanvkId(), active = null,
+            message = "PanVK desactivado; controlador Android/RootFS intacto."
+        )
     }
 
     /** Explicit NDK Vulkan test on the host; never authorizes guest launches. */
