@@ -3,6 +3,7 @@ package com.harvey.pcruntimeparaandroid
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.lifecycle.ViewModelProvider
@@ -15,11 +16,17 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.harvey.pcruntimeparaandroid.data.ads.AdsManager
 import com.harvey.pcruntimeparaandroid.data.runtime.AndroidVulkanProbe
+import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeKitCatalog
+import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeKitInstaller
+import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeSetupComponent
 import com.harvey.pcruntimeparaandroid.data.runtime.WineNotReadyException
 import com.harvey.pcruntimeparaandroid.ui.engines.EnginesViewModel
+import com.harvey.pcruntimeparaandroid.ui.engines.RuntimeAutoUi
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,6 +34,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.Files
+import java.security.DigestInputStream
+import java.security.MessageDigest
 
 /** The APK uploaded to Test Lab runs this suite without console runner arguments. */
 class FirebaseGraphicsRunner : AndroidJUnitRunner() {
@@ -72,23 +84,39 @@ class FirebaseGraphicsTest {
             log("2/4 Anuncios bloqueados. Vulkan Android: ${gpu.diagnostic}")
             assertTrue("Vulkan Android no confirmó hardware: ${gpu.diagnostic}", gpu.hardwareConfirmed)
 
+            val container = (context.applicationContext as PCLauncherApplication).container
+            if (useIsolatedDrivers) runBlocking { cacheRootfsAsset(container.runtimeKitInstaller) }
             lateinit var engines: EnginesViewModel
             scenario.onActivity { activity ->
                 engines = ViewModelProvider(activity, EnginesViewModel.Factory)[EnginesViewModel::class.java]
                 engines.configureRuntimeAutomatically()
             }
             try {
+                val timeoutMinutes = if (useIsolatedDrivers) 35 else 20
+                val started = SystemClock.elapsedRealtime()
                 val result = runBlocking {
-                    withTimeoutOrNull(20 * 60_000L) {
-                        engines.runtimeAuto.filterNotNull().first { it.isDone || it.failed || it.unsupported }
+                    withTimeoutOrNull(timeoutMinutes * 60_000L) {
+                        var lastStep = -1
+                        var lastReported = started
+                        engines.runtimeAuto.filterNotNull().first { state ->
+                            val now = SystemClock.elapsedRealtime()
+                            if (state.done != lastStep || now - lastReported >= 60_000L) {
+                                log("[RUNTIME-SETUP] ${describeRuntime(state)}")
+                                lastStep = state.done
+                                lastReported = now
+                            }
+                            state.isDone || state.failed || state.unsupported
+                        }
                     }
                 }
                 val state = result ?: engines.runtimeAuto.value
-                assertTrue("Runtime incompleto en ${state?.current}: ${state?.log?.takeLast(12)?.joinToString(" | ")}",
+                val reason = if (result == null) "Se agotó el límite de $timeoutMinutes min" else "El instalador terminó"
+                val details = state?.log.orEmpty().takeLast(12).joinToString(" | ") { it.take(180) }
+                assertTrue("Runtime incompleto. $reason. ${describeRuntime(state)}. $details",
                     result != null && result.kitReady && !result.failed && !result.unsupported)
                 log("3/4 Runtime preparado con el instalador de AndroidPC")
 
-                val wine = (context.applicationContext as PCLauncherApplication).container.wineManager
+                val wine = container.wineManager
                 val evidence = ArrayDeque<String>()
                 val presented = try {
                     runBlocking {
@@ -115,6 +143,37 @@ class FirebaseGraphicsTest {
                 if (engines.runtimeAuto.value?.isDone != true) scenario.onActivity { engines.cancelRuntimeAuto() }
             }
         }
+    }
+
+    private suspend fun cacheRootfsAsset(installer: RuntimeKitInstaller): Unit = withContext(Dispatchers.IO) {
+        val release = checkNotNull(RuntimeKitCatalog.component(RuntimeSetupComponent.ROOTFS))
+        val archive = installer.cachedArchive(release)
+        if (installer.isInstalled(release) || archive.exists()) return@withContext
+        // The existing installer validates this same archive again and handles extraction.
+        val temporary = File.createTempFile("firebase-rootfs-", ".part", context.cacheDir)
+        try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val bytes = DigestInputStream(instrumentation.context.assets.open("firebase-gpu/rootfs.bin"), digest)
+                .use { input -> temporary.outputStream().use { input.copyTo(it) } }
+            val hash = digest.digest().joinToString("") { "%02x".format(it) }
+            check(bytes == release.sizeBytes && hash.equals(release.sha256, ignoreCase = true)) {
+                "El RootFS incluido no coincide con el catálogo de AndroidPC (bytes=$bytes, SHA-256=$hash)."
+            }
+            try {
+                Files.move(temporary.toPath(), archive.toPath())
+                log("[RUNTIME-SETUP] RootFS ${release.version} tomado del APK de prueba ($bytes bytes, SHA-256 verificado).")
+            } catch (_: FileAlreadyExistsException) {
+                log("[RUNTIME-SETUP] Se conserva el archivo de RootFS que ya está en caché.")
+            }
+        } finally {
+            temporary.delete()
+        }
+    }
+
+    private fun describeRuntime(state: RuntimeAutoUi?): String {
+        if (state == null) return "Sin estado del instalador"
+        val progress = state.writtenBytes?.let { " ($it/${state.totalBytes ?: "?"} bytes)" }.orEmpty()
+        return "${state.done}/${state.total} pasos, ${state.current?.take(160) ?: "sin etapa"}$progress"
     }
 
     private fun log(message: String) = Log.i("AndroidPC-TestLab", message)

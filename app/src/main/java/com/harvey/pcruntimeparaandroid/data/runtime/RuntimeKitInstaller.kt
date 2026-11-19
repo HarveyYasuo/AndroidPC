@@ -184,6 +184,9 @@ class RuntimeKitInstaller(
         RuntimeSetupComponent.WINE_ANDROID -> "Descargando Wine 10.10 para Android 15+…"
     }
 
+    internal fun cachedArchive(release: RuntimeKitRelease): File =
+        File(context.cacheDir, "dl-${release.id}-${release.version}.part")
+
     /**
      * Instala el componente [release]. Para `KIT` devuelve el rootfs; para
      * `ROOTFS` el rootfs; para `PROOT` el binario colocado.
@@ -207,7 +210,7 @@ class RuntimeKitInstaller(
         try {
             // Fichero parcial ESTABLE: si se corta la red o se cierra la app, se
             // reanuda desde aquí en el siguiente intento (HTTP Range).
-            archive = File(context.cacheDir, "dl-${release.id}-${release.version}.part")
+            archive = cachedArchive(release)
             onProgress(EngineInstallProgress(kind = release.id, version = release.version, stage = stage))
             download(release, archive) { written, total ->
                 throwIfCancelled(key)

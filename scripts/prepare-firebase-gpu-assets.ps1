@@ -64,4 +64,26 @@ if ($LASTEXITCODE -ne 0) { throw 'Error al extraer la biblioteca y licencia de X
 Copy-Item -LiteralPath (Join-Path $stagingDir $xcbLibrary) -Destination (Join-Path $driverDir 'libxcb-keysyms.so.1') -Force
 Copy-Item -LiteralPath (Join-Path $stagingDir $xcbCopyright) -Destination (Join-Path $driverDir 'xcb-keysyms-copyright.txt') -Force
 "$xcbSource/xcb-util-keysyms_0.4.0-1build4.dsc" | Add-Content -LiteralPath (Join-Path $driverDir 'source.txt') -Encoding ascii
+
+# Same Ubuntu Base archive used by RuntimeKitCatalog. Only the test APK carries it.
+$rootfsName = 'ubuntu-base-24.04.4-base-arm64.tar.gz'
+$rootfsUrl = "https://github.com/HarveyYasuo/ubuntu_base_24_04_4_arm64/releases/download/RootFS/$rootfsName"
+$rootfs = Join-Path $stagingDir $rootfsName
+if (-not (Test-Path -LiteralPath $rootfs -PathType Leaf)) {
+    $download = New-TemporaryFile
+    try {
+        Invoke-WebRequest -Uri $rootfsUrl -OutFile $download.FullName -TimeoutSec 120
+        Move-Item -LiteralPath $download.FullName -Destination $rootfs
+    } finally {
+        if (Test-Path -LiteralPath $download.FullName) { Remove-Item -LiteralPath $download.FullName }
+    }
+}
+if ((Get-Item -LiteralPath $rootfs).Length -ne 29870567 -or
+    (Get-FileHash -LiteralPath $rootfs -Algorithm SHA256).Hash -ne
+    '04207713ece899c3740823d33690441ad3a7f0ded1101aca744e2b0f37ac7ff2') {
+    throw "El RootFS no coincide con el catálogo de AndroidPC: $rootfs"
+}
+# AAPT treats .gz assets as precompressed and unpacks them. Keep the original bytes.
+Copy-Item -LiteralPath $rootfs -Destination (Join-Path $driverDir 'rootfs.bin') -Force
+$rootfsUrl | Add-Content -LiteralPath (Join-Path $driverDir 'source.txt') -Encoding ascii
 $assetsDir

@@ -132,7 +132,7 @@ android {
         testBuildType = "qa"
         providers.gradleProperty("androidpcFirebaseGpuAssets").orNull?.let { path ->
             val assetsDir = file(path)
-            require(listOf("libvulkan_freedreno.so", "libxcb-keysyms.so.1").all {
+            require(listOf("libvulkan_freedreno.so", "libxcb-keysyms.so.1", "rootfs.bin").all {
                 assetsDir.resolve("firebase-gpu/$it").isFile
             }) {
                 "Ejecuta scripts/prepare-firebase-gpu-assets.ps1 para preparar los assets de Firebase."

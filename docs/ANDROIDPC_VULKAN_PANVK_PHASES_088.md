@@ -373,7 +373,8 @@ $assets = .\scripts\prepare-firebase-gpu-assets.ps1
 
 Usar la pareja de APK de esa compilación en **Instrumentación**. Seleccionar
 OnePlus 11 5G (CPH2449) y Pixel 8 físicos, API 34, orientación vertical,
-español y un límite de 30 minutos. El mismo APK de instrumentación elige
+español y un [límite de 45 minutos](https://docs.cloud.google.com/sdk/gcloud/reference/firebase/test/android/run#--timeout).
+La prueba limita la preparación del runtime a 35 minutos. El mismo APK de instrumentación elige
 DD-Turnip en el OnePlus y el PanVK-kbase del APK en el Pixel. Los demás
 modelos quedan fuera de esta matriz.
 
@@ -396,6 +397,15 @@ presentación. La lectura confirma el backbuffer de D3D11, mientras que
 los fotogramas de la ventana en Xvfb quedan pendientes de validar.
 La sonda registra por separado la entrada y el retorno de cada
 `Present`, y conserva los errores de DXVK y Xvfb al fallar.
+
+El Pixel 8 alcanzó el límite previo de 20 minutos durante la descarga
+inicial del RootFS. La nueva instrumentación lleva el mismo Ubuntu Base
+24.04.4-p2 en el APK de prueba (29 870 567 bytes). La instrumentación lo
+comprueba contra el catálogo y lo copia a la caché solo cuando falta;
+el instalador habitual vuelve a verificarlo antes de extraerlo. Las
+demás descargas continúan por el instalador. El informe distingue un
+límite agotado de un fallo del instalador e incluye la etapa y los
+bytes disponibles de la descarga.
 
 ## Criterios de aceptación
 
