@@ -15,6 +15,8 @@ import com.harvey.pcruntimeparaandroid.data.engine.EngineCompatibility
 import com.harvey.pcruntimeparaandroid.data.engine.EngineKind
 import com.harvey.pcruntimeparaandroid.data.engine.EngineRelease
 import com.harvey.pcruntimeparaandroid.data.engine.EngineRepository
+import com.harvey.pcruntimeparaandroid.data.runtime.AndroidVulkanProbe
+import com.harvey.pcruntimeparaandroid.data.runtime.AndroidVulkanResult
 import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeKitCatalog
 import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeKitCancelledException
 import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeKitInstaller
@@ -58,6 +60,12 @@ data class GpuToolsUi(
     val ready: Boolean = false,
     val message: String? = null,
     val error: String? = null,
+)
+
+/** Result of the stock Android Vulkan NDK probe; not a Wine GPU verdict. */
+data class NativeGpuUi(
+    val busy: Boolean = false,
+    val result: AndroidVulkanResult? = null,
 )
 
 /** Estado del plan automático del kit de ejecución (RootFS + PRoot + binarios). */
@@ -153,6 +161,10 @@ class EnginesViewModel(
     )
     val gpuTools: StateFlow<GpuToolsUi> = _gpuTools.asStateFlow()
     private var gpuToolsJob: Job? = null
+
+    private val _nativeGpu = MutableStateFlow(NativeGpuUi())
+    val nativeGpu: StateFlow<NativeGpuUi> = _nativeGpu.asStateFlow()
+    private var nativeGpuJob: Job? = null
 
     /** Recomendación de motores por IA (null = plan local). */
     private val _advice = MutableStateFlow<EngineAdvice?>(null)
@@ -650,6 +662,28 @@ class EnginesViewModel(
     /** Cierra el panel de progreso (tras terminar o cancelar). */
     fun dismissRuntimeAuto() {
         _runtimeAuto.value = null
+    }
+
+    /** Explicit NDK Vulkan test on the host; never authorizes guest launches. */
+    fun probeNativeGpu() {
+        if (nativeGpuJob?.isActive == true) return
+        nativeGpuJob = viewModelScope.launch {
+            _nativeGpu.value = NativeGpuUi(busy = true)
+            try {
+                val result = withContext(Dispatchers.IO) { AndroidVulkanProbe.probe() }
+                _nativeGpu.value = NativeGpuUi(result = result)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _nativeGpu.value = NativeGpuUi(
+                    result = AndroidVulkanProbe.parse(
+                        "ERROR|probe_exception=" + error.javaClass.simpleName
+                    )
+                )
+            } finally {
+                _nativeGpu.update { it.copy(busy = false) }
+            }
+        }
     }
 
     /** Una acción reparadora para instalaciones existentes: no descargar RootFS. */
