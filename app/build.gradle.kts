@@ -176,6 +176,13 @@ android {
             matchingFallbacks += listOf("release", "debug")
         }
     }
+    // Native Android Vulkan probe is small, incremental, ARM64-only.
+    // Built into APK QA; not a new distribution artifact or a PanVK driver.
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
