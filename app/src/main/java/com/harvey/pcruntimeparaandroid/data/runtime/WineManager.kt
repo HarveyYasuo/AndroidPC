@@ -1468,7 +1468,9 @@ class WineManager(
                     "$name, vulkaninfo: " + HardwareGpuPolicy.failureSummary(HardwareGraphicsApi.VULKAN, output, code),
                 )
             log("[GPU-DIAG] $name: ${gpu.deviceName} verificada en PRoot.")
-            return verifyDxvkPresentation(gpu, env, dependencies, tools, log, logTag = "[GPU-DIAG]")
+            return verifyDxvkPresentation(
+                gpu, env, dependencies, tools, log, logTag = "[GPU-DIAG]", disableVsync = turnip,
+            )
         } finally {
             scratch.deleteRecursively()
         }
@@ -1481,18 +1483,23 @@ class WineManager(
         tools: DxvkSmoke,
         log: (String) -> Unit,
         logTag: String = "[PANVK]",
+        disableVsync: Boolean = false,
     ): Boolean {
-        val (code, output) = probePanvkX11(env, dependencyDir, tools, log, gpu.deviceName)
+        if (disableVsync) log("$logTag Prueba Xvfb con dxgi.syncInterval = 0.")
+        val (code, output) = probePanvkX11(env, dependencyDir, tools, log, gpu.deviceName, disableVsync)
         val adapter = output.lineSequence().firstOrNull {
             it.startsWith("D3D11_ADAPTER name=") &&
                 it.substringAfter("name=").substringBefore(" vendor=").equals(gpu.deviceName, ignoreCase = true)
         }
         val version = output.lineSequence().firstOrNull { Regex("""\bDXVK:\s+v?\d+\.\d+""").containsMatchIn(it) }
+        val modes = output.lineSequence().filter { it.contains("Present mode:") }
+            .map { it.substringAfter("Present mode:").trim().take(100) }.distinct().take(3).toList()
         val evidence = output.lineSequence().filter {
             it.startsWith("D3D11_READBACK rgb=") || it == "D3D11_PRESENT_OK frames=16" ||
                 it == "PANVK_D3D11_PIXELS_OK"
         }.toSet()
         if (version != null) log("$logTag ${version.trim()}")
+        if (modes.isNotEmpty()) log("$logTag Modos de presentación Vulkan: ${modes.joinToString(" | ")}")
         if (adapter != null) log("$logTag $adapter")
         evidence.forEach { log("$logTag $it") }
         if (code != 0 || version == null || adapter == null ||
@@ -1590,6 +1597,7 @@ class WineManager(
         dxvk: DxvkSmoke?,
         log: (String) -> Unit,
         deviceName: String = "",
+        disableVsync: Boolean = false,
     ): Pair<Int, String> {
         val tmp = File(resolver.runtimeDir, "tmp").apply { mkdirs() }
         val scratch = java.nio.file.Files.createTempDirectory(tmp.toPath(), "panvk-x11-").toFile()
@@ -1645,7 +1653,7 @@ class WineManager(
                 win_work=${'$'}(printf 'Z:\\tmp\\%s' "${'$'}{work##*/}")
                 export WINEDLLOVERRIDES="dxgi,d3d11=n;mscoree,mshtml="
                 export DXVK_LOG_LEVEL=info DXVK_LOG_PATH="${'$'}win_work"
-                export DXVK_CONFIG_FILE="${'$'}win_work\\empty.conf"
+                export DXVK_CONFIG_FILE="${'$'}win_work\\probe-dxvk.conf"
                 export ANDROIDPC_D3D11_REPORT="${'$'}win_work\\present.txt"
                 export DXVK_FILTER_DEVICE_NAME="${'$'}ANDROIDPC_DXVK_DEVICE"
                 /usr/bin/timeout -k 2 31 "${'$'}3" "${'$'}4" explorer /desktop=shell,512x512 \
@@ -1662,6 +1670,7 @@ class WineManager(
                 for dxvk_log in "${'$'}work"/androidpc-dxvk-smoke_*.log "${'$'}work/explorer.log"; do
                     if test -f "${'$'}dxvk_log"; then
                         grep -m 1 'DXVK:' "${'$'}dxvk_log" || true
+                        grep -m 2 'Present mode:' "${'$'}dxvk_log" || true
                         tail -n 12 "${'$'}dxvk_log"
                     fi
                 done
@@ -1697,7 +1706,7 @@ class WineManager(
                     File(dxvk.dlls, dll).copyTo(File(scratch, dll))
                 }
                 ensureSyswow64(File(scratch, "prefix"), log)
-                File(scratch, "empty.conf").createNewFile()
+                File(scratch, "probe-dxvk.conf").writeText(if (disableVsync) "dxgi.syncInterval = 0\n" else "")
                 probeEnv.keys.removeAll { it.startsWith("DXVK_") }
                 probeEnv["ANDROIDPC_DXVK_DEVICE"] = deviceName
                 args.addAll(listOf("dxvk", dxvk.box64, dxvk.wine, dxvk.wineserver))

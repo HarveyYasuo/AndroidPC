@@ -398,6 +398,13 @@ los fotogramas de la ventana en Xvfb quedan pendientes de validar.
 La sonda registra por separado la entrada y el retorno de cada
 `Present`, y conserva los errores de DXVK y Xvfb al fallar.
 
+La repetición en el OnePlus confirmó dos retornos de `Present` y una
+espera en la tercera llamada. El siguiente sondeo de este modelo usa
+`dxgi.syncInterval = 0` en su configuración temporal para comprobar
+la presentación en Xvfb sin VSync. El informe recoge el modo elegido
+por Vulkan y sigue exigiendo 16 retornos correctos y ambos colores en
+el framebuffer. [Configuración de DXVK 3.0.2](https://github.com/doitsujin/dxvk/blob/v3.0.2/dxvk.conf)
+
 El Pixel 8 alcanzó el límite previo de 20 minutos durante la descarga
 inicial del RootFS. La nueva instrumentación lleva el mismo Ubuntu Base
 24.04.4-p2 en el APK de prueba (29 870 567 bytes). La instrumentación lo
