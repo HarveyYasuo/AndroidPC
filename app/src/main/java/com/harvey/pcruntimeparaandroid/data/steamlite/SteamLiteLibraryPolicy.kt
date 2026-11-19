@@ -87,6 +87,21 @@ internal object SteamLiteLibraryPolicy {
         }.getOrDefault(false)
     }
 
+    /** The record selects which existing depots to check. PICS confirms their versions. */
+    fun recordedDepotIds(record: SteamLiteInstalledRecord, current: SteamLiteDepotSnapshot): List<Long>? {
+        if (current.phase != "ready" || current.truncated || current.appId != record.appId ||
+            record.depots.size !in 1..12
+        ) return null
+        val ids = record.depots.map { it.depotId }
+        if (ids.distinct().size != ids.size || ids.any { it !in 1..0xFFFF_FFFFL }) return null
+        val manifestByDepot = current.depots.associate { it.depotId to it.manifestId }
+        if (record.depots.any {
+                (it.manifestId.toULongOrNull() ?: 0uL) == 0uL || manifestByDepot[it.depotId] != it.manifestId
+            }
+        ) return null
+        return ids
+    }
+
     /** Used only to prevent WineManager's sanitizer mutating Steam-managed files. */
     fun isManagedStorageFile(filesDir: File, file: File): Boolean =
         runCatching {

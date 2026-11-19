@@ -1,5 +1,7 @@
 package com.harvey.pcruntimeparaandroid.ui.library
 
+import android.content.Context
+
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -29,10 +31,12 @@ import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeLog
 import com.harvey.pcruntimeparaandroid.data.scan.GameScanner
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteEngine
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteLibraryPolicy
+import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteQuickInstall
 import com.harvey.pcruntimeparaandroid.data.telemetry.TelemetryController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.isActive
@@ -108,6 +112,7 @@ data class LibraryUiState(
 }
 
 class LibraryViewModel(
+    private val appContext: Context,
     private val gameRepository: GameRepository,
     private val settingsRepository: SettingsRepository,
     private val gameScanner: GameScanner,
@@ -119,6 +124,8 @@ class LibraryViewModel(
 
     private val _state = MutableStateFlow(LibraryUiState())
     val state: StateFlow<LibraryUiState> = _state.asStateFlow()
+    private var gameLaunchJob: Job? = null
+    private var verifyingSteamLaunch = false
 
     /** Versiones de motores instaladas, para fijarlas en los perfiles. */
     val installedEngines: StateFlow<List<EngineVersionEntity>> =
@@ -486,31 +493,37 @@ class LibraryViewModel(
     }
 
     fun launchGame(game: GameEntity, launchArgs: List<String> = emptyList(), testPanvk: Boolean = false) {
-        if (_state.value.runBusy) return
-        viewModelScope.launch {
+        if (_state.value.runBusy || gameLaunchJob?.isActive == true) return
+        gameLaunchJob = viewModelScope.launch {
             if (game.location == "Steam Lite" && game.id.startsWith("steam-lite-")) {
                 val appId = game.id.removePrefix("steam-lite-").toLongOrNull()
-                val source = runCatching {
-                    java.io.File(android.net.Uri.parse(game.uri).path ?: "")
-                }.getOrNull()
-                val checked = appId != null && source != null && withContext(Dispatchers.IO) {
-                    SteamLiteLibraryPolicy.mayLaunch(
-                        gameScanner.gamesDir().parentFile ?: java.io.File("."),
-                        appId, source, SteamLiteEngine.installationSnapshot(),
-                    )
+                val uri = android.net.Uri.parse(game.uri)
+                val source = uri.path?.takeIf { uri.scheme == "file" && it.isNotBlank() }?.let { java.io.File(it) }
+                verifyingSteamLaunch = true
+                _state.update {
+                    it.copy(runTarget = game, runLog = emptyList(), runBusy = true,
+                        runMessage = "Comprobando instalación de Steam Lite…",
+                        displayConfig = null, framebufferPath = null, sessionHidden = false)
                 }
-                if (!checked) {
+                try {
+                    if (appId == null || source == null) error("La entrada de Steam Lite no es válida.")
+                    SteamLiteQuickInstall.verifyForLaunch(appContext, appId, source) { message ->
+                        _state.update { it.copy(runMessage = message) }
+                    }
+                    android.util.Log.i("SteamLiteLaunch", "Instalación verificada para iniciar AppID $appId")
+                } catch (cancelled: CancellationException) {
+                    _state.update { it.copy(runTarget = null, runBusy = false, runMessage = null) }
+                    throw cancelled
+                } catch (failure: Exception) {
                     _state.update {
                         it.copy(
-                            runTarget = game,
-                            runLog = emptyList(),
                             runBusy = false,
-                            runMessage = "Steam Lite: vuelve a verificar los depots " +
-                                "desde Steam antes de lanzar este juego. " +
-                                "El registro histórico no valida los archivos actuales.",
+                            runMessage = "Steam Lite: ${failure.message ?: "no se pudo verificar la instalación"}",
                         )
                     }
                     return@launch
+                } finally {
+                    verifyingSteamLaunch = false
                 }
             }
             // Layout de controles: el del perfil activo o el de por defecto del estilo.
@@ -724,6 +737,10 @@ class LibraryViewModel(
      */
     fun killRun() {
         if (!_state.value.runBusy) return
+        if (verifyingSteamLaunch) {
+            gameLaunchJob?.cancel()
+            return
+        }
         _state.update { it.copy(runMessage = "Deteniendo el juego…") }
         viewModelScope.launch {
             withContext(Dispatchers.IO) { wineManager.killRuntimeLeftovers() }
@@ -817,6 +834,7 @@ class LibraryViewModel(
             initializer {
                 val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as PCLauncherApplication
                 LibraryViewModel(
+                    appContext = app.applicationContext,
                     gameRepository = app.container.gameRepository,
                     settingsRepository = app.container.settingsRepository,
                     gameScanner = app.container.gameScanner,

@@ -255,10 +255,18 @@ Direct3D 11 en una ventana de 960×540 mediante opciones del reproductor.
 El 19 de noviembre de 2026, Steam Lite verificó los 62 archivos del
 depot `3165681` en la instalación existente. `avakinLife.exe` cargó
 DXVK 3.0.2 y creó dispositivos Direct3D 11 en la Mali-G72 MC3.
-El HUD identificó `panvk` y se observaron tanto la carga como la pantalla
-de inicio de sesión. La prueba llegó hasta la autenticación del juego.
-Quedan pendientes una sesión en el mundo, métricas de rendimiento y
-pruebas en otros modelos con distintos kernels antes de ampliar el soporte.
+El HUD identificó `panvk` tanto en la carga como en la pantalla de inicio
+de sesión. El usuario confirmó que entró a una partida y que se jugaba
+con fluidez. Quedan pendientes mediciones de rendimiento y pruebas en otros
+modelos con distintos kernels antes de ampliar el soporte.
+
+Al volver a abrir AndroidPC, el primer lanzamiento desde Biblioteca
+recupera la sesión de Steam Lite guardada, comprueba en PICS las versiones
+del registro e inicia la verificación nativa de la copia local. Si cambió
+un manifiesto, falta un archivo o Steam requiere autenticación, AndroidPC
+informa del problema antes de iniciar Wine.
+Se comprobó con Avakin Life en dos inicios en frío del Galaxy A50 y desde
+Biblioteca, con la sesión guardada y la instalación existente.
 
 La script comprueba que el APK final incluye tanto `libsteam_lite.so`
 como `libandroidpc_gpu_probe.so` (ARM64). No se ejecuta `bundleRelease`,

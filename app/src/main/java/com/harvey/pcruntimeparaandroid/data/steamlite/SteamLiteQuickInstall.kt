@@ -2,7 +2,9 @@ package com.harvey.pcruntimeparaandroid.data.steamlite
 
 import android.content.Context
 import android.os.SystemClock
+import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -65,6 +67,99 @@ object SteamLiteQuickInstall {
 
     private fun fail(stage: String, code: String?): Nothing {
         throw IllegalStateException("$stage: ${code ?: "UNKNOWN"}")
+    }
+
+    /** On launch, verify the existing selection through the same authenticated native plan. */
+    internal suspend fun verifyForLaunch(
+        context: Context,
+        appId: Long,
+        executable: File,
+        progress: (String) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        val filesDir = context.filesDir
+        if (SteamLiteLibraryPolicy.mayLaunch(filesDir, appId, executable, SteamLiteEngine.installationSnapshot())) {
+            return@withContext
+        }
+        val record = SteamLiteEngine.installationCatalog(context).records.singleOrNull { it.appId == appId }
+            ?: fail("No se encontró una instalación registrada en Steam Lite", "INSTALL_RECORD_MISSING")
+        val root = SteamLiteLibraryPolicy.installationRoot(filesDir, appId)
+            ?: fail("No se encontró la carpeta del juego", "INSTALL_EXISTING_MISSING")
+        val requested = executable.canonicalFile
+        if (record.executables.none { SteamLiteLibraryPolicy.safeExecutable(root, it.path) == requested }) {
+            fail("El ejecutable no pertenece a la instalación registrada", "INSTALL_EXE_MISMATCH")
+        }
+
+        val activeInstall = SteamLiteEngine.installationSnapshot().phase
+        val activeTransfer = SteamLiteEngine.cdnPilotSnapshot().phase
+        if (activeInstall in setOf("planning", "checking", "copying") ||
+            activeTransfer in setOf("connecting", "checking_license", "fetching_manifest", "checking_existing", "downloading")
+        ) fail("Espera a que termine la operación abierta en Steam Lite", "STEAM_BUSY")
+
+        var startedDiscovery = false
+        var startedVerification = false
+        try {
+            progress("Comprobando los componentes de Steam Lite…")
+            val previous = SteamLiteEngine.depotSnapshot()
+            val current = when {
+                previous.appId == appId && previous.phase == "ready" && !previous.truncated -> previous
+                previous.phase in setOf("connecting", "querying_pics") -> {
+                    if (previous.appId != appId) fail("Steam Lite está consultando otro juego", "PICS_BUSY")
+                    waitForDepotList(appId)
+                }
+                else -> {
+                    requireSteamSession(context, progress)
+                    startedDiscovery = SteamLiteEngine.startDepotDiscovery(context, appId)
+                    if (!startedDiscovery) {
+                        fail("No se pudieron consultar los componentes", SteamLiteEngine.depotSnapshot().errorCode)
+                    }
+                    waitForDepotList(appId)
+                }
+            }
+            val ids = SteamLiteLibraryPolicy.recordedDepotIds(record, current)
+                ?: fail("Los componentes disponibles cambiaron. Revisa la instalación en Steam Lite", "DEPOTS_CHANGED")
+
+            progress("Verificando los archivos locales del juego…")
+            startWithShortRetry {
+                SteamLiteEngine.installationBegin(context, appId, ids, execute = false)
+                    .also { if (it) startedVerification = true }
+            }
+            val verified = awaitInstallation(appId, "existing_verified", ASSEMBLY_TIMEOUT_MS)
+            if (!SteamLiteLibraryPolicy.mayLaunch(filesDir, appId, executable, verified)) {
+                fail("Steam Lite no pudo confirmar el ejecutable", "INSTALL_EXE_UNVERIFIED")
+            }
+        } finally {
+            withContext(NonCancellable) {
+                if (startedVerification && SteamLiteEngine.installationSnapshot().let {
+                        it.appId == appId && it.phase == "planning"
+                    }
+                ) SteamLiteEngine.installationCancel()
+                if (startedDiscovery && SteamLiteEngine.depotSnapshot().let {
+                        it.appId == appId && it.phase in setOf("connecting", "querying_pics")
+                    }
+                ) SteamLiteEngine.cancelDepotDiscovery()
+            }
+        }
+    }
+
+    private suspend fun requireSteamSession(context: Context, progress: (String) -> Unit) {
+        val auth = SteamLiteEngine.authSnapshot()
+        if (auth.phase == "ready") return
+        if (auth.phase in setOf("idle", "error", "disconnected") &&
+            !SteamLiteEngine.resumeSavedSession(context)
+        ) fail("Abre Steam Lite e inicia sesión para comprobar el juego", "STEAM_SIGN_IN_REQUIRED")
+
+        progress("Recuperando tu sesión de Steam Lite…")
+        val deadline = SystemClock.elapsedRealtime() + PREPARE_TIMEOUT_MS
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val current = SteamLiteEngine.authSnapshot()
+            when (current.phase) {
+                "ready" -> return
+                "disconnected", "error", "library_unavailable", "waiting_for_guard", "waiting_for_scan" ->
+                    fail("Abre Steam Lite para completar la conexión", current.errorCode ?: current.phase)
+            }
+            delay(POLL_MS)
+        }
+        fail("Conexión con Steam Lite", "TIMEOUT")
     }
 
     /**
@@ -252,6 +347,9 @@ object SteamLiteQuickInstall {
                 if (snap.phase == target ||
                     (target == "assembled" && snap.phase == "existing_verified")
                 ) return snap
+                if (target == "existing_verified" && snap.phase == "planned") {
+                    fail("La copia instalada ya no está disponible", "INSTALL_EXISTING_MISSING")
+                }
                 if (snap.phase in setOf("error", "cancelled")) {
                     fail("Instalación", snap.errorCode ?: snap.phase)
                 }

@@ -10,6 +10,28 @@ import java.io.File
 import java.nio.file.Files
 
 class SteamLiteLibraryPolicyTest {
+    @Test
+    fun reusesOnlyRecordedDepotsWithCurrentManifestIds() {
+        val saved = SteamLiteInstalledRecord(
+            appId = 42,
+            depots = listOf(SteamLiteInstalledDepot(17, "18446744073709551615")),
+            files = 30,
+            bytes = 300,
+            executableCount = 0,
+            executables = emptyList(),
+        )
+        val depot = SteamLiteDepot(17, null, "18446744073709551615", null, null, emptyList(), null, null, false)
+        val pics = SteamLiteDepotSnapshot(
+            phase = "ready", appId = 42, depots = listOf(depot, depot.copy(depotId = 18)),
+        )
+        assertEquals(listOf(17L), SteamLiteLibraryPolicy.recordedDepotIds(saved, pics))
+        assertNull(SteamLiteLibraryPolicy.recordedDepotIds(saved, pics.copy(appId = 43)))
+        assertNull(SteamLiteLibraryPolicy.recordedDepotIds(saved, pics.copy(truncated = true)))
+        assertNull(SteamLiteLibraryPolicy.recordedDepotIds(saved, pics.copy(depots = listOf(depot.copy(manifestId = "99")))))
+        assertNull(SteamLiteLibraryPolicy.recordedDepotIds(saved, pics.copy(depots = emptyList())))
+        assertNull(SteamLiteLibraryPolicy.recordedDepotIds(saved.copy(depots = saved.depots + saved.depots), pics))
+    }
+
     private fun verified(appId: Long, vararg paths: String) = SteamLiteInstallationState(
         phase = "existing_verified",
         appId = appId,

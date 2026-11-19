@@ -175,9 +175,11 @@ data class SteamLiteDepotSuggestion(
     val note: String = "",
 )
 
+data class SteamLiteInstalledDepot(val depotId: Long, val manifestId: String)
+
 data class SteamLiteInstalledRecord(
     val appId: Long,
-    val depots: List<String>,
+    val depots: List<SteamLiteInstalledDepot>,
     val files: Int,
     val bytes: Long,
     val executableCount: Int,
@@ -741,10 +743,9 @@ object SteamLiteEngine {
                 val depots = data.optJSONArray("depots")
                 SteamLiteInstalledRecord(
                     appId = data.optLong("appId"),
-                    depots = (0 until (depots?.length() ?: 0)).mapNotNull { idx ->
-                        depots?.optJSONObject(idx)?.let {
-                            "${it.optLong("depotId")} / ${it.optString("manifestId")}"
-                        }
+                    depots = (0 until (depots?.length() ?: 0)).map { idx ->
+                        val item = depots?.optJSONObject(idx)
+                        SteamLiteInstalledDepot(item?.optLong("depotId") ?: 0, item?.optString("manifestId").orEmpty())
                     },
                     files = data.optInt("files", 0),
                     bytes = data.optLong("bytes", 0),
