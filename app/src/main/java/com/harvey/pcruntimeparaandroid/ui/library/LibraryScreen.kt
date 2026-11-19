@@ -61,6 +61,8 @@ import com.harvey.pcruntimeparaandroid.ui.TgEmptyState
 import com.harvey.pcruntimeparaandroid.ui.display.GameSessionScreen
 import com.harvey.pcruntimeparaandroid.ui.files.FileManagerViewModel
 import com.harvey.pcruntimeparaandroid.ui.theme.TgColors
+import com.harvey.pcruntimeparaandroid.BuildConfig
+import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -138,8 +140,10 @@ fun LibraryScreen(
                             onViewLog = { viewModel.openLog(game) },
                             onControls = { viewModel.openControls(game) },
                             onLaunchPanvk = if (runtimeReady && !state.runBusy && game.is64Bit &&
-                                game.displayName.equals("DOOM 64", ignoreCase = true) &&
-                                com.harvey.pcruntimeparaandroid.BuildConfig.BUILD_TYPE == "qa"
+                                (game.displayName.equals("DOOM 64", ignoreCase = true) ||
+                                    (game.location == "Steam Lite" &&
+                                        game.id == "steam-lite-${RuntimeResolver.PANVK_AVAKIN_APP_ID}")) &&
+                                BuildConfig.BUILD_TYPE == "qa"
                             ) ({ pendingPanvk = game }) else null,
                         )
                         Box(
@@ -166,7 +170,7 @@ fun LibraryScreen(
     pendingPanvk?.let { game ->
         AlertDialog(
             onDismissRequest = { pendingPanvk = null },
-            title = { Text("Probar DOOM 64 con PanVK") },
+            title = { Text("Probar ${game.displayName} con PanVK") },
             text = {
                 Text("La prueba usa un prefijo QA independiente. El controlador experimental " +
                     "puede bloquear o reiniciar el dispositivo. Guarda tu trabajo antes de seguir.")
@@ -175,7 +179,7 @@ fun LibraryScreen(
                 TextButton(onClick = {
                     pendingPanvk = null
                     viewModel.launchGame(game, testPanvk = true)
-                }) { Text("Acepto: iniciar DOOM 64") }
+                }) { Text("Acepto: iniciar ${game.displayName}") }
             },
             dismissButton = { TextButton(onClick = { pendingPanvk = null }) { Text("Cancelar") } },
         )

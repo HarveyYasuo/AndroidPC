@@ -2,6 +2,7 @@ package com.harvey.pcruntimeparaandroid.data.runtime
 
 import com.harvey.pcruntimeparaandroid.data.audio.PulseAudioManager
 import com.harvey.pcruntimeparaandroid.data.db.GameProfileEntity
+import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteEngine
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteLibraryPolicy
 import com.harvey.pcruntimeparaandroid.data.display.DisplayConfig
 import com.harvey.pcruntimeparaandroid.data.device.DeviceDetector
@@ -2004,16 +2005,30 @@ class WineManager(
         testPanvk: Boolean = false,
         onLog: (String) -> Unit = {},
     ): Int = withContext(Dispatchers.IO) {
-        val panvk = if (testPanvk) {
-            if (com.harvey.pcruntimeparaandroid.BuildConfig.BUILD_TYPE != "qa" ||
-                !is64Bit || !exeHost.name.equals("DOOM64_x64.exe", ignoreCase = true)
-            ) throw WineNotReadyException("La prueba PanVK requiere DOOM 64 x64 en la compilación QA.")
+        val testPrefix = if (testPanvk) {
+            if (com.harvey.pcruntimeparaandroid.BuildConfig.BUILD_TYPE != "qa" || !is64Bit) {
+                throw WineNotReadyException("La prueba PanVK requiere un juego x64 en la compilación QA.")
+            }
+            when {
+                exeHost.name.equals("DOOM64_x64.exe", ignoreCase = true) -> RuntimeResolver.PANVK_DOOM_PREFIX
+                exeHost.name.equals("avakinLife.exe", ignoreCase = true) &&
+                    SteamLiteLibraryPolicy.mayLaunch(
+                        resolver.context.filesDir, RuntimeResolver.PANVK_AVAKIN_APP_ID, exeHost,
+                        SteamLiteEngine.installationSnapshot(),
+                    ) -> RuntimeResolver.PANVK_AVAKIN_PREFIX
+                else -> throw WineNotReadyException("La prueba PanVK requiere DOOM 64 o Avakin Life verificado en Steam Lite.")
+            }
+        } else null
+        val panvk = if (testPrefix != null) {
             PanvkDriverSandbox(resolver).staged()
                 ?: throw WineNotReadyException("Importa PanVK en Motores antes de iniciar la prueba.")
         } else null
+        val gameArgs = if (testPrefix == RuntimeResolver.PANVK_AVAKIN_PREFIX) {
+            args + listOf("-force-d3d11", "-screen-fullscreen", "0",
+                "-screen-width", "960", "-screen-height", "540")
+        } else args
         launchGameOnIo(
-            if (panvk != null) RuntimeResolver.PANVK_DOOM_PREFIX else prefixName,
-            exeHost, is64Bit, args,
+            testPrefix ?: prefixName, exeHost, is64Bit, gameArgs,
             if (panvk != null) null else profile, displayConfig, onLog, panvk,
         )
     }
@@ -2069,7 +2084,7 @@ class WineManager(
                 ?: throw WineNotReadyException("No están disponibles las DLL x64 de DXVK.")
         }
         val bootCode = if (panvk != null && dxvk != null) {
-            preparePanvkGamePrefix(prefixHost, dxvk, panvk, log)
+            preparePanvkGamePrefix(effectiveName, prefixHost, dxvk, panvk, log)
         } else createPrefix(prefixName, is64Bit = is64Bit, onLog = onLog)
         if (bootCode != 0) {
             log("Fallo al crear el prefijo (código $bootCode)")
@@ -2112,6 +2127,7 @@ class WineManager(
     )
 
     private suspend fun preparePanvkGamePrefix(
+        prefixName: String,
         prefix: File,
         tools: DxvkSmoke,
         panvk: PanvkDriverSandbox.Candidate,
@@ -2123,7 +2139,8 @@ class WineManager(
         if (marker.isFile && registry.isFile && kernel.isFile) return@withLock 0
 
         ensureSyswow64(prefix, log)
-        val command = prootBase(RuntimeResolver.PANVK_DOOM_PREFIX, emptyList(), "/").apply {
+        val command = prootBase(prefixName, emptyList(), "/").apply {
+            addAll(listOf("/usr/bin/timeout", "-k", "2", "175"))
             panvk.guestDependencyDir?.let { addAll(listOf("/usr/bin/env", "LD_LIBRARY_PATH=$it")) }
             addAll(listOf(tools.box64, tools.wine, "wineboot", "-i"))
         }
@@ -2133,7 +2150,7 @@ class WineManager(
             put("WINEDLLOVERRIDES", "mscoree,mshtml,winemenubuilder.exe=")
         }
         log("[PANVK-QA] Inicializando Wine x64 en /prefix.")
-        val code = runner.run(command, env, timeoutMillis = 180_000, onLine = log)
+        val code = runner.run(command, env, timeoutMillis = 185_000, onLine = log)
         if (code != 0) return@withLock code
         if (!registry.isFile || !kernel.isFile) {
             throw WineNotReadyException("Wine terminó sin preparar system.reg y kernel32.dll en el prefijo QA.")

@@ -244,6 +244,22 @@ y presentación X11 a 960×540. El ensayo confirma Vulkan con PanVK para
 esas escenas. Quedan pendientes la selección efectiva de DXVK para este
 juego, una partida controlada y una medición de FPS.
 
+### Avakin Life en el Galaxy A50
+
+En la QA, **Biblioteca → Avakin Life → Más opciones → Probar con PanVK
+(QA)** usa el prefijo separado `panvk-qa-avakin`. Steam Lite debe haber
+verificado el AppID `3165680` en la sesión actual. La prueba solicita
+Direct3D 11 en una ventana de 960×540 mediante opciones del reproductor.
+[Manual de argumentos de Unity](https://docs.unity3d.com/2019.4/Documentation/Manual/PlayerCommandLineArguments.html)
+
+El 19 de noviembre de 2026, Steam Lite verificó los 62 archivos del
+depot `3165681` en la instalación existente. `avakinLife.exe` cargó
+DXVK 3.0.2 y creó dispositivos Direct3D 11 en la Mali-G72 MC3.
+El HUD identificó `panvk` y se observaron tanto la carga como la pantalla
+de inicio de sesión. La prueba llegó hasta la autenticación del juego.
+Quedan pendientes una sesión en el mundo, métricas de rendimiento y
+pruebas en otros modelos con distintos kernels antes de ampliar el soporte.
+
 La script comprueba que el APK final incluye tanto `libsteam_lite.so`
 como `libandroidpc_gpu_probe.so` (ARM64). No se ejecuta `bundleRelease`,
 no se crea AAB ni se activa CI. Instalar NDK/CMake desde Android SDK Manager
@@ -267,8 +283,8 @@ rechaza `adb install -r`, NO desinstalar ni borrar datos.
 - [x] Una sonda Direct3D 11 x64 presenta ambos colores en Xvfb mediante
       Box64, Wine, DXVK y PanVK, con la Mali como adaptador de hardware.
 - [ ] Se comprueban las extensiones Vulkan requeridas por DXVK.
-- [ ] Se realiza un ensayo de juego ligero; después Avakin Life, comparando
-      arranque, FPS y fallos de Vulkan. No afirmarlo antes.
+- [x] Se observa el arranque de DOOM 64 y Avakin Life en el Galaxy A50.
+- [ ] Se prueban partidas en ambos títulos y se comparan FPS y fallos Vulkan.
 - [ ] El control de activación anterior se puede limpiar sin borrar los archivos importados.
 - [x] Firmas de APK, actualización con datos existentes y acceso a Steam Lite observados.
 

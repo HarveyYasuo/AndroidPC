@@ -493,11 +493,12 @@ class LibraryViewModel(
                 val source = runCatching {
                     java.io.File(android.net.Uri.parse(game.uri).path ?: "")
                 }.getOrNull()
-                val checked = appId != null && source != null &&
+                val checked = appId != null && source != null && withContext(Dispatchers.IO) {
                     SteamLiteLibraryPolicy.mayLaunch(
                         gameScanner.gamesDir().parentFile ?: java.io.File("."),
                         appId, source, SteamLiteEngine.installationSnapshot(),
                     )
+                }
                 if (!checked) {
                     _state.update {
                         it.copy(

@@ -133,11 +133,13 @@ class RuntimeResolver(
     /**
      * Prefijo Wine. Igual que Winlator, todas las apps comparten UN único
      * prefijo (`prefixes/winlator`) para no repetir el lentísimo `wineboot -i`
-     * por juego. Los prefijos de servicio y la prueba QA de DOOM 64 van aparte.
+     * por juego. Los prefijos de servicio y de las pruebas PanVK QA van aparte.
      */
     fun prefixDir(name: String): File =
-        if (name == "xserver" || name == "system-setup" || name == PANVK_DOOM_PREFIX) File(prefixesDir, name)
-        else File(prefixesDir, SHARED_PREFIX_NAME)
+        when (name) {
+            "xserver", "system-setup", PANVK_DOOM_PREFIX, PANVK_AVAKIN_PREFIX -> File(prefixesDir, name)
+            else -> File(prefixesDir, SHARED_PREFIX_NAME)
+        }
 
     /** Fichero de log persistente de un prefix/juego. */
     fun logFileFor(prefixName: String): File = File(logsDir, "$prefixName.log")
@@ -526,6 +528,8 @@ class RuntimeResolver(
         /** Nombre del prefijo Wine único y compartido por todas las apps. */
         const val SHARED_PREFIX_NAME = "winlator"
         internal const val PANVK_DOOM_PREFIX = "panvk-qa-doom64"
+        internal const val PANVK_AVAKIN_PREFIX = "panvk-qa-avakin"
+        internal const val PANVK_AVAKIN_APP_ID = 3165680L
 
         /** HOME del usuario de Winlator dentro del contenedor. */
         const val WINLATOR_HOME = "$WINLATOR_ROOT/home/xuser"
