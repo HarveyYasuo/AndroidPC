@@ -17,8 +17,13 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 import java.io.RandomAccessFile
+import java.net.InetAddress
 import java.security.DigestInputStream
+import java.security.KeyStore
 import java.security.MessageDigest
+import java.util.Base64
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
@@ -986,6 +991,9 @@ class WineManager(
      */
     suspend fun setupRootfs(onLog: (String) -> Unit = {}): Int {
         val log = teeLog("system-setup", onLog)
+        val firebaseQa = BuildConfig.BUILD_TYPE == "qa" && withContext(Dispatchers.IO) {
+            Settings.System.getString(resolver.context.contentResolver, "firebase.test.lab") == "true"
+        }
 
         // Repara bits +x perdidos (el rootfs pudo extraerse sin permisos).
         runCatching { installer.repairExecutableBits() }
@@ -1012,8 +1020,20 @@ class WineManager(
         etcDir.mkdirs()
         File(etcDir, "resolv.conf").writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
         File(etcDir, "hosts").writeText("127.0.0.1 localhost\n::1 localhost\n")
+        if (firebaseQa) {
+            try {
+                prepareFirebaseApt(etcDir, log)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                log("[APT] No se pudo preparar HTTPS desde Android: ${error.message}")
+                return 1
+            }
+        }
 
         // 1. Limpiar repositorios duplicados y configurar fuentes para Ubuntu Noble (24.04)
+        val scheme = if (firebaseQa) "https" else "http"
+        val signingKey = if (firebaseQa) " signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg" else ""
         val sourcesFile = File(etcDir, "apt/sources.list")
         val sourcesDir = File(etcDir, "apt/sources.list.d")
         if (resolver.rootfsUsable()) {
@@ -1026,14 +1046,14 @@ class WineManager(
             sourcesFile.parentFile?.mkdirs()
             sourcesFile.writeText("""
                 # Fuentes oficiales para ARM64 (Host)
-                deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports noble main restricted universe multiverse
-                deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports noble-updates main restricted universe multiverse
-                deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports noble-security main restricted universe multiverse
+                deb [arch=arm64$signingKey] ${scheme}://ports.ubuntu.com/ubuntu-ports noble main restricted universe multiverse
+                deb [arch=arm64$signingKey] ${scheme}://ports.ubuntu.com/ubuntu-ports noble-updates main restricted universe multiverse
+                deb [arch=arm64$signingKey] ${scheme}://ports.ubuntu.com/ubuntu-ports noble-security main restricted universe multiverse
                 
                 # Fuentes oficiales para AMD64 (Invitado x86_64)
-                deb [arch=amd64] http://archive.ubuntu.com/ubuntu noble main restricted universe multiverse
-                deb [arch=amd64] http://archive.ubuntu.com/ubuntu noble-updates main restricted universe multiverse
-                deb [arch=amd64] http://archive.ubuntu.com/ubuntu noble-security main restricted universe multiverse
+                deb [arch=amd64$signingKey] ${scheme}://archive.ubuntu.com/ubuntu noble main restricted universe multiverse
+                deb [arch=amd64$signingKey] ${scheme}://archive.ubuntu.com/ubuntu noble-updates main restricted universe multiverse
+                deb [arch=amd64$signingKey] ${scheme}://archive.ubuntu.com/ubuntu noble-security main restricted universe multiverse
             """.trimIndent())
         }
 
@@ -1056,6 +1076,16 @@ class WineManager(
             runCatching { File(resolver.rootfsDir, p).delete() }
         }
 
+        val update = if (firebaseQa) listOf("apt-get", "update", "--error-on=any") else listOf("apt-get", "update")
+        fun command(args: List<String>): List<String> = prootBase("system-setup", emptyList(), "/").apply {
+            if (firebaseQa && args.first() == "apt-get") {
+                addAll(listOf(
+                    "apt-get", "-o", "Acquire::https::CAInfo=/etc/apt/androidpc-firebase-ca.pem",
+                    "-o", "Acquire::https::Timeout=25", "-o", "Acquire::Retries=2",
+                ))
+                addAll(args.drop(1))
+            } else addAll(args)
+        }
         val steps = listOf(
             listOf("apt-get", "install", "-y", "-f") to "Reparando posibles dependencias rotas...",
             // El Wine de apt (si se instaló antes) deja libs en
@@ -1070,7 +1100,7 @@ class WineManager(
             listOf("sh", "-c", "if [ -d /lib64 ] && [ ! -L /lib64 ]; then if [ -z \"$(ls -A /lib64)\" ]; then rm -rf /lib64; fi; fi") to "Limpiando /lib64 si está vacío (evita conflictos de symlinks)...",
             listOf("sh", "-c", "if [ -d /usr/lib64 ] && [ ! -L /usr/lib64 ]; then if [ -z \"$(ls -A /usr/lib64)\" ]; then rm -rf /usr/lib64; fi; fi") to "Limpiando /usr/lib64 si está vacío...",
             listOf("dpkg", "--add-architecture", "amd64") to "Habilitando soporte para aplicaciones x86_64...",
-            listOf("apt-get", "update") to "Actualizando catálogos de software (Ubuntu)...",
+            update to "Actualizando catálogos de software (Ubuntu)...",
             // SALTADO: apt-get upgrade (causa Permission denied en enlaces duros de paquetes core en PRoot)
             listOf("apt-get", "install", "-y", "--no-install-recommends", 
                 "-o", "Dpkg::Options::=--force-confold", "-o", "Dpkg::Options::=--force-confdef",
@@ -1106,7 +1136,7 @@ class WineManager(
         for ((args, msg) in steps) {
             log("\n\n[PASO] $msg")
             log("Comando: ${args.joinToString(" ")}")
-            val cmd = prootBase("system-setup", emptyList(), "/").apply { addAll(args) }
+            val cmd = command(args)
             var res = runner.run(cmd, env, timeoutMillis = -1, onLine = log)
 
             // Refresco + reintento único para instalaciones de apt: es el fallo típico
@@ -1114,24 +1144,55 @@ class WineManager(
             // "Unable to locate package libxfont2 / libfontenc1 / libpixman-1-0".
             if (res != 0 && args.size > 1 && args[0] == "apt-get" && args[1] == "install") {
                 log("\n[!] La instalación falló; refrescando catálogos y reintentando una vez…")
-                runCatching {
-                    runner.run(
-                        prootBase("system-setup", emptyList(), "/").apply { add("apt-get"); add("update") },
-                        env,
-                        timeoutMillis = -1,
-                        onLine = log,
-                    )
+                val refresh = runCatching { runner.run(command(update), env, timeoutMillis = -1, onLine = log) }
+                    .onFailure { if (it is CancellationException) throw it }
+                if (firebaseQa) {
+                    val code = refresh.getOrThrow()
+                    if (code != 0) {
+                        log("[APT] El refresco de índices de Ubuntu falló (código $code).")
+                        return code
+                    }
                 }
                 res = runner.run(cmd, env, timeoutMillis = -1, onLine = log)
             }
 
-            if (res != 0 && args[1] != "update") {
+            if (res != 0 && (args[1] != "update" || firebaseQa)) {
                 log("\n[!] ERROR CRÍTICO en el paso: $msg (Código $res)")
-                log("[i] Si el error es «Unable to locate package», revisa la conexión al repositorio arm64 (ports.ubuntu.com).")
+                if (!firebaseQa) {
+                    log("[i] Si el error es «Unable to locate package», revisa la conexión al repositorio arm64 (ports.ubuntu.com).")
+                }
                 return res
             }
         }
         return 0
+    }
+
+    private suspend fun prepareFirebaseApt(etcDir: File, log: (String) -> Unit) = withContext(Dispatchers.IO) {
+        val hosts = listOf("ports.ubuntu.com", "archive.ubuntu.com").flatMap { host ->
+            try {
+                InetAddress.getAllByName(host).map { "${it.hostAddress} $host" }
+            } catch (error: java.net.UnknownHostException) {
+                throw java.io.IOException("DNS de Android no pudo resolver $host", error)
+            }
+        }
+        File(etcDir, "hosts").appendText(hosts.joinToString("\n", postfix = "\n"))
+
+        // A fresh Ubuntu Base needs a trust bundle to install ca-certificates through HTTPS.
+        val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+        trust.init(null as KeyStore?)
+        val certificates = trust.trustManagers.filterIsInstance<X509TrustManager>().flatMap { it.acceptedIssuers.asList() }
+        check(certificates.isNotEmpty()) { "Android no devolvió certificados de confianza." }
+        val pem = Base64.getMimeEncoder(64, byteArrayOf(10))
+        val bundle = File(etcDir, "apt/androidpc-firebase-ca.pem")
+        bundle.parentFile?.mkdirs()
+        bundle.bufferedWriter().use { out ->
+            certificates.forEach { certificate ->
+                out.appendLine("-----BEGIN CERTIFICATE-----")
+                out.appendLine(pem.encodeToString(certificate.encoded))
+                out.appendLine("-----END CERTIFICATE-----")
+            }
+        }
+        log("[APT] Ubuntu Noble por HTTPS. DNS resuelto por Android y certificados de confianza disponibles.")
     }
 
     /**

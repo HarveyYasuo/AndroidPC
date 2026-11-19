@@ -407,6 +407,18 @@ demás descargas continúan por el instalador. El informe distingue un
 límite agotado de un fallo del instalador e incluye la etapa y los
 bytes disponibles de la descarga.
 
+La siguiente ejecución del Pixel 8 completó RootFS y PRoot y llegó a
+APT. La instalación terminó con código 100 al buscar varios paquetes
+ARM64, entre ellos `vulkan-tools` y `mesa-utils`. El registro incluía
+el fallo de instalación al final y dejaba abierta la causa del refresco
+de índices. La preparación QA de Firebase configura los repositorios
+oficiales de Ubuntu por HTTPS y usa la resolución DNS de Android para
+sus dos hosts. Antes de instalar paquetes exige que
+`apt-get update --error-on=any` complete el refresco. La verificación
+TLS usa las autoridades de confianza de Android y APT verifica los
+índices con el llavero de Ubuntu incluido en el RootFS. Falta confirmar
+este recorrido en Firebase. [Documentación de APT sobre HTTPS](https://manpages.ubuntu.com/manpages/noble/man1/apt-transport-https.1.html)
+
 ## Criterios de aceptación
 
 - [x] La build QA compila Kotlin + C/NDK en Windows sin errores.
