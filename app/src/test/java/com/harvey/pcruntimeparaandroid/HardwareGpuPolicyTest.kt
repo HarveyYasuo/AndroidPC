@@ -89,6 +89,46 @@ OpenGL renderer string: Zink (Adreno 740)"""
         assertEquals(HardwareGraphicsApi.OPENGL, HardwareGpuPolicy.opengl(log, 0)?.api)
     }
 
+    @Test fun reportsRealVulkanLoaderFailureInsteadOfGenericError() {
+        val output = """
+ERROR: [Loader Message] Code 0 : setup_loader_term_phys_devs: Failed to detect any valid GPUs
+vkEnumeratePhysicalDevices failed with VK_ERROR_INITIALIZATION_FAILED
+""".trimIndent()
+        val result = HardwareGpuPolicy.failureSummary(
+            HardwareGraphicsApi.VULKAN, output, 1,
+        )
+        org.junit.Assert.assertTrue(result.contains("exit=1"))
+        org.junit.Assert.assertTrue(result.contains("VK_ERROR_INITIALIZATION_FAILED"))
+    }
+
+    @Test fun identifiesOpenGlSoftwareRendererAndAcceleration() {
+        val output = """
+name of display: :0
+direct rendering: Yes
+Extended renderer info:
+Accelerated: no
+OpenGL vendor string: Mesa
+OpenGL renderer string: llvmpipe (LLVM 19)
+OpenGL core profile version string: 4.5
+""".trimIndent()
+        val result = HardwareGpuPolicy.failureSummary(
+            HardwareGraphicsApi.OPENGL, output, 0,
+        )
+        org.junit.Assert.assertTrue(result.contains("llvmpipe"))
+        org.junit.Assert.assertTrue(result.contains("Accelerated: no"))
+        org.junit.Assert.assertTrue(result.contains("exit=0"))
+    }
+
+    @Test fun diagnosticOutputIsBounded() {
+        val output = (1..30).joinToString("\n") { "ERROR: number $it" }
+        val result = HardwareGpuPolicy.failureSummary(
+            HardwareGraphicsApi.VULKAN, output, 1,
+        )
+        org.junit.Assert.assertTrue(result.length <= 1050)
+        org.junit.Assert.assertTrue(result.contains("number 6"))
+        org.junit.Assert.assertFalse(result.contains("number 7"))
+    }
+
     @Test fun rejectsFailedGlxinfoAndUnknownRenderer() {
         assertNull(
             HardwareGpuPolicy.opengl("Accelerated: yes\nOpenGL renderer string: softpipe", 0),
