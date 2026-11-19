@@ -323,6 +323,53 @@ El APK QA usa el identificador de app de producción pero firma de release
 local: **puede no coincidir con la firma de Play App Signing**. Si Android
 rechaza `adb install -r`, NO desinstalar ni borrar datos.
 
+### Resultados de Firebase Test Lab del 19 de noviembre de 2026
+
+En Android 14 (API 34), la sonda JNI creó un dispositivo Vulkan de hardware
+en el OnePlus 11 5G (CPH2449, Adreno 740) y el Pixel 8 (Mali-G715).
+En los dos, `vulkaninfo --summary` salió con código 1 al enumerar GPU
+en PRoot, antes de ejecutar DXVK. Ambos invitados declararon glibc 2.39,
+sin motores Turnip o Mesa seleccionados. El inventario no detectó un nodo
+DRM de render en ninguno de los invitados.
+
+- **OnePlus 11.** PRoot veía `/dev/kgsl-3d0` y `test -r/-w` pasó.
+  El archivo `freedreno_icd.json` está en el paquete ARM64 de [Mesa de
+  Ubuntu Noble](https://packages.ubuntu.com/noble-updates/mesa-vulkan-drivers).
+  En la copia de Noble `25.2.8-0ubuntu0.24.04.5` inspeccionada fuera del
+  dispositivo, `libvulkan_freedreno.so` carece de la ruta de KGSL. El log
+  de Firebase no incluye la versión exacta del paquete instalado.
+- **Pixel 8.** PRoot veía `/dev/mali0` y `test -r/-w` pasó. El PanVK
+  habitual de Mesa busca dispositivos DRM mediante los drivers
+  [panfrost o panthor](https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa/+/09eccf7f48d780fa0337c05e5ccdb84810182b44/src/panfrost/vulkan/panvk_physical_device.c).
+  El PanVK-kbase del APK no se seleccionó porque la activación automática
+  exige el perfil del A50 validado. Zenith Blue reporta resultados de D3D11
+  en Pixel 8 con [su propio entorno PanPlay](https://github.com/zenithblue-oss/panvk-kbase-android/blob/main/CHANGELOG.md#validation-firebase-test-lab-2026-10-27).
+  El paquete glibc local conserva la huella del binario preparado para el A50.
+
+El resultado de `test -r/-w` comprueba acceso aparente al nodo. La
+compatibilidad de sus ioctls y la presentación X11 quedan por comprobar
+en AndroidPC.
+
+Para el OnePlus se inspeccionó en Windows el candidato
+[DD-Turnip v0.8.0](https://github.com/Droid-Deck/Drivers-CI/releases/tag/DD-Turnip-v0.8.0)
+(Mesa `baa3113193c96a78535f7db8e9b8b5e48a063db8`). El ZIP coincide con
+el SHA-256 publicado,
+`61a9eae797a55dd124c4f1bb73af3d8299804abe89be8471fb97b7f9c5196f1f`.
+Su variante Linux `libvulkan_freedreno.so` coincide con el SHA-256 del
+manifiesto,
+`99c4b55875239d520d8762c2587bb9704aba6c0e3c8b3969050a03024d1c325e`.
+`llvm-readelf` confirmó ELF64 AArch64, los símbolos del cargador ICD y
+requisitos hasta `GLIBC_2.38`, compatibles con la versión 2.39 del invitado.
+El binario contiene la ruta de KGSL y anuncia las superficies XCB y Xlib.
+Sus dependencias de X11, Wayland y libdrm requieren validación en el RootFS
+real. El candidato se inspeccionó sin cargarlo.
+
+La siguiente prueba requiere autorización expresa para cargar un ICD en
+cada modelo de Firebase. Se debe probar un manifiesto aislado por modelo,
+primero con Vulkan dentro de PRoot y después con la sonda D3D11 y la
+comprobación de píxeles. La activación automática del A50 solo se extiende
+a otros dispositivos tras validar su combinación de GPU y kernel.
+
 ## Criterios de aceptación
 
 - [x] La build QA compila Kotlin + C/NDK en Windows sin errores.
