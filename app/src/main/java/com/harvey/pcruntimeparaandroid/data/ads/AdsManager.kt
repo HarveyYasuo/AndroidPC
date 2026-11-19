@@ -2,6 +2,7 @@ package com.harvey.pcruntimeparaandroid.data.ads
 
 import android.app.Activity
 import android.content.Context
+import android.provider.Settings
 import android.util.Log
 import androidx.lifecycle.Lifecycle
 import com.google.android.gms.ads.AdError
@@ -34,6 +35,7 @@ object AdsManager {
 
     private const val TAG = "Ads"
     private const val MAX_STARTUP_DELAY_MS = 20_000L
+    private const val FIREBASE_TEST_LAB_SETTING = "firebase.test.lab"
 
     @Volatile private var appOpenAd: AppOpenAd? = null
     @Volatile private var loading = false
@@ -42,6 +44,7 @@ object AdsManager {
     @Volatile private var shownThisLaunch = false
     @Volatile private var startedAt = 0L
     @Volatile private var gameActive = false
+    @Volatile private var firebaseTestLab: Boolean? = null
 
     /** Mientras el app-open está en pantalla: la UI pinta una capa opaca de marca. */
     val adShowing = kotlinx.coroutines.flow.MutableStateFlow(false)
@@ -51,16 +54,30 @@ object AdsManager {
         gameActive = active
     }
 
+    private fun isFirebaseTestLab(context: Context): Boolean {
+        firebaseTestLab?.let { return it }
+        // Test Lab sets this flag before the app process starts.
+        val active = runCatching {
+            Settings.System.getString(context.contentResolver, FIREBASE_TEST_LAB_SETTING) == "true"
+        }.getOrDefault(false)
+        firebaseTestLab = active
+        return active
+    }
+
     /** Arranca el flujo de consentimiento y precarga el anuncio inicial. */
     fun start(activity: Activity) {
         startedAt = System.currentTimeMillis()
         if (consentRequested) return
         consentRequested = true
+        if (isFirebaseTestLab(activity)) {
+            Log.i(TAG, "Anuncios desactivados en Firebase Test Lab")
+            return
+        }
         // Interruptor de diagnóstico: permite probar la app sin que el anuncio
         // tape los diálogos.
         //   adb shell settings put global androidpc_ads_disabled 1
         if (runCatching {
-                android.provider.Settings.Global.getInt(
+                Settings.Global.getInt(
                     activity.contentResolver,
                     "androidpc_ads_disabled",
                     0,
@@ -146,7 +163,7 @@ object AdsManager {
 
     /** Muestra el anuncio si ya está cargado y la app está en primer plano. */
     fun showIfPossible(activity: Activity) {
-        if (shownThisLaunch) return
+        if (shownThisLaunch || isFirebaseTestLab(activity)) return
         if (gameActive) return
         val ad = appOpenAd ?: return
         if (activity.isFinishing || activity.isDestroyed) return
@@ -187,12 +204,16 @@ object AdsManager {
 
     /** ¿Hay que ofrecer el acceso a las opciones de privacidad? */
     fun canShowPrivacyOptions(activity: Activity): Boolean =
-        UserMessagingPlatform.getConsentInformation(activity)
+        !isFirebaseTestLab(activity) && UserMessagingPlatform.getConsentInformation(activity)
             .privacyOptionsRequirementStatus ==
             ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED
 
     /** Reabre el formulario de privacidad (obligatorio en la UE si aplica). */
     fun showPrivacyOptions(activity: Activity, onDone: (String?) -> Unit = {}) {
+        if (isFirebaseTestLab(activity)) {
+            onDone(null)
+            return
+        }
         UserMessagingPlatform.showPrivacyOptionsForm(activity) { error ->
             onDone(error?.message)
         }
