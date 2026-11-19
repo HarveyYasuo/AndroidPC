@@ -726,7 +726,8 @@ class EnginesViewModel(
                         "PanVK superó el sondeo físico en PRoot; la compatibilidad " +
                             "con X11/DXVK debe validarse al lanzar un juego ligero."
                     } else {
-                        notes.lastOrNull() ?: "PanVK no pasó el sondeo; sigue desactivado."
+                        notes.firstOrNull { it.contains("RECHAZADO") } ?:
+                            notes.lastOrNull() ?: "PanVK no pasó el sondeo; sigue desactivado."
                     }
                 )
             } catch (cancelled: CancellationException) {
