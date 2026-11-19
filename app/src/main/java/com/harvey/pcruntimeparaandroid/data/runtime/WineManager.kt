@@ -1210,6 +1210,31 @@ class WineManager(
      *
      * No probe tools, no GPU output or uncertain backend => no game launch.
      */
+    /**
+     * Narrow, non-authoritative inventory of GPU nodes and Mesa manifests.
+     * Device-node visibility does NOT imply usable EGL/Vulkan or access rights.
+     * Never logs filesystem contents, usernames or Steam data.
+     */
+    private fun gpuBridgeDiagnostic(): String {
+        val deviceNames = listOf("/dev/mali0", "/dev/dri/renderD128", "/dev/dri/renderD129")
+        val accessible = deviceNames.filter { File(it).exists() }
+            .map { it.substringAfterLast('/') }
+        val icdDir = File(resolver.rootfsDir, "usr/share/vulkan/icd.d")
+        val manifests = runCatching {
+            icdDir.listFiles().orEmpty()
+                .filter { it.name.endsWith(".json", ignoreCase = true) }
+                .map { it.name.take(48) }
+                .sorted()
+                .take(8)
+        }.getOrDefault(emptyList())
+        val gpuFamily = DeviceDetector(resolver.context).detect().gpu?.family?.name ?: "UNKNOWN"
+        return "[GPU-PATH] host=$gpuFamily; dev_nodos_visibles=" +
+            (if (accessible.isEmpty()) "ninguno" else accessible.joinToString(",")) +
+            "; icd_rootfs=" +
+            (if (manifests.isEmpty()) "ninguno" else manifests.joinToString(",")) +
+            "; la visibilidad no confirma GPU usable en Wine"
+    }
+
     private suspend fun requireHardwareGpu(
         prefixName: String,
         rendererPreference: String?,
@@ -1339,6 +1364,7 @@ class WineManager(
             }
         }
         val message = candidatesText.joinToString("; ")
+        log(gpuBridgeDiagnostic())
         log("[GPU] Bloqueado: $message")
         throw WineNotReadyException(
             "Juego bloqueado: no se verificó aceleración por GPU dentro de Wine. " +
@@ -1810,13 +1836,24 @@ class WineManager(
             else -> emptyMap()
         }
 
-    /** Busca el primer JSON de ICD (Mesa/Turnip) del motor instalado y lo expone como `/engines/...`. */
+    /**
+     * The Mesa Turnip Vulkan ICD targets Qualcomm Adreno. A Mali device must
+     * not silently load a Turnip manifest even if an old install remains.
+     * An installed Mesa ICD is only a candidate: the real Vulkan hardware
+     * device still MUST pass vulkaninfo before game launch.
+     */
     private suspend fun findIcdInner(): String? {
-        for (kind in listOf(RuntimeResolver.turnipKind, RuntimeResolver.mesaKind)) {
+        val family = DeviceDetector(resolver.context).detect().gpu?.family
+        val kinds = if (family == GpuFamily.ADRENO) {
+            listOf(RuntimeResolver.turnipKind, RuntimeResolver.mesaKind)
+        } else listOf(RuntimeResolver.mesaKind)
+        for (kind in kinds) {
             val version = resolver.pick(kind) ?: continue
             val dir = resolver.engineInstallDir(kind, version.version)
             val icdHost = findIcdFile(dir, depth = 8) ?: continue
-            return innerPathOf(icdHost)
+            val candidate = innerPathOf(icdHost)
+            if (HardwareGpuPolicy.rejectSoftwareName(candidate)) continue
+            return candidate
         }
         return null
     }
