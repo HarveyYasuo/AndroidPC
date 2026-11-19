@@ -49,6 +49,14 @@ class FirebaseGraphicsTest {
         assertEquals("Firebase Test Lab debe marcar el dispositivo", "true",
             Settings.System.getString(context.contentResolver, "firebase.test.lab"))
         assertEquals("El runtime requiere ARM64 nativo", "arm64-v8a", Build.SUPPORTED_ABIS.firstOrNull())
+        val testAssets = instrumentation.context.assets
+        val useIsolatedDrivers = testAssets.list("firebase-gpu").orEmpty().contains("libvulkan_freedreno.so")
+        if (useIsolatedDrivers) {
+            assumeTrue(
+                "La matriz de controladores solo cubre OnePlus 11 (CPH2449) y Pixel 8 con Android 14",
+                Build.VERSION.SDK_INT == 34 && Build.MODEL in setOf("CPH2449", "Pixel 8"),
+            )
+        }
         log("Dispositivo ${Build.MODEL}, API ${Build.VERSION.SDK_INT}")
 
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -84,7 +92,10 @@ class FirebaseGraphicsTest {
                 val evidence = ArrayDeque<String>()
                 val presented = try {
                     runBlocking {
-                        wine.testGuestDxvk { line ->
+                        val openDriverAsset = if (useIsolatedDrivers) {
+                            { name: String -> testAssets.open("firebase-gpu/$name") }
+                        } else null
+                        wine.testGuestDxvk(openDriverAsset) { line ->
                             if (evidence.size == 16) evidence.removeFirst()
                             evidence.addLast(line.take(1050))
                             log(line)

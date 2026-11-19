@@ -128,7 +128,18 @@ android {
         }
     }
 
-    if (firebaseInstrumentation) testBuildType = "qa"
+    if (firebaseInstrumentation) {
+        testBuildType = "qa"
+        providers.gradleProperty("androidpcFirebaseGpuAssets").orNull?.let { path ->
+            val assetsDir = file(path)
+            require(listOf("libvulkan_freedreno.so", "libxcb-keysyms.so.1").all {
+                assetsDir.resolve("firebase-gpu/$it").isFile
+            }) {
+                "Ejecuta scripts/prepare-firebase-gpu-assets.ps1 para preparar los assets de Firebase."
+            }
+            sourceSets.getByName("androidTest").assets.directories.add(assetsDir.path)
+        }
+    }
 
     signingConfigs {
         create("release") {

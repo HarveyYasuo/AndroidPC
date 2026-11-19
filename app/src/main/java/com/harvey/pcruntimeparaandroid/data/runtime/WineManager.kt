@@ -1,7 +1,9 @@
 package com.harvey.pcruntimeparaandroid.data.runtime
 
 import android.os.Build
+import android.provider.Settings
 import android.system.Os
+import com.harvey.pcruntimeparaandroid.BuildConfig
 import com.harvey.pcruntimeparaandroid.data.audio.PulseAudioManager
 import com.harvey.pcruntimeparaandroid.data.db.GameProfileEntity
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteEngine
@@ -13,7 +15,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.io.InputStream
 import java.io.RandomAccessFile
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
@@ -1292,9 +1297,12 @@ class WineManager(
             true
         }
 
-    /** Exercises D3D11 with the normal, hardware-only guest configuration. */
-    internal suspend fun testGuestDxvk(onLog: (String) -> Unit): Boolean = withContext(Dispatchers.IO) {
-        check(com.harvey.pcruntimeparaandroid.BuildConfig.BUILD_TYPE == "qa")
+    /** Exercises D3D11 with hardware inside the guest, optionally pinning a Test Lab ICD. */
+    internal suspend fun testGuestDxvk(
+        openFirebaseDriver: ((String) -> InputStream)? = null,
+        onLog: (String) -> Unit,
+    ): Boolean = withContext(Dispatchers.IO) {
+        check(BuildConfig.BUILD_TYPE == "qa")
         val turnip = resolver.pick(RuntimeResolver.turnipKind)?.version ?: "ninguno"
         val mesa = resolver.pick(RuntimeResolver.mesaKind)?.version ?: "ninguno"
         val defaultPanvk = prefersDefaultPanvk(true, "DXVK")
@@ -1309,6 +1317,9 @@ class WineManager(
             put("VK_LOADER_LAYERS_DISABLE", "*")
             put("VK_LOADER_DRIVERS_DISABLE", "*lvp*,*lavapipe*,*swrast*")
         }
+        if (openFirebaseDriver != null) {
+            return@withContext testFirebaseGuestDxvk(openFirebaseDriver, env, onLog)
+        }
         val panvk = if (defaultPanvk) {
             PanvkDriverSandbox(resolver, bundled = true).bundledCandidate()
         } else null
@@ -1319,12 +1330,96 @@ class WineManager(
         verifyDxvkPresentation(gpu, env, panvk?.guestDependencyDir, tools, onLog)
     }
 
+    private suspend fun testFirebaseGuestDxvk(
+        openDriverAsset: (String) -> InputStream,
+        env: MutableMap<String, String>,
+        log: (String) -> Unit,
+    ): Boolean {
+        check(Build.VERSION.SDK_INT == 34 && Settings.System.getString(
+            resolver.context.contentResolver, "firebase.test.lab",
+        ) == "true")
+        val tools = resolveDxvkTools(log) ?: return false
+        val renderer = DeviceDetector(resolver.context).detect().gpu?.renderer.orEmpty()
+        val panvk = Build.MODEL == "Pixel 8" && renderer.contains("Mali-G715", ignoreCase = true)
+        val turnip = Build.MODEL == "CPH2449" && renderer.contains(Regex("""\b740\b"""))
+        if (!panvk && !turnip) throw WineNotReadyException(
+            "Controlador de Firebase no autorizado para ${Build.MODEL} (${renderer.take(96)}).",
+        )
+
+        // /tmp is bound by prootBase. Keep new files outside the installed engine set.
+        val tempDir = File(resolver.runtimeDir, "tmp").apply { mkdirs() }
+        val scratch = java.nio.file.Files.createTempDirectory(tempDir.toPath(), "firebase-icd-").toFile()
+        try {
+            val guestDir = "/tmp/${scratch.name}"
+            val bundled = if (panvk) PanvkDriverSandbox(resolver, bundled = true).bundledCandidate() else null
+            val driver: String
+            val dependencies: String?
+            if (bundled != null) {
+                env["VK_ICD_FILENAMES"] = bundled.manifest
+                driver = bundled.manifest.substringBeforeLast('/') + "/libvulkan_panfrost.so"
+                dependencies = bundled.guestDependencyDir
+            } else {
+                val files = mapOf(
+                    "libvulkan_freedreno.so" to "99c4b55875239d520d8762c2587bb9704aba6c0e3c8b3969050a03024d1c325e",
+                    "libxcb-keysyms.so.1" to "07e34962f1358e3eb6abb66b5b90fb6ca4359210e66f484ac7e5d5afc3eab1c9",
+                )
+                files.forEach { (name, expectedHash) ->
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    val library = File(scratch, name)
+                    DigestInputStream(openDriverAsset(name), digest).use { input ->
+                        library.outputStream().use { input.copyTo(it) }
+                    }
+                    val hash = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (hash != expectedHash || PanvkElf.neededLibraries(library) == null) {
+                        throw WineNotReadyException("ELF Linux ARM64 de Firebase inválido: $name.")
+                    }
+                }
+                driver = "$guestDir/libvulkan_freedreno.so"
+                dependencies = guestDir
+                File(scratch, "turnip_icd.json").writeText(
+                    JSONObject().put("file_format_version", "1.0.0").put(
+                        "ICD", JSONObject().put("library_path", driver).put("api_version", "1.1.0"),
+                    ).toString(),
+                )
+                env["VK_ICD_FILENAMES"] = "$guestDir/turnip_icd.json"
+                // Xvfb receives pixels via Mesa's X11 copy path; rendering is still on the verified GPU.
+                env["MESA_VK_WSI_DEBUG"] = "sw"
+            }
+            val name = if (panvk) "PanVK-kbase del APK" else "DD-Turnip Linux v0.8.0"
+            log("[GPU-PATH] Firebase: $name (ICD aislado) en ${Build.MODEL}.")
+            val (linkCode, linkOutput) = panvkProbeCommand(
+                listOf("/lib/ld-linux-aarch64.so.1", "--list", driver), env, dependencies, timeoutSeconds = 8,
+            )
+            if (linkCode != 0) throw WineNotReadyException(
+                "$name, dependencias: " +
+                    HardwareGpuPolicy.failureSummary(HardwareGraphicsApi.VULKAN, linkOutput, linkCode),
+            )
+            log("[GPU-DIAG] $name: dependencias glibc resueltas.")
+            val (code, output) = panvkProbeCommand(
+                listOf("/usr/bin/vulkaninfo", "--summary"),
+                env + ("VK_LOADER_DEBUG" to "error,warn,driver"), dependencies, timeoutSeconds = 15,
+            )
+            val expected = if (panvk) Regex("""\bMali-G715\b""", RegexOption.IGNORE_CASE) else
+                Regex("""\bAdreno\b.*\b740\b""", RegexOption.IGNORE_CASE)
+            val gpu = HardwareGpuPolicy.vulkan(output, code, requirePanvk = panvk)
+                ?.takeIf { expected.containsMatchIn(it.deviceName) }
+                ?: throw WineNotReadyException(
+                    "$name, vulkaninfo: " + HardwareGpuPolicy.failureSummary(HardwareGraphicsApi.VULKAN, output, code),
+                )
+            log("[GPU-DIAG] $name: ${gpu.deviceName} verificada en PRoot.")
+            return verifyDxvkPresentation(gpu, env, dependencies, tools, log, logTag = "[GPU-DIAG]")
+        } finally {
+            scratch.deleteRecursively()
+        }
+    }
+
     private suspend fun verifyDxvkPresentation(
         gpu: VerifiedHardwareGpu,
         env: Map<String, String>,
         dependencyDir: String?,
         tools: DxvkSmoke,
         log: (String) -> Unit,
+        logTag: String = "[PANVK]",
     ): Boolean {
         val (code, output) = probePanvkX11(env, dependencyDir, tools, log, gpu.deviceName)
         val adapter = output.lineSequence().firstOrNull {
@@ -1336,17 +1431,17 @@ class WineManager(
             it.startsWith("D3D11_READBACK rgb=") || it == "D3D11_PRESENT_OK frames=16" ||
                 it == "PANVK_D3D11_PIXELS_OK"
         }.toSet()
-        if (version != null) log("[PANVK] ${version.trim()}")
-        if (adapter != null) log("[PANVK] $adapter")
-        evidence.forEach { log("[PANVK] $it") }
+        if (version != null) log("$logTag ${version.trim()}")
+        if (adapter != null) log("$logTag $adapter")
+        evidence.forEach { log("$logTag $it") }
         if (code != 0 || version == null || adapter == null ||
             !evidence.containsAll(listOf("D3D11_READBACK rgb=#00ff00", "D3D11_READBACK rgb=#ff00ff",
                 "D3D11_PRESENT_OK frames=16", "PANVK_D3D11_PIXELS_OK"))
         ) {
-            log("[PANVK] RECHAZADO: Direct3D 11/DXVK (exit=$code). ${probeFailure(output)}")
+            log("$logTag RECHAZADO: Direct3D 11/DXVK (exit=$code). ${probeFailure(output)}")
             return false
         }
-        log("[PANVK] DXVK presentó 16 frames Direct3D 11 y Xvfb observó ambos colores.")
+        log("$logTag DXVK presentó 16 frames Direct3D 11 y Xvfb observó ambos colores.")
         return true
     }
 

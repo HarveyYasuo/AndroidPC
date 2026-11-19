@@ -364,11 +364,29 @@ El binario contiene la ruta de KGSL y anuncia las superficies XCB y Xlib.
 Sus dependencias de X11, Wayland y libdrm requieren validación en el RootFS
 real. El candidato se inspeccionó sin cargarlo.
 
-La siguiente prueba requiere autorización expresa para cargar un ICD en
-cada modelo de Firebase. Se debe probar un manifiesto aislado por modelo,
-primero con Vulkan dentro de PRoot y después con la sonda D3D11 y la
-comprobación de píxeles. La activación automática del A50 solo se extiende
-a otros dispositivos tras validar su combinación de GPU y kernel.
+### Matriz aislada autorizada en Firebase
+
+```powershell
+$assets = .\scripts\prepare-firebase-gpu-assets.ps1
+.\gradlew.bat -PandroidpcFirebaseTest=true "-PandroidpcFirebaseGpuAssets=$assets" :app:assembleQa :app:assembleQaAndroidTest
+```
+
+Usar la pareja de APK de esa compilación en **Instrumentación**. Seleccionar
+OnePlus 11 5G (CPH2449) y Pixel 8 físicos, API 34, orientación vertical,
+español y un límite de 30 minutos. El mismo APK de instrumentación elige
+DD-Turnip en el OnePlus y el PanVK-kbase del APK en el Pixel. Los demás
+modelos quedan fuera de esta matriz.
+
+El APK de instrumentación lleva la variante Linux de Turnip, los avisos
+y `libxcb-keysyms.so.1` de Ubuntu Noble ARM64, una dependencia directa de
+Turnip que el Mesa de Noble no exige. PRoot usa una copia temporal con
+hashes verificados. La prueba del Pixel selecciona el paquete PanVK del
+APK sin activar un controlador persistente. Cada sonda comprueba primero
+las dependencias glibc, después exige la GPU esperada dentro de PRoot y
+finalmente comprueba los 16 frames y ambos píxeles de DXVK en Xvfb.
+En el OnePlus, Mesa transfiere los píxeles renderizados por la GPU a Xvfb
+por la ruta X11 de copia. La activación automática sigue condicionada al
+perfil validado del A50.
 
 ## Criterios de aceptación
 
