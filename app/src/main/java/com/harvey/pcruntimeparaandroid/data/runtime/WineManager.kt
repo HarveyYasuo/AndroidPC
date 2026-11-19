@@ -1202,6 +1202,80 @@ class WineManager(
         runGameOnIo(prefixName, exeHost, args, profile, is64Bit, dllOverrides, displayConfig, onLog)
     }
 
+    /** Staged PanVK is inert until a manual guest-side probe succeeds. */
+    fun stagedPanvkId(): String? = PanvkDriverSandbox(resolver).staged()?.sha256?.take(12)
+    fun activePanvkId(): String? = PanvkDriverSandbox(resolver).activated()?.sha256?.take(12)
+
+    suspend fun importPanvkCandidate(uri: android.net.Uri): String {
+        val candidate = PanvkDriverSandbox(resolver).importFrom(uri)
+        return candidate.sha256.take(12)
+    }
+
+    fun disablePanvkCandidate() {
+        PanvkDriverSandbox(resolver).clearActivation()
+    }
+
+    /**
+     * Manually initiated experimental test of a glibc PanVK candidate.
+     * No game is launched; a failed physical-device probe leaves the driver
+     * inactive. The app asks for explicit consent due to possible kbase hangs.
+     */
+    suspend fun testStagedPanvk(onLog: (String) -> Unit = {}): Boolean =
+        withContext(Dispatchers.IO) {
+            val log = teeLog("panvk-probe", onLog)
+            val gpu = DeviceDetector(resolver.context).detect().gpu
+            if (gpu?.family != GpuFamily.MALI) {
+                log("[PANVK] No es una GPU Mali, no se ejecutará el candidato.")
+                return@withContext false
+            }
+            val sandbox = PanvkDriverSandbox(resolver)
+            val candidate = sandbox.staged()
+            if (candidate == null || !resolver.rootfsUsable() || !resolver.prootUsable()) {
+                log("[PANVK] Falta el controlador glibc importado o el runtime PRoot.")
+                return@withContext false
+            }
+            val env = envFor(null).toMutableMap().apply {
+                remove("VK_DRIVER_FILES")
+                remove("VK_ADD_DRIVER_FILES")
+                put("VK_ICD_FILENAMES", candidate.manifest)
+                put("VK_LOADER_DRIVERS_DISABLE", "*lvp*,*lavapipe*,*swrast*")
+                put("LIBGL_ALWAYS_SOFTWARE", "0")
+            }
+            val command = prootBase("system-setup", emptyList(), "/").apply {
+                add("/usr/bin/vulkaninfo")
+                add("--summary")
+            }
+            val output = StringBuilder()
+            val code = try {
+                runner.run(command, env, timeoutMillis = 20_000) { line ->
+                    if (output.length < 128_000) output.appendLine(line.take(2000))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                log("[PANVK] Prueba no ejecutable: ${e.javaClass.simpleName}")
+                return@withContext false
+            }
+            val detected = HardwareGpuPolicy.vulkan(output.toString(), code)
+            val driverConfirmed = Regex(
+                """(?im)^\s*driverName\s*=\s*panvk\b"""
+            ).containsMatchIn(output) || output.contains("DRIVER_ID_MESA_PANVK")
+            val valid = code == 0 && driverConfirmed &&
+                detected?.deviceName?.contains("Mali", ignoreCase = true) == true
+            if (valid) {
+                sandbox.activate(candidate)
+                log("[PANVK] GPU física validada en PRoot: ${detected?.deviceName}. " +
+                    "La presentación X11/DXVK aún debe comprobarse con un juego.")
+            } else {
+                log("[PANVK] RECHAZADO: " + HardwareGpuPolicy.failureSummary(
+                    HardwareGraphicsApi.VULKAN, output.toString(), code,
+                ))
+                log("[PANVK] No se activó el controlador: " +
+                    "falta GPU física Mali, driver PanVK o ejecución exitosa.")
+            }
+            valid
+        }
+
     /**
      * Mandatory PRE-LAUNCH GPU check. The software Vulkan loader can return a
      * successful VkDevice (llvmpipe/lavapipe), so a nonzero exit check alone
@@ -1844,6 +1918,11 @@ class WineManager(
      */
     private suspend fun findIcdInner(): String? {
         val family = DeviceDetector(resolver.context).detect().gpu?.family
+        // Only an explicit user-imported and guest-tested glibc ICD can be
+        // considered here. Never pass a Bionic PanVK .so to the Linux loader.
+        if (family == GpuFamily.MALI) {
+            PanvkDriverSandbox(resolver).activated()?.let { return it.manifest }
+        }
         val kinds = if (family == GpuFamily.ADRENO) {
             listOf(RuntimeResolver.turnipKind, RuntimeResolver.mesaKind)
         } else listOf(RuntimeResolver.mesaKind)
