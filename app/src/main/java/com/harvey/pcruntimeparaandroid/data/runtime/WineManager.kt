@@ -10,7 +10,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.io.RandomAccessFile
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -1219,7 +1226,7 @@ class WineManager(
      * Manually initiated experimental test of a glibc PanVK candidate.
      * The candidate is used only by this process after explicit UI consent.
      */
-    suspend fun testStagedPanvk(onLog: (String) -> Unit = {}): Boolean =
+    suspend fun testStagedPanvk(withDxvk: Boolean = false, onLog: (String) -> Unit = {}): Boolean =
         withContext(Dispatchers.IO) {
             val log = teeLog("panvk-probe", onLog)
             val gpu = DeviceDetector(resolver.context).detect().gpu
@@ -1269,27 +1276,100 @@ class WineManager(
                 return@withContext false
             }
             log("[PANVK] GPU física enumerada en PRoot: ${detected.deviceName}.")
-            val (wsiCode, wsiOutput) = probePanvkX11(env, dependencyDir)
-            if (wsiCode != 0 || wsiOutput.lineSequence().none { it == "PANVK_X11_FRAME_CHANGED" }) {
-                val note = wsiOutput.lineSequence().filter {
+            val smoke = if (withDxvk) prepareDxvkSmoke(log) ?: return@withContext false else null
+            val (wsiCode, wsiOutput) = probePanvkX11(env, dependencyDir, smoke, log)
+            val adapter = wsiOutput.lineSequence().firstOrNull {
+                it.startsWith("D3D11_ADAPTER name=") &&
+                    it.contains(detected.deviceName, ignoreCase = true) && it.contains("vendor=0x13b5")
+            }
+            val version = wsiOutput.lineSequence().firstOrNull {
+                Regex("""\bDXVK:\s+v?\d+\.\d+""").containsMatchIn(it)
+            }
+            val presented = wsiOutput.lineSequence().any { it == "D3D11_PRESENT_OK frames=16" }
+            val readback = wsiOutput.lineSequence().filter { it.startsWith("D3D11_READBACK rgb=") }
+                .toSet()
+            if (withDxvk) {
+                if (version != null) log("[PANVK] ${version.trim()}")
+                if (adapter != null) log("[PANVK] $adapter")
+                if (readback.isNotEmpty()) log("[PANVK] ${readback.joinToString(" | ")}")
+                if (presented) log("[PANVK] D3D11_PRESENT_OK frames=16")
+            }
+            val frameMarker = if (withDxvk) "PANVK_D3D11_PIXELS_OK" else "PANVK_X11_FRAME_CHANGED"
+            if (wsiCode != 0 || wsiOutput.lineSequence().none { it == frameMarker }) {
+                val lines = wsiOutput.lineSequence().filter {
                     it.contains("PANVK_X11_") || it.contains("error", ignoreCase = true) ||
-                        it.contains("failed", ignoreCase = true) || it.contains("vkCreate", ignoreCase = true)
-                }.distinct().take(4).joinToString(" | ").take(450)
-                log("[PANVK] RECHAZADO: presentación X11 (exit=$wsiCode). $note")
+                        it.contains("failed", ignoreCase = true) || it.contains("vkCreate", ignoreCase = true) ||
+                        it.startsWith("err:") || it.startsWith("D3D11_FAIL") ||
+                        it.startsWith("D3D11_ADAPTER") || it.startsWith("PANVK_D3D11_")
+                }.distinct().toList()
+                val note = lines.sortedBy {
+                    when {
+                        it.startsWith("D3D11_FAIL") -> 0
+                        it.startsWith("PANVK_D3D11_") && !it.endsWith("_OK") -> 1
+                        else -> 2
+                    }
+                }.take(4).joinToString(" | ").take(450)
+                val stage = if (withDxvk) "Direct3D 11/DXVK" else "presentación X11"
+                log("[PANVK] RECHAZADO: $stage (exit=$wsiCode). $note")
                 return@withContext false
             }
-            log("[PANVK] vkcube terminó y se observaron píxeles nuevos en Xvfb. Falta validar DXVK.")
+            if (withDxvk) {
+                if (adapter == null || version == null || !presented ||
+                    !readback.containsAll(listOf("D3D11_READBACK rgb=#00ff00", "D3D11_READBACK rgb=#ff00ff"))
+                ) {
+                    log("[PANVK] RECHAZADO: faltan evidencias de DXVK, adaptador Mali, render o Present.")
+                    return@withContext false
+                }
+                log("[PANVK] DXVK presentó 16 frames Direct3D 11 y Xvfb observó ambos colores.")
+            } else {
+                log("[PANVK] vkcube terminó y se observaron píxeles nuevos en Xvfb. Falta validar DXVK.")
+            }
             true
         }
+
+    private data class DxvkSmoke(
+        val box64: String,
+        val wine: String,
+        val wineserver: String,
+        val dlls: File,
+    )
+
+    private suspend fun prepareDxvkSmoke(log: (String) -> Unit): DxvkSmoke? {
+        val runtime = resolve()
+        val box64 = runtime.box64
+        val wine = runtime.wine64
+        val server = wine?.parentFile?.let { File(it, "wineserver") }
+        if (box64 == null || wine == null || server?.isFile != true) {
+            log("[PANVK] RECHAZADO: la prueba necesita Wine x64, wineserver y Box64.")
+            return null
+        }
+        val dxvk = resolver.pick(RuntimeResolver.dxvkKind)
+        val dirs = mutableListOf<File>()
+        if (dxvk != null) {
+            collectDllDirs(resolver.engineInstallDir(RuntimeResolver.dxvkKind, dxvk.version),
+                depth = 5, x64 = dirs, x86 = mutableListOf())
+        }
+        val dlls = dirs.firstOrNull { dir ->
+            listOf("d3d11.dll", "dxgi.dll").all { File(dir, it).isFile }
+        }
+        if (dlls == null) {
+            log("[PANVK] RECHAZADO: faltan d3d11.dll y dxgi.dll del DXVK x64 activo.")
+            return null
+        }
+        log("[PANVK] Prueba QA con el DXVK x64 activo (${dxvk?.version}).")
+        return DxvkSmoke(innerPathOf(box64), innerPathOf(wine), innerPathOf(server), dlls)
+    }
 
     private suspend fun panvkProbeCommand(
         args: List<String>,
         env: Map<String, String>,
         dependencyDir: String?,
+        timeoutSeconds: Int = 30,
+        onLine: (String) -> Unit = {},
     ): Pair<Int, String> {
         val command = prootBase("system-setup", emptyList(), "/").apply {
             // A guest watchdog can terminate vulkaninfo even while its pipe is idle.
-            addAll(listOf("/usr/bin/timeout", "-k", "2", "30"))
+            addAll(listOf("/usr/bin/timeout", "-k", "2", timeoutSeconds.toString()))
             // Set this in the guest after PRoot's own Bionic loader has started.
             if (dependencyDir != null) {
                 addAll(listOf("/usr/bin/env", "LD_LIBRARY_PATH=$dependencyDir"))
@@ -1297,8 +1377,9 @@ class WineManager(
             addAll(args)
         }
         val output = StringBuilder()
-        val code = runner.run(command, env, timeoutMillis = 35_000) { line ->
+        val code = runner.run(command, env, timeoutMillis = (timeoutSeconds + 5) * 1_000L) { line ->
             if (output.length < 64_000) output.appendLine(line.take(1000))
+            onLine(line)
         }
         return code to output.toString()
     }
@@ -1307,6 +1388,8 @@ class WineManager(
     private suspend fun probePanvkX11(
         env: Map<String, String>,
         dependencyDir: String?,
+        dxvk: DxvkSmoke?,
+        log: (String) -> Unit,
     ): Pair<Int, String> {
         val tmp = File(resolver.runtimeDir, "tmp").apply { mkdirs() }
         val scratch = java.nio.file.Files.createTempDirectory(tmp.toPath(), "panvk-x11-").toFile()
@@ -1314,14 +1397,25 @@ class WineManager(
             set -eu
             work="${'$'}1"
             display=:87
-            if ! test -x /usr/bin/vkcube; then echo PANVK_X11_CUBE_MISSING; exit 20; fi
+            mode="${'$'}2"
+            if test "${'$'}mode" = vk && ! test -x /usr/bin/vkcube; then echo PANVK_X11_CUBE_MISSING; exit 20; fi
             if test -e /tmp/.X87-lock || test -e /tmp/.X11-unix/X87; then
                 echo PANVK_X11_DISPLAY_BUSY; exit 21
             fi
-            /usr/bin/timeout -k 2 25 /usr/bin/Xvfb "${'$'}display" -ac -noreset -nolisten tcp \
+            x_seconds=25
+            if test "${'$'}mode" = dxvk; then x_seconds=220; fi
+            /usr/bin/timeout -k 2 "${'$'}x_seconds" /usr/bin/Xvfb "${'$'}display" -ac -noreset -nolisten tcp \
                 -screen 0 512x512x24 -extension GLX -fbdir "${'$'}work" >"${'$'}work/server.log" 2>&1 &
             xpid=${'$'}!
-            trap 'kill "${'$'}xpid" 2>/dev/null || true; wait "${'$'}xpid" 2>/dev/null || true' EXIT
+            test_prefix=no
+            cleanup() {
+                if test "${'$'}test_prefix" = yes; then
+                    /usr/bin/timeout -k 1 3 "${'$'}3" "${'$'}5" -k 2>/dev/null || true
+                fi
+                kill "${'$'}xpid" 2>/dev/null || true
+                wait "${'$'}xpid" 2>/dev/null || true
+            }
+            trap 'cleanup "${'$'}@"' EXIT
             frame="${'$'}work/Xvfb_screen0"
             ready=no
             for attempt in 1 2 3 4 5 6 7 8 9 10; do
@@ -1330,6 +1424,52 @@ class WineManager(
             done
             if test "${'$'}ready" != yes; then
                 echo PANVK_X11_SERVER_FAILED; tail -n 4 "${'$'}work/server.log"; exit 22
+            fi
+            export DISPLAY="${'$'}display"
+            if test "${'$'}mode" = dxvk; then
+                export WINEPREFIX="${'$'}work/prefix" HOME="${'$'}work"
+                test_prefix=yes
+                export XDG_RUNTIME_DIR="${'$'}work"
+                export BOX64_CACHE="${'$'}work/box64" BOX64_TEMP_CACHE="${'$'}work/box64"
+                export WINEDEBUG=-all
+                export WINEDLLOVERRIDES="mscoree,mshtml,winemenubuilder.exe="
+                boot_code=0
+                /usr/bin/timeout -k 2 175 "${'$'}3" "${'$'}4" wineboot -i >"${'$'}work/boot.log" 2>&1 || boot_code=${'$'}?
+                if test "${'$'}boot_code" -ne 0; then
+                    echo "PANVK_D3D11_WINEBOOT_FAILED exit=${'$'}boot_code"
+                    tail -n 10 "${'$'}work/boot.log"
+                    exit 24
+                fi
+                echo PANVK_D3D11_WINEBOOT_OK
+                ln -sfn / "${'$'}WINEPREFIX/dosdevices/z:"
+                win_work=${'$'}(printf 'Z:\\tmp\\%s' "${'$'}{work##*/}")
+                export WINEDLLOVERRIDES="dxgi,d3d11=n;mscoree,mshtml="
+                export DXVK_LOG_LEVEL=info DXVK_LOG_PATH="${'$'}win_work"
+                export DXVK_CONFIG_FILE="${'$'}win_work\\empty.conf"
+                export ANDROIDPC_D3D11_REPORT="${'$'}win_work\\present.txt"
+                export DXVK_FILTER_DEVICE_NAME=Mali
+                /usr/bin/timeout -k 2 31 "${'$'}3" "${'$'}4" explorer /desktop=shell,512x512 \
+                    "${'$'}win_work\\androidpc-dxvk-smoke.exe" >"${'$'}work/explorer.log" 2>&1 &
+                launcher=${'$'}!
+                report="${'$'}work/present.txt"
+                attempts=0
+                while test "${'$'}attempts" -lt 150; do
+                    if test -s "${'$'}report" && grep -Eq '^D3D11_(PRESENT_OK|FAIL) ' "${'$'}report"; then break; fi
+                    attempts=${'$'}((attempts + 1))
+                    sleep 0.2
+                done
+                if test -f "${'$'}report"; then tr -d '\r' <"${'$'}report"; fi
+                for dxvk_log in "${'$'}work"/androidpc-dxvk-smoke_*.log "${'$'}work/explorer.log"; do
+                    if test -f "${'$'}dxvk_log"; then
+                        grep -m 1 'DXVK:' "${'$'}dxvk_log" || true
+                        tail -n 12 "${'$'}dxvk_log"
+                    fi
+                done
+                kill "${'$'}launcher" 2>/dev/null || true
+                wait "${'$'}launcher" 2>/dev/null || true
+                if test -s "${'$'}report" && grep -q '^D3D11_PRESENT_OK ' "${'$'}report"; then exit 0; fi
+                echo PANVK_D3D11_DESKTOP_NO_PRESENT
+                exit 26
             fi
             pixel_checksum() { tail -c 1048576 "${'$'}frame" | cksum; }
             before=${'$'}(pixel_checksum)
@@ -1345,15 +1485,75 @@ class WineManager(
             echo PANVK_X11_FRAME_CHANGED
         """.trimIndent()
         return try {
-            panvkProbeCommand(
-                listOf("/bin/sh", "-c", script, "panvk-x11", "/tmp/${scratch.name}"),
-                env,
-                dependencyDir,
-            )
+            val args = mutableListOf("/bin/sh", "-c", script, "panvk-x11", "/tmp/${scratch.name}")
+            val probeEnv = env.toMutableMap()
+            if (dxvk == null) args += "vk" else {
+                val exe = "androidpc-dxvk-smoke.exe"
+                resolver.context.assets.open(exe).use { input ->
+                    File(scratch, exe).outputStream().use { input.copyTo(it) }
+                }
+                for (dll in listOf("d3d11.dll", "dxgi.dll")) {
+                    File(dxvk.dlls, dll).copyTo(File(scratch, dll))
+                }
+                ensureSyswow64(File(scratch, "prefix"), log)
+                File(scratch, "empty.conf").createNewFile()
+                probeEnv.keys.removeAll { it.startsWith("DXVK_") }
+                args.addAll(listOf("dxvk", dxvk.box64, dxvk.wine, dxvk.wineserver))
+            }
+            if (dxvk == null) {
+                panvkProbeCommand(args, probeEnv, dependencyDir)
+            } else {
+                coroutineScope {
+                    val wanted = setOf(0x00ff00, 0xff00ff)
+                    val observed = linkedSetOf<Int>()
+                    val frame = File(scratch, "Xvfb_screen0")
+                    val config = DisplayConfig(width = 512, height = 512)
+                    val wineBooted = CompletableDeferred<Unit>()
+                    val sampler = launch {
+                        wineBooted.await()
+                        while (isActive) {
+                            readDxvkProbePixel(frame, config)?.let {
+                                if (observed.size < 12 || it in wanted) observed.add(it)
+                            }
+                            if (observed.containsAll(wanted)) break
+                            delay(25)
+                        }
+                    }
+                    val (code, output) = try {
+                        panvkProbeCommand(args, probeEnv, dependencyDir, timeoutSeconds = 214) { line ->
+                            if (line == "PANVK_D3D11_WINEBOOT_OK") wineBooted.complete(Unit)
+                        }
+                    } finally {
+                        sampler.cancelAndJoin()
+                    }
+                    if (code != 0) return@coroutineScope code to output
+                    val evidence = observed.joinToString(",") { "#%06x".format(it) }
+                    if (observed.containsAll(wanted)) {
+                        0 to "$output\nPANVK_D3D11_PIXELS_OK\n"
+                    } else {
+                        25 to "$output\nPANVK_D3D11_PIXEL_MISMATCH observed=$evidence\n"
+                    }
+                }
+            }
         } finally {
             scratch.deleteRecursively()
         }
     }
+
+    /** Xvfb stores BGRX pixels after its XWD header. Sample the center of the probe window. */
+    private fun readDxvkProbePixel(frame: File, config: DisplayConfig): Int? = runCatching {
+        RandomAccessFile(frame, "r").use { input ->
+            val start = input.length() - config.frameBytes
+            if (start < 0) return null
+            val center = config.strideBytes * (config.height / 2) +
+                config.bytesPerPixel * (config.width / 2)
+            input.seek(start + center)
+            val blue = input.readUnsignedByte()
+            val green = input.readUnsignedByte()
+            val red = input.readUnsignedByte()
+            (red shl 16) or (green shl 8) or blue
+        }
+    }.getOrNull()
 
     /**
      * Mandatory PRE-LAUNCH GPU check. The software Vulkan loader can return a

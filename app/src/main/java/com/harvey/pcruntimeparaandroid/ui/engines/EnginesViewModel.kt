@@ -706,15 +706,16 @@ class EnginesViewModel(
     }
 
     /** Runs untrusted experimental GPU code only after explicit UI consent. */
-    fun testPanvk() {
+    fun testPanvk(withDxvk: Boolean = false) {
         if (panvkJob?.isActive == true || xServerManager.isRunning() ||
             runtimeAutoJob?.isActive == true
         ) return
         panvkJob = viewModelScope.launch {
-            _panvk.update { it.copy(busy = true, error = null, message = "Probando GPU en PRoot…") }
+            val busyMessage = if (withDxvk) "Probando Direct3D 11/DXVK…" else "Probando GPU en PRoot…"
+            _panvk.update { it.copy(busy = true, error = null, message = busyMessage) }
             try {
                 val notes = mutableListOf<String>()
-                val valid = wineManager.testStagedPanvk { line ->
+                val valid = wineManager.testStagedPanvk(withDxvk) { line ->
                     if (line.contains("[PANVK]")) {
                         notes.add(line.take(180))
                         android.util.Log.i("AndroidPC-GPU", line)
@@ -723,9 +724,10 @@ class EnginesViewModel(
                 _panvk.value = PanvkUi(
                     staged = wineManager.stagedPanvkId(),
                     active = wineManager.activePanvkId(),
-                    message = if (valid) {
-                        "PanVK ejecutó vkcube en X11 y cambió el framebuffer. " +
-                            "DXVK queda pendiente y el controlador sigue aislado."
+                    message = if (valid && withDxvk) {
+                        "DXVK presentó los dos colores de la prueba Direct3D 11 en X11."
+                    } else if (valid) {
+                        "PanVK ejecutó vkcube en X11 y cambió el framebuffer."
                     } else {
                         notes.firstOrNull { it.contains("RECHAZADO") } ?:
                             notes.lastOrNull() ?: "PanVK no pasó el sondeo; sigue desactivado."

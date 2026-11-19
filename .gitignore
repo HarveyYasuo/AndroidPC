@@ -22,6 +22,7 @@ ads.properties
 .kotlin
 .idea/
 scripts/runtime-build/dist/
+/app/src/qa/assets/androidpc-dxvk-smoke.exe
 *.apk
 *.aab
 *.jks

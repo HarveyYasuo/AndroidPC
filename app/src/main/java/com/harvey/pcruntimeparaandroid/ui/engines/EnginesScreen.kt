@@ -96,7 +96,7 @@ fun EnginesScreen(
     val panvk by viewModel.panvk.collectAsState()
     val advice by viewModel.advice.collectAsState()
     var uninstallTarget by remember { mutableStateOf<Pair<EngineKind, String>?>(null) }
-    var panvkConfirmation by remember { mutableStateOf(false) }
+    var panvkConfirmation by remember { mutableStateOf<Boolean?>(null) }
     val panvkPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.importPanvk(uri)
     }
@@ -162,7 +162,7 @@ fun EnginesScreen(
                     onPrepareGpuTools = viewModel::prepareGpuTools,
                     onProbeNativeGpu = viewModel::probeNativeGpu,
                     onImportPanvk = { panvkPicker.launch(arrayOf("*/*")) },
-                    onTestPanvk = { panvkConfirmation = true },
+                    onTestPanvk = { withDxvk -> panvkConfirmation = withDxvk },
                     onDisablePanvk = viewModel::disablePanvk,
                 )
             }
@@ -208,10 +208,10 @@ fun EnginesScreen(
         }
     }
 
-    if (panvkConfirmation) {
+    panvkConfirmation?.let { withDxvk ->
         AlertDialog(
-            onDismissRequest = { panvkConfirmation = false },
-            title = { Text("Prueba experimental PanVK") },
+            onDismissRequest = { panvkConfirmation = null },
+            title = { Text(if (withDxvk) "Prueba Direct3D 11 con PanVK" else "Prueba experimental PanVK") },
             text = {
                 Text(
                     "Vas a ejecutar un controlador GPU de terceros en PRoot. " +
@@ -222,12 +222,12 @@ fun EnginesScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    panvkConfirmation = false
-                    viewModel.testPanvk()
-                }) { Text("Acepto: probar PanVK") }
+                    panvkConfirmation = null
+                    viewModel.testPanvk(withDxvk)
+                }) { Text(if (withDxvk) "Acepto: probar DXVK" else "Acepto: probar PanVK") }
             },
             dismissButton = {
-                TextButton(onClick = { panvkConfirmation = false }) {
+                TextButton(onClick = { panvkConfirmation = null }) {
                     Text("Cancelar")
                 }
             },
@@ -352,7 +352,7 @@ private fun RuntimeGuideCard(
     onPrepareGpuTools: () -> Unit,
     onProbeNativeGpu: () -> Unit,
     onImportPanvk: () -> Unit,
-    onTestPanvk: () -> Unit,
+    onTestPanvk: (Boolean) -> Unit,
     onDisablePanvk: () -> Unit,
 ) {
     Card(Modifier.fillMaxWidth()) {
@@ -489,10 +489,17 @@ private fun RuntimeGuideCard(
                     style = MaterialTheme.typography.bodySmall,
                 )
                 OutlinedButton(
-                    onClick = onTestPanvk,
+                    onClick = { onTestPanvk(false) },
                     enabled = !panvk.busy,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Probar PanVK en PRoot (experimental)") }
+                if (com.harvey.pcruntimeparaandroid.BuildConfig.BUILD_TYPE == "qa") {
+                    OutlinedButton(
+                        onClick = { onTestPanvk(true) },
+                        enabled = !panvk.busy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Probar Direct3D 11 con DXVK") }
+                }
             }
             panvk.active?.let {
                 Text(

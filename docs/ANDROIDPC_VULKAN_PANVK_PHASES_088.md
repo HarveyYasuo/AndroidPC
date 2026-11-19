@@ -202,6 +202,34 @@ git switch --track origin/feature/androidpc-vulkan-panvk-stages-088
 
 APK: `app/build/outputs/apk/qa/app-qa.apk`.
 
+### Sonda Direct3D 11 con DXVK
+
+```powershell
+.\scripts\build-dxvk-smoke.ps1
+.\scripts\build-androidpc-test-apk.ps1 -RunTests
+```
+
+El primer comando usa MSVC x64 y el Windows SDK para generar el ejecutable
+de prueba ignorado por Git. La QA ofrece **Probar Direct3D 11 con DXVK** en
+Motores, junto al candidato PanVK. Crea un prefijo temporal, copia las DLL
+x64 del DXVK activo y ejecuta la sonda con Box64 en un escritorio virtual
+de Wine sobre el display X11 :87. Solo se considera un éxito si DXVK registra
+su versión, la sonda reporta la Mali como adaptador de hardware, `Present`
+completa los 16 frames y se leen ambos colores tanto en el backbuffer de
+Direct3D como en el framebuffer de Xvfb. El prefijo se crea únicamente para
+la prueba y se elimina al terminar.
+
+En el Galaxy A50 (18 de noviembre de 2026), DXVK 3.0.2 seleccionó
+`Mali-G72 MC3` (`vendor=0x13b5`, `flags=0x0`, nivel `11_0`). La sonda leyó
+verde `#00ff00` y magenta `#ff00ff` del backbuffer, registró 16 llamadas a
+`Present` con resultado `S_OK` y detectó ambos colores en Xvfb con el
+escritorio virtual de Wine. La ejecución previa directamente por Wine
+también completó 16 llamadas a `Present`. El punto muestreado en Xvfb
+permaneció negro en esa ejecución. Al finalizar se comprobó el cierre de
+Xvfb y Wine.
+La prueba cubre este recorrido Direct3D 11. Quedan pendientes el inventario
+individual de extensiones Vulkan y la compatibilidad con juegos.
+
 La script comprueba que el APK final incluye tanto `libsteam_lite.so`
 como `libandroidpc_gpu_probe.so` (ARM64). No se ejecuta `bundleRelease`,
 no se crea AAB ni se activa CI. Instalar NDK/CMake desde Android SDK Manager
@@ -222,6 +250,8 @@ rechaza `adb install -r`, NO desinstalar ni borrar datos.
 - [x] El usuario confirma una prueba explícita. `vulkaninfo` debe enumerar
       Mali y reportar `panvk`, sin llvmpipe ni dispositivos CPU.
 - [x] X11 WSI se prueba con cambio observable en el framebuffer de Xvfb.
+- [x] Una sonda Direct3D 11 x64 presenta ambos colores en Xvfb mediante
+      Box64, Wine, DXVK y PanVK, con la Mali como adaptador de hardware.
 - [ ] Se comprueban las extensiones Vulkan requeridas por DXVK.
 - [ ] Se realiza un ensayo de juego ligero; después Avakin Life, comparando
       arranque, FPS y fallos de Vulkan. No afirmarlo antes.
