@@ -32,8 +32,12 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
         val driver: File,
     )
 
-    fun staged(): Candidate? = candidate(stagedRef.readTextOrNull())
-    fun activated(): Candidate? = candidate(activeRef.readTextOrNull())
+    fun stagedId(): String? = stagedRef.readTextOrNull()
+        ?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+    fun activeId(): String? = activeRef.readTextOrNull()
+        ?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+    fun staged(): Candidate? = candidate(stagedId())
+    fun activated(): Candidate? = candidate(activeId())
 
     fun clearActivation() {
         activeRef.delete()
@@ -120,7 +124,7 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
             manifestHost.writeText(
                 JSONObject().put("file_format_version", "1.0.0").put(
                     "ICD",
-                    JSONObject().put("library_path", soGuest).put("api_version", "1.0.0"),
+                    JSONObject().put("library_path", soGuest).put("api_version", "1.3.0"),
                 ).toString(),
             )
             File(dir, "sha256.txt").writeText(hash)
@@ -190,11 +194,24 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
                     val n = stream.read(buffer)
                     if (n < 0) break
                     val chunk = overlap + buffer.copyOf(n)
-                    if (chunk.asList().windowed(needle.size).any { bytes ->
-                            bytes.indices.all { i -> bytes[i] == needle[i] }
-                        }) return true
+                    if (containsBytes(chunk, needle)) return true
                     overlap = chunk.takeLast(needle.size - 1).toByteArray()
                 }
+            }
+            return false
+        }
+
+        private fun containsBytes(input: ByteArray, search: ByteArray): Boolean {
+            if (input.size < search.size) return false
+            for (start in 0..(input.size - search.size)) {
+                var same = true
+                for (i in search.indices) {
+                    if (input[start + i] != search[i]) {
+                        same = false
+                        break
+                    }
+                }
+                if (same) return true
             }
             return false
         }
