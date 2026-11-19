@@ -1223,6 +1223,8 @@ class WineManager(
         // The Android presentation surface is GLES; verify it has a real
         // EGL renderer too. OS Vulkan support alone is not proof of guest GPU.
         val hostGpu = DeviceDetector(resolver.context).detect().gpu
+        log("[GPU] Android EGL: " + (hostGpu?.renderer?.take(96) ?: "desconocido") +
+            " (no confirma acceso desde Wine)")
         if (hostGpu?.renderer.isNullOrBlank() ||
             hostGpu?.family == GpuFamily.SOFTWARE ||
             HardwareGpuPolicy.rejectSoftwareName(hostGpu?.renderer.orEmpty())
