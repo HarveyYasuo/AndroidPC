@@ -44,24 +44,24 @@ if ($ArtifactZip) {
     throw "Falta libsteam_lite.so. Indica -ArtifactZip con el ZIP ARM64 verificado."
 }
 
-# Check native architecture even when using a previously imported artifact.
-$stream = [System.IO.File]::OpenRead($jniLibrary)
-try {
-    $header = New-Object byte[] 20
-    if ($stream.Read($header, 0, 20) -ne 20 -or
+function Assert-Arm64Elf([System.IO.Stream]$Stream, [string]$Label) {
+    $reader = [System.IO.BinaryReader]::new($Stream)
+    try {
+        $header = $reader.ReadBytes(20)
+        if ($header.Length -ne 20 -or
         $header[0] -ne 127 -or $header[1] -ne 69 -or
         $header[2] -ne 76 -or $header[3] -ne 70 -or
         $header[4] -ne 2 -or $header[5] -ne 1 -or
         [System.BitConverter]::ToUInt16($header, 18) -ne 183) {
-        throw "Steam Lite no contiene ELF AArch64 válido."
+            throw "$Label no contiene ELF AArch64 válido."
+        }
+    } finally {
+        $reader.Dispose()
     }
-} finally {
-    $stream.Dispose()
 }
 
-if (Test-Path -LiteralPath $apk -PathType Leaf) {
-    Remove-Item -LiteralPath $apk -Force
-}
+# Keep existing Gradle outputs so an incremental build can reuse them.
+Assert-Arm64Elf ([System.IO.File]::OpenRead($jniLibrary)) "El motor Steam Lite"
 
 Push-Location $root
 try {
@@ -86,13 +86,15 @@ Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [System.IO.Compression.ZipFile]::OpenRead($apk)
 try {
-    $native = $archive.GetEntry("lib/arm64-v8a/libsteam_lite.so")
-    if ($null -eq $native -or $native.Length -lt 1024) {
-        throw "APK inválido: falta el motor Steam Lite ARM64."
+    foreach ($library in @("libsteam_lite.so", "libandroidpc_gpu_probe.so")) {
+        $entry = $archive.GetEntry("lib/arm64-v8a/$library")
+        if ($null -eq $entry -or $entry.Length -lt 1024) {
+            throw "APK inválido: falta $library en arm64-v8a."
+        }
+        Assert-Arm64Elf ($entry.Open()) $library
     }
-    $gpuProbe = $archive.GetEntry("lib/arm64-v8a/libandroidpc_gpu_probe.so")
-    if ($null -eq $gpuProbe -or $gpuProbe.Length -lt 1024) {
-        throw "APK inválido: falta el verificador Vulkan Android ARM64 (NDK/CMake)."
+    if ($archive.Entries | Where-Object { $_.FullName -match '^lib/(?!arm64-v8a/)[^/]+/[^/]+\.so$' }) {
+        throw "APK inválido: contiene bibliotecas de una ABI diferente de arm64-v8a."
     }
 } finally {
     $archive.Dispose()

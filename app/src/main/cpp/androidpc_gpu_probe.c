@@ -19,7 +19,8 @@ static int has_software_name(const char *s) {
 
 static void sanitize(char *s) {
     for (; *s; s++) {
-        if (*s == '|' || *s == '\n' || *s == '\r' || (unsigned char)*s < 32)
+        // Keep the JNI diagnostic valid modified UTF-8 even for vendor strings.
+        if (*s == '|' || (unsigned char)*s < 32 || (unsigned char)*s > 126)
             *s = '_';
     }
 }
@@ -48,8 +49,8 @@ Java_com_harvey_pcruntimeparaandroid_data_runtime_AndroidVulkanProbe_runNative(
     uint32_t count = 0;
     rc = vkEnumeratePhysicalDevices(instance, &count, NULL);
     if (rc != VK_SUCCESS || count == 0) {
-        snprintf(result, sizeof(result), "NO_DEVICE|enumerate=%d|count=%u",
-                 (int)rc, (unsigned)count);
+        snprintf(result, sizeof(result), "%s|enumerate=%d|count=%u",
+                 rc == VK_SUCCESS ? "NO_DEVICE" : "ERROR", (int)rc, (unsigned)count);
         vkDestroyInstance(instance, NULL);
         return (*env)->NewStringUTF(env, result);
     }
@@ -63,7 +64,10 @@ Java_com_harvey_pcruntimeparaandroid_data_runtime_AndroidVulkanProbe_runNative(
     }
 
     int saw_software = 0;
+    int saw_other = 0;
     int saw_hardware = 0;
+    int saw_graphics_queue = 0;
+    VkResult last_device_error = VK_SUCCESS;
     int usable_hardware = 0;
     snprintf(result, sizeof(result), "NO_DEVICE|no_usable_hardware");
     for (uint32_t i = 0; i < count; ++i) {
@@ -71,8 +75,13 @@ Java_com_harvey_pcruntimeparaandroid_data_runtime_AndroidVulkanProbe_runNative(
         vkGetPhysicalDeviceProperties(devices[i], &props);
         const int physical = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ||
                              props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
-        if (!physical || has_software_name(props.deviceName)) {
+        if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ||
+            has_software_name(props.deviceName)) {
             saw_software++;
+            continue;
+        }
+        if (!physical) {
+            saw_other++;
             continue;
         }
         saw_hardware++;
@@ -85,6 +94,7 @@ Java_com_harvey_pcruntimeparaandroid_data_runtime_AndroidVulkanProbe_runNative(
         for (uint32_t j = 0; j < queue_count; ++j) {
             if (!(queues[j].queueFlags & VK_QUEUE_GRAPHICS_BIT) || !queues[j].queueCount)
                 continue;
+            saw_graphics_queue++;
             float priority = 1.f;
             VkDeviceQueueCreateInfo qi = {0};
             qi.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
@@ -97,6 +107,7 @@ Java_com_harvey_pcruntimeparaandroid_data_runtime_AndroidVulkanProbe_runNative(
             di.pQueueCreateInfos = &qi;
             VkDevice logical = VK_NULL_HANDLE;
             VkResult device_rc = vkCreateDevice(devices[i], &di, NULL, &logical);
+            last_device_error = device_rc;
             if (device_rc == VK_SUCCESS) {
                 vkDestroyDevice(logical, NULL);
                 char safe_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE + 1];
@@ -115,9 +126,11 @@ Java_com_harvey_pcruntimeparaandroid_data_runtime_AndroidVulkanProbe_runNative(
         if (usable_hardware) break;
     }
     if (!usable_hardware) {
-        snprintf(result, sizeof(result), "%s|hardware_candidates=%d|software_devices=%d",
+        snprintf(result, sizeof(result),
+                 "%s|hardware_candidates=%d|software_devices=%d|other_devices=%d|graphics_queues=%d|create_device=%d",
                  saw_hardware ? "UNUSABLE" : (saw_software ? "SOFTWARE" : "NO_DEVICE"),
-                 saw_hardware, saw_software);
+                 saw_hardware, saw_software, saw_other, saw_graphics_queue,
+                 (int)last_device_error);
     }
     vkDestroyInstance(instance, NULL);
     return (*env)->NewStringUTF(env, result);

@@ -37,7 +37,7 @@ internal object HardwareGpuPolicy {
         attr.findAll(block).firstOrNull { it.groupValues[1] == key }
             ?.groupValues?.get(2)?.trim()
 
-    fun vulkan(output: String, exitCode: Int): VerifiedHardwareGpu? {
+    fun vulkan(output: String, exitCode: Int, requirePanvk: Boolean = false): VerifiedHardwareGpu? {
         if (exitCode != 0 || output.length > 512_000) return null
         val groups = gpuHeading.findAll(output).toList()
         if (groups.isEmpty()) return null
@@ -54,6 +54,11 @@ internal object HardwareGpuPolicy {
                 software.containsMatchIn(name) ||
                 software.containsMatchIn(driver) ||
                 software.containsMatchIn(driverId)
+            ) continue
+            if (requirePanvk && (!name.contains("Mali", ignoreCase = true) ||
+                    (!driver.equals("panvk", ignoreCase = true) &&
+                        !driverId.equals("DRIVER_ID_MESA_PANVK", ignoreCase = true) &&
+                        !driverId.equals("VK_DRIVER_ID_MESA_PANVK", ignoreCase = true)))
             ) continue
             // Filter DXVK to precisely this GPU name. An unavailable device
             // must fail to create D3D, not silently select a CPU Vulkan ICD.

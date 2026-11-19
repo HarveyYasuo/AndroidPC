@@ -475,7 +475,7 @@ private fun RuntimeGuideCard(
             Text(
                 "Importa una biblioteca PanVK glibc ARM64. Un paquete Android " +
                     "Bionic/AdrenoTools no se puede ejecutar directamente en Ubuntu. " +
-                    "El archivo queda aislado y se verifica antes de permitir usarlo.",
+                    "El archivo queda aislado y solo se usa para el sondeo manual.",
                 style = MaterialTheme.typography.bodySmall,
             )
             OutlinedButton(
@@ -496,8 +496,8 @@ private fun RuntimeGuideCard(
             }
             panvk.active?.let {
                 Text(
-                    "ICD candidato validado en PRoot: ${it}… " +
-                        "Wine debe volver a verificarlo antes de jugar.",
+                    "Activación de una versión anterior: ${it}… " +
+                        "El ICD experimental queda fuera del lanzamiento de juegos.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                 )

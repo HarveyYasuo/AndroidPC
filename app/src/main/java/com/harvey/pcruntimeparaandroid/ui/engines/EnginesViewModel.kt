@@ -63,7 +63,7 @@ data class GpuToolsUi(
 )
 
 /** Result of the stock Android Vulkan NDK probe; not a Wine GPU verdict. */
-data class NativeGpuUi(
+internal data class NativeGpuUi(
     val busy: Boolean = false,
     val result: AndroidVulkanResult? = null,
 )
@@ -172,7 +172,7 @@ class EnginesViewModel(
     private var gpuToolsJob: Job? = null
 
     private val _nativeGpu = MutableStateFlow(NativeGpuUi())
-    val nativeGpu: StateFlow<NativeGpuUi> = _nativeGpu.asStateFlow()
+    internal val nativeGpu: StateFlow<NativeGpuUi> = _nativeGpu.asStateFlow()
     private var nativeGpuJob: Job? = null
 
     private val _panvk = MutableStateFlow(
@@ -723,8 +723,9 @@ class EnginesViewModel(
                     staged = wineManager.stagedPanvkId(),
                     active = wineManager.activePanvkId(),
                     message = if (valid) {
-                        "PanVK superó el sondeo físico en PRoot; la compatibilidad " +
-                            "con X11/DXVK debe validarse al lanzar un juego ligero."
+                        "PRoot enumeró la GPU Mali con PanVK. Faltan las pruebas " +
+                            "de creación del dispositivo, presentación X11 y DXVK. " +
+                            "El controlador sigue desactivado para juegos."
                     } else {
                         notes.firstOrNull { it.contains("RECHAZADO") } ?:
                             notes.lastOrNull() ?: "PanVK no pasó el sondeo; sigue desactivado."
@@ -759,8 +760,19 @@ class EnginesViewModel(
         nativeGpuJob = viewModelScope.launch {
             _nativeGpu.value = NativeGpuUi(busy = true)
             try {
-                val result = withContext(Dispatchers.IO) { AndroidVulkanProbe.probe() }
+                val result = withContext(Dispatchers.IO) {
+                    AndroidVulkanProbe.probe().also {
+                        android.util.Log.i("AndroidPC-GPU", "[GPU] Vulkan Android JNI: ${it.diagnostic}")
+                    }
+                }
                 _nativeGpu.value = NativeGpuUi(result = result)
+                try {
+                    wineManager.inspectGuestGpuPaths { android.util.Log.i("AndroidPC-GPU", it) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    android.util.Log.w("AndroidPC-GPU", "[GPU-PATH] PRoot: ${error.javaClass.simpleName}")
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

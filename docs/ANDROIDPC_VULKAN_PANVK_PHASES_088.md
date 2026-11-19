@@ -3,7 +3,7 @@
 **Rama:** `feature/androidpc-vulkan-panvk-stages-088`  
 **Aplicación:** AndroidPC con Steam Lite integrado, sin apps separadas.  
 **Modo de entrega:** exclusivamente APK QA, `versionCode=23`. **NO generar AAB para estas pruebas.**  
-**Estado:** implementación de instrumentación/ruta experimental. Sin compilación Gradle ni prueba física remota verificadas.
+**Estado de la ruta invitada:** PanVK queda aislado para diagnóstico manual. Wine requiere una ruta acelerada comprobada.
 
 ## 0. Restricciones de seguridad
 
@@ -34,8 +34,11 @@ No modificar `/vendor`, SELinux, nodos del kernel, prefijos Wine ni depots de St
 
 - **Motores y descargas → Importar PanVK glibc (prueba)** permite seleccionar
   un ELF ARM64 glibc crudo o un ZIP con una biblioteca `panfrost` correspondiente.
-- La app valida arquitectura ELF `ET_DYN/AArch64`, presencia de la dependencia
-  `libc.so.6`, tamaño máximo (100 MiB) y SHA-256. El archivo se copia dentro
+- La app valida ELF64 little-endian `ET_DYN/AArch64` con los segmentos
+  `PT_LOAD` y `PT_DYNAMIC`. Lee `DT_NEEDED` a través de `DT_STRTAB`, exige
+  `libc.so.6` y rechaza dependencias Bionic, rutas absolutas, `RPATH/RUNPATH`
+  y etiquetas de auditoría del cargador. También valida el tamaño máximo
+  (100 MiB) y SHA-256. El archivo se copia dentro
   de `filesDir/engines/androidpc-panvk/<sha16>`; nunca se sobrescriben
   librerías del sistema. Estos requisitos **NO garantizan compatibilidad ni
   seguridad de un binario de terceros**.
@@ -47,16 +50,25 @@ No modificar `/vendor`, SELinux, nodos del kernel, prefijos Wine ni depots de St
 - El test inicia únicamente `vulkaninfo --summary` dentro de PRoot con un
   manifiesto ICD aislado y rechaza código distinto de 0, dispositivo CPU o
   nombre que no sea Mali / controlador que no se identifique como PanVK.
-- Si pasa, marca la biblioteca importada como candidata para sesiones Wine.
-  **No se afirma que la presentación WSI X11, DXVK o juegos funcionen.**
-  Puede desactivarse desde la misma pantalla sin desinstalar Wine.
+- Un resultado positivo comprueba enumeración Mali/PanVK. El ICD experimental
+  queda fuera de las sesiones Wine, incluso si una versión anterior dejó una
+  referencia activa. La pantalla permite limpiar esa referencia.
 
 ### Referencias técnicas
 
-- https://github.com/JimVulkan/mali-panvk — GPU Bifrost y kbase, compilaciones
-  Bionic para emuladores/launchers; probado en G72 de otro dispositivo, NO en A50.
-- https://github.com/zenithblue-oss/panvk-kbase-android — código kbase, opciones
-  glibc y Bionic, empaquetado e integración experimental en frontends.
+- [JimVulkan r10, commit 58f2c55](https://github.com/JimVulkan/mali-panvk/tree/58f2c55854bd48b18df756edb11f187af9cd2fde)
+  compila con el NDK para Bionic/Android y enlaza gralloc Android. Su backend
+  [kbase](https://github.com/JimVulkan/mali-panvk/blob/58f2c55854bd48b18df756edb11f187af9cd2fde/src/panfrost/lib/kmod/kbase_kmod.c)
+  intenta CSF 1.21 y JM 11.31. La G72 es Bifrost v6 con JM. El autor probó la
+  G72 del Tab S6 Lite, no la combinación de firmware y kernel de este A50.
+  Los cambios tienen licencia MIT. Mesa y los headers Android mantienen sus avisos.
+- [Zenith Blue](https://github.com/zenithblue-oss/panvk-kbase-android) ofrece builds
+  Bionic y [glibc con X11/Wayland](https://github.com/zenithblue-oss/panvk-kbase-android/blob/cf70e02b918e1864cbcd746a7fefa57b96c673ce/scripts/build-glibc.sh).
+  Su backend documenta kbase r32p0–r44p0 y valida JM con ABI 11.0 o mayor.
+  La compilación Android del proyecto tiene pruebas G72 en un Galaxy S9.
+  Su [publicación v26.3.1](https://github.com/zenithblue-oss/panvk-kbase-android/releases/tag/panvk-kbase-v26.3.1)
+  indica que la compilación glibc no se probó en un dispositivo.
+  [Avisos y licencias](https://github.com/zenithblue-oss/panvk-kbase-android/blob/main/NOTICE.md).
 - https://github.com/zenithblue-oss/panvk-kbase-android/blob/main/docs/RUN-PC-GAMES-ON-MALI.md
   — la ruta Android Bionic requiere un wrapper WSI; la ruta glibc tiene un
   ICD separado, y **Wine + Box64/FEX no queda automáticamente verificado**.
@@ -66,18 +78,74 @@ en esta rama. Para probar la fase 2 con hardware real se necesita un ELF
 glibc ARM64 de PanVK compilado/obtenido de una fuente validada y confirmado
 por el usuario. No instalar un ZIP Bionic de Winlator en el runtime Ubuntu.
 
+### Artefacto glibc v26.3.1 inspeccionado en Windows
+
+- Artefacto `libvulkan_panfrost-glibc-aarch64.so`, 33 917 432 bytes. SHA-256 local
+  coincide con el publicado:
+  `063bcf0cacd6605458f01530e7fc4f4de43cda7d7a995d9518e1a6e38f5d0db6`.
+- ELF AArch64 con `libc.so.6`, `ld-linux-aarch64.so.1` y símbolos hasta
+  `GLIBC_2.38`. Usa, entre otras, `libdrm.so.2`, Wayland, XCB, XCB DRI3/Present,
+  `libxshmfence.so.1` y `libSPIRV-Tools.so`. El manifest publicado declara
+  1.4.363 y una ruta absoluta que pertenece a su instalación original.
+- **No apto para importar tal cual.** Incluye `DT_RUNPATH` con
+  `/var/tmp/panvk/v9/glibc-lib:/var/tmp/panvk/x11-sysroot/lib`. Hace falta una
+  compilación para el RootFS objetivo sin esas rutas del host de build y con las
+  dependencias disponibles en el invitado. El artefacto se inspeccionó sin cargarlo.
+
 ## Fase 3 — Validación GPU dentro de Wine y DXVK
 
 - El runtime ya contiene el filtro de GPU física mediante `vulkaninfo` y
   `glxinfo`; ninguna ruta por software puede iniciar el EXE.
-- Tras una prueba PanVK explícita satisfactoria, `findIcdInner()` puede elegir
-  el ICD glibc importado; `requireHardwareGpu()` repite el sondeo en cada
-  lanzamiento y `DXVK_FILTER_DEVICE_NAME` fija el nombre de GPU verificado.
+- `requireHardwareGpu()` ejecuta el sondeo en el entorno PRoot de lanzamiento.
+  `DXVK_FILTER_DEVICE_NAME` pide a DXVK seleccionar el nombre detectado. La
+  selección efectiva se confirma en el registro de DXVK.
 - Si el runtime solo ve llvmpipe o Vulkan sin GPU real, se bloquea el juego.
 - **Pendiente de comprobación en hardware:** que el ICD glibc exponga las
   funciones Vulkan requeridas por DXVK y tenga integración Xlib/X11 WSI real
   con Xvfb. `vulkaninfo --summary` confirma enumeración, no presentación.
   No se habilita un fallback CPU para salvar ese problema.
+
+### Punto de ruptura en el A50
+
+ADB confirmó `a50`, `exynos9610`, `universal9611` y kernel `4.14.194 - Mint Beta 1413`.
+El HAL Android es AArch64 Bionic: `DT_NEEDED` enumera `libc.so`,
+`libnativewindow.so`, `libgralloctypes.so`, `libhidlbase.so` y otras
+bibliotecas Android. No es un ICD glibc que pueda cargar directamente Ubuntu.
+El nodo `/dev/mali0` corresponde a kbase. Sin nodos DRM, el Mesa Linux
+convencional tampoco tiene el dispositivo que espera su backend DRM. El driver
+GLES del teléfono anuncia `r38p1`; eso identifica la biblioteca de usuario.
+La lectura de `/sys/module/mali_kbase/version` fue denegada en ADB y el
+handshake de ABI kbase JM queda pendiente.
+
+Superadas esas barreras, aún hacen falta una creación de dispositivo y
+swapchain X11 con un frame presentado, y una prueba D3D por Wine/Box64
+que registre qué GPU creó DXVK. [DXVK 2.7](https://github.com/doitsujin/dxvk/wiki/Driver-support/d8faa75d1cc72b5a4483037598e55f1838ad17ff)
+requiere Vulkan 1.3 y funciones como `VK_EXT_robustness2`. La versión de Vulkan
+de Android, por sí sola, no satisface ese requisito en el invitado.
+
+### Evidencia local y física del 18 de noviembre de 2026
+
+- QA `0.8.0-rc7` (23), compilado con NDK r28c y CMake 3.22.1 para
+  `arm64-v8a`. Se verificaron ambas bibliotecas empaquetadas,
+  `libsteam_lite.so` y `libandroidpc_gpu_probe.so`.
+- `adb install -r` actualizó desde rc6 con la misma firma y fecha de primera
+  instalación. La pantalla de juegos conservó las entradas existentes y se
+  abrió Steam Lite · Biblioteca.
+- En la pantalla **Probar Vulkan nativo**, JNI devolvió
+  `HARDWARE|name=Mali-G72|type=1|api=1.1.213|vendor=5045|device=1646329872|queue=0`.
+  `vkCreateDevice` pasó; el sondeo no presenta imágenes.
+- El diagnóstico dentro de PRoot terminó con código 0. Reportó glibc 2.39,
+  `vulkaninfo` presente y `/dev/mali0` visible. La prueba de permisos `test -r/-w`
+  pasó. Aún no se probó abrir el nodo ni negociar la ABI kbase en el invitado.
+  No apareció ningún `/dev/dri/renderD*`. Entre los manifiestos del RootFS
+  figuran `panfrost_icd.json`, `freedreno_icd.json` y `lvp_icd.json`.
+- El inventario actual no carga ICD. Las salidas de `vulkaninfo --summary`
+  y `glxinfo -B` del diagnóstico inicial son evidencia anterior, no una
+  ejecución nueva. La biblioteca experimental no se cargó.
+- `:app:testDebugUnitTest` pasó con 64 pruebas y cero fallos.
+  `:app:lintQa` produjo 0 errores, 93 advertencias y 11 sugerencias.
+- Los resultados nuevos se pueden recuperar con
+  `adb logcat -d -s AndroidPC-GPU:I "*:S"`.
 
 ## Compilación exclusivamente APK QA
 
@@ -106,10 +174,10 @@ El APK QA usa el identificador de app de producción pero firma de release
 local: **puede no coincidir con la firma de Play App Signing**. Si Android
 rechaza `adb install -r`, NO desinstalar ni borrar datos.
 
-## Criterios de aceptación pendientes
+## Criterios de aceptación
 
-- [ ] La build QA compila Kotlin + C/NDK en Windows sin errores.
-- [ ] `Probar Vulkan nativo` devuelve nombre, tipo y versión de un
+- [x] La build QA compila Kotlin + C/NDK en Windows sin errores.
+- [x] `Probar Vulkan nativo` devuelve nombre, tipo y versión de un
       `VkPhysicalDevice` en el Galaxy A50 (o un error real).
 - [ ] Un PanVK glibc compatible se importa con SHA-256; ZIP Bionic se rechaza.
 - [ ] El usuario confirma una prueba explícita. `vulkaninfo` debe enumerar
@@ -117,8 +185,8 @@ rechaza `adb install -r`, NO desinstalar ni borrar datos.
 - [ ] Se prueba X11 WSI y las extensiones Vulkan requeridas por DXVK.
 - [ ] Se realiza un ensayo de juego ligero; después Avakin Life, comparando
       arranque, FPS y fallos de Vulkan. No afirmarlo antes.
-- [ ] El botón Desactivar PanVK restaura la selección anterior sin borrar datos.
-- [ ] Firmas de APK y conservación de biblioteca Steam Lite comprobadas.
+- [ ] El control de activación anterior se puede limpiar sin borrar los archivos importados.
+- [x] Firmas de APK, actualización con datos existentes y acceso a Steam Lite observados.
 
 **Riesgo:** un controlador kbase experimental incompatible puede bloquear el
 núcleo o reiniciar el teléfono. Nunca ejecutar el test sin que el usuario

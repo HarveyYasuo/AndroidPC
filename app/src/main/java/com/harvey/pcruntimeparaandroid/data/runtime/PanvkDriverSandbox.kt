@@ -2,6 +2,8 @@ package com.harvey.pcruntimeparaandroid.data.runtime
 
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -16,8 +18,7 @@ import java.util.zip.ZipInputStream
  * Opt-in staging of a user-provided glibc AArch64 PanVK ICD.
  *
  * Never installs a Bionic Android driver in Ubuntu and never loads an
- * unverified .so. Import alone does not activate anything. An explicit
- * guest-side Vulkan probe is required before it can be selected by Wine.
+ * unverified .so. The isolated probe never enables a driver for Wine.
  * Third-party GPU drivers may trigger kernel faults: user confirmation in UI
  * is mandatory before the first device probe.
  */
@@ -29,7 +30,6 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
     data class Candidate(
         val sha256: String,
         val manifest: String,
-        val driver: File,
     )
 
     fun stagedId(): String? = stagedRef.readTextOrNull()
@@ -37,19 +37,9 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
     fun activeId(): String? = activeRef.readTextOrNull()
         ?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
     fun staged(): Candidate? = candidate(stagedId())
-    fun activated(): Candidate? = candidate(activeId())
 
     fun clearActivation() {
         activeRef.delete()
-    }
-
-    fun activate(candidate: Candidate) {
-        val verified = this.candidate(candidate.sha256)
-        require(verified?.driver?.canonicalPath == candidate.driver.canonicalPath) {
-            "El controlador importado cambió; vuelve a importarlo."
-        }
-        root.mkdirs()
-        activeRef.writeText(candidate.sha256)
     }
 
     suspend fun importFrom(uri: Uri): Candidate = withContext(Dispatchers.IO) {
@@ -71,6 +61,7 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
                         var selected = false
                         var count = 0
                         while (true) {
+                            currentCoroutineContext().ensureActive()
                             val entry = zip.nextEntry ?: break
                             count++
                             require(count <= 24) { "El ZIP tiene demasiadas entradas." }
@@ -105,9 +96,9 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
                     FileOutputStream(temp).use { dest -> copyLimited(buffered, dest) }
                 }
             }
-            require(isAarch64GlibcElf(temp)) {
-                "El controlador no es ELF ARM64 glibc. " +
-                    "Un paquete Android Bionic/AdrenoTools no funciona directamente en PRoot."
+            require(PanvkElf.neededLibraries(temp) != null) {
+                "Se requiere una biblioteca ELF ARM64 con dependencia glibc, " +
+                    "sin RPATH/RUNPATH ni bibliotecas Android Bionic."
             }
             val hash = sha256(temp)
             val dir = File(root, hash.take(16))
@@ -124,14 +115,15 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
             manifestHost.writeText(
                 JSONObject().put("file_format_version", "1.0.0").put(
                     "ICD",
-                    JSONObject().put("library_path", soGuest).put("api_version", "1.3.0"),
+                    // Let the loader query the real driver version at probe time.
+                    JSONObject().put("library_path", soGuest).put("api_version", "1.1.0"),
                 ).toString(),
             )
             File(dir, "sha256.txt").writeText(hash)
-            // Import never activates the driver. A previously activated driver
-            // stays unchanged; explicit test must authorize the new candidate.
+            // Import only changes the reference used by the manual probe.
+            currentCoroutineContext().ensureActive()
             stagedRef.writeText(hash)
-            Candidate(hash, manifestGuest, dest)
+            Candidate(hash, manifestGuest)
         } finally {
             temp.delete()
         }
@@ -143,77 +135,38 @@ internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
         val file = File(dir, "libvulkan_panfrost.so")
         val manifest = File(dir, "panvk_icd.aarch64.json")
         if (!file.isFile || !manifest.isFile ||
-            !runCatching { sha256(file) == id }.getOrDefault(false)
+            !runCatching { sha256(file) == id }.getOrDefault(false) ||
+            PanvkElf.neededLibraries(file) == null
+        ) return null
+        val guestDir = "/engines/androidpc-panvk/${id.take(16)}"
+        val icd = runCatching {
+            if (manifest.length() !in 1L..4096L) return null
+            JSONObject(manifest.readText()).getJSONObject("ICD")
+        }.getOrNull() ?: return null
+        if (icd.optString("library_path") != "$guestDir/libvulkan_panfrost.so" ||
+            icd.optString("api_version") !in setOf("1.1.0", "1.3.0")
         ) return null
         return Candidate(
             id,
-            "/engines/androidpc-panvk/${id.take(16)}/panvk_icd.aarch64.json",
-            file,
+            "$guestDir/panvk_icd.aarch64.json",
         )
     }
 
     private fun File.readTextOrNull(): String? =
-        runCatching { readText().trim() }.getOrNull()
+        runCatching { if (length() in 64L..66L) readText().trim() else null }.getOrNull()
 
     companion object {
-        private const val MAX_SO_SIZE = 100L * 1024L * 1024L
-
-        private fun copyLimited(input: java.io.InputStream, out: java.io.OutputStream) {
+        private suspend fun copyLimited(input: java.io.InputStream, out: java.io.OutputStream) {
             val buffer = ByteArray(64 * 1024)
             var total = 0L
             while (true) {
+                currentCoroutineContext().ensureActive()
                 val n = input.read(buffer)
                 if (n < 0) break
                 total += n
-                require(total <= MAX_SO_SIZE) { "Controlador demasiado grande." }
+                require(total <= PanvkElf.MAX_SIZE) { "Controlador demasiado grande." }
                 out.write(buffer, 0, n)
             }
-        }
-
-        /** Necessary conditions, NOT proof the ICD is safe or compatible. */
-        fun isAarch64GlibcElf(file: File): Boolean {
-            if (!file.isFile || file.length() < 1024 ||
-                file.length() > MAX_SO_SIZE
-            ) return false
-            val header = FileInputStream(file).use { input ->
-                ByteArray(20).also {
-                    if (input.read(it) != 20) return false
-                }
-            }
-            if (header[0] != 0x7f.toByte() || header[1] != 'E'.code.toByte() ||
-                header[2] != 'L'.code.toByte() || header[3] != 'F'.code.toByte() ||
-                header[4] != 2.toByte() || header[5] != 1.toByte() ||
-                header[16] != 3.toByte() || header[17] != 0.toByte() ||
-                header[18] != 183.toByte() || header[19] != 0.toByte()
-            ) return false
-            val needle = "libc.so.6".toByteArray(Charsets.US_ASCII)
-            val buffer = ByteArray(8192)
-            var overlap = ByteArray(0)
-            FileInputStream(file).use { stream ->
-                while (true) {
-                    val n = stream.read(buffer)
-                    if (n < 0) break
-                    val chunk = overlap + buffer.copyOf(n)
-                    if (containsBytes(chunk, needle)) return true
-                    overlap = chunk.takeLast(needle.size - 1).toByteArray()
-                }
-            }
-            return false
-        }
-
-        private fun containsBytes(input: ByteArray, search: ByteArray): Boolean {
-            if (input.size < search.size) return false
-            for (start in 0..(input.size - search.size)) {
-                var same = true
-                for (i in search.indices) {
-                    if (input[start + i] != search[i]) {
-                        same = false
-                        break
-                    }
-                }
-                if (same) return true
-            }
-            return false
         }
 
         private fun sha256(file: File): String {

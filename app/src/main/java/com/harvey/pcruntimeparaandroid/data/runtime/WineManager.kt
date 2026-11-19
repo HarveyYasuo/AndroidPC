@@ -1217,8 +1217,7 @@ class WineManager(
 
     /**
      * Manually initiated experimental test of a glibc PanVK candidate.
-     * No game is launched; a failed physical-device probe leaves the driver
-     * inactive. The app asks for explicit consent due to possible kbase hangs.
+     * The candidate is used only by this process after explicit UI consent.
      */
     suspend fun testStagedPanvk(onLog: (String) -> Unit = {}): Boolean =
         withContext(Dispatchers.IO) {
@@ -1256,16 +1255,11 @@ class WineManager(
                 log("[PANVK] Prueba no ejecutable: ${e.javaClass.simpleName}")
                 return@withContext false
             }
-            val detected = HardwareGpuPolicy.vulkan(output.toString(), code)
-            val driverConfirmed = Regex(
-                """(?im)^\s*driverName\s*=\s*panvk\b"""
-            ).containsMatchIn(output) || output.contains("DRIVER_ID_MESA_PANVK")
-            val valid = code == 0 && driverConfirmed &&
-                detected?.deviceName?.contains("Mali", ignoreCase = true) == true
-            if (valid) {
-                sandbox.activate(candidate)
-                log("[PANVK] GPU física validada en PRoot: ${detected?.deviceName}. " +
-                    "La presentación X11/DXVK aún debe comprobarse con un juego.")
+            val detected = HardwareGpuPolicy.vulkan(output.toString(), code, requirePanvk = true)
+            if (detected != null) {
+                log("[PANVK] GPU física enumerada en PRoot: ${detected.deviceName}. " +
+                    "Falta comprobar creación de dispositivo, presentación X11 y DXVK. " +
+                    "El candidato sigue desactivado para juegos.")
             } else {
                 log("[PANVK] RECHAZADO: " + HardwareGpuPolicy.failureSummary(
                     HardwareGraphicsApi.VULKAN, output.toString(), code,
@@ -1273,7 +1267,7 @@ class WineManager(
                 log("[PANVK] No se activó el controlador: " +
                     "falta GPU física Mali, driver PanVK o ejecución exitosa.")
             }
-            valid
+            detected != null
         }
 
     /**
@@ -1308,6 +1302,38 @@ class WineManager(
             (if (manifests.isEmpty()) "ninguno" else manifests.joinToString(",")) +
             "; la visibilidad no confirma GPU usable en Wine"
     }
+
+    /** Inventario desde el namespace real del invitado, sin cargar ningún ICD. */
+    internal suspend fun inspectGuestGpuPaths(onLog: (String) -> Unit) =
+        withContext(Dispatchers.IO) {
+            if (!resolver.rootfsUsable() || !resolver.prootUsable()) {
+                onLog("[GPU-PATH] PRoot/RootFS no están preparados para inspeccionar el invitado.")
+                return@withContext
+            }
+            val script = """
+                if test -c /dev/mali0; then echo 'mali0=visible'; else echo 'mali0=absent'; fi
+                if test -r /dev/mali0 && test -w /dev/mali0; then echo 'mali0_test_rw=yes'; else echo 'mali0_test_rw=no'; fi
+                set -- /dev/dri/renderD*
+                if test -c "${'$'}1"; then echo 'drm_render=visible'; else echo 'drm_render=absent'; fi
+                if test -x /usr/bin/vulkaninfo; then echo 'vulkaninfo=present'; else echo 'vulkaninfo=absent'; fi
+                if test -x /usr/bin/getconf; then
+                    /usr/bin/getconf GNU_LIBC_VERSION | { read name version; echo "glibc=${'$'}version"; }
+                fi
+                set -- /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json /usr/local/share/vulkan/icd.d/*.json
+                for icd in "${'$'}@"; do
+                    if test -f "${'$'}icd"; then printf 'icd=%s\n' "${'$'}{icd##*/}"; fi
+                done
+            """.trimIndent()
+            val command = prootBase("system-setup", emptyList(), "/").apply {
+                addAll(listOf("/bin/sh", "-c", script))
+            }
+            val evidence = mutableListOf<String>()
+            val field = Regex("^(mali0|mali0_test_rw|drm_render|vulkaninfo|glibc|icd)=[A-Za-z0-9_.+-]{1,64}$")
+            val code = runner.run(command, envFor(null), timeoutMillis = 8_000) { line ->
+                if (evidence.size < 16 && field.matches(line)) evidence.add(line)
+            }
+            onLog("[GPU-PATH] PRoot inventory exit=$code ${evidence.joinToString(" ")}")
+        }
 
     private suspend fun requireHardwareGpu(
         prefixName: String,
@@ -1545,7 +1571,8 @@ class WineManager(
                 put("DXVK_FILTER_DEVICE_NAME", selectedGpu.deviceName)
                 remove("GALLIUM_DRIVER")
                 remove("MESA_LOADER_DRIVER_OVERRIDE")
-                if (dxvkInstalled) log("[GPU] DXVK usa exclusivamente la GPU validada.")
+                if (dxvkInstalled) log("[GPU] Filtro DXVK solicitado: ${selectedGpu.deviceName}; " +
+                    "la selección efectiva se comprueba en el registro de DXVK.")
             } else {
                 // WineD3D/OpenGL built-in, not native DXVK/VKD3D.
                 put("WINEDLLOVERRIDES", (
@@ -1918,11 +1945,7 @@ class WineManager(
      */
     private suspend fun findIcdInner(): String? {
         val family = DeviceDetector(resolver.context).detect().gpu?.family
-        // Only an explicit user-imported and guest-tested glibc ICD can be
-        // considered here. Never pass a Bionic PanVK .so to the Linux loader.
-        if (family == GpuFamily.MALI) {
-            PanvkDriverSandbox(resolver).activated()?.let { return it.manifest }
-        }
+        // The isolated PanVK probe does not establish X11 presentation or DXVK support.
         val kinds = if (family == GpuFamily.ADRENO) {
             listOf(RuntimeResolver.turnipKind, RuntimeResolver.mesaKind)
         } else listOf(RuntimeResolver.mesaKind)

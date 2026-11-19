@@ -7,6 +7,25 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class HardwareGpuPolicyTest {
+    @Test fun requiresPanvkAndMaliOnTheSamePhysicalDevice() {
+        val output = """
+            GPU0:
+                deviceType = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+                deviceName = Mali-G72
+                driverName = ARM
+            GPU1:
+                deviceType = PHYSICAL_DEVICE_TYPE_CPU
+                deviceName = llvmpipe
+                driverName = panvk
+        """.trimIndent()
+        assertNull(HardwareGpuPolicy.vulkan(output, 0, requirePanvk = true))
+        assertEquals(
+            "Mali-G72",
+            HardwareGpuPolicy.vulkan(output.replace("driverName = ARM", "driverName = panvk"),
+                0, requirePanvk = true)?.deviceName,
+        )
+    }
+
     @Test fun rejectsTheExactLlvmpipeSeenInAvakinLog() {
         val log = """Devices:
 GPU0:
