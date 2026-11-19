@@ -32,6 +32,7 @@ import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteLibraryPolicy
 import com.harvey.pcruntimeparaandroid.data.telemetry.TelemetryController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.isActive
@@ -484,7 +485,7 @@ class LibraryViewModel(
         launchGame(entry, args)
     }
 
-    fun launchGame(game: GameEntity, launchArgs: List<String> = emptyList()) {
+    fun launchGame(game: GameEntity, launchArgs: List<String> = emptyList(), testPanvk: Boolean = false) {
         if (_state.value.runBusy) return
         viewModelScope.launch {
             if (game.location == "Steam Lite" && game.id.startsWith("steam-lite-")) {
@@ -561,7 +562,9 @@ class LibraryViewModel(
 
             // Resolución: la del perfil (720p…4K/custom) o, si no se fijó, la
             // pantalla real del dispositivo (adaptativo a cada móvil).
-            val displayConfig = if ((profile?.resolutionWidth ?: 0) > 0 && (profile?.resolutionHeight ?: 0) > 0) {
+            val displayConfig = if (testPanvk) {
+                DisplayConfig(width = 960, height = 540)
+            } else if ((profile?.resolutionWidth ?: 0) > 0 && (profile?.resolutionHeight ?: 0) > 0) {
                 DisplayConfig(width = profile!!.resolutionWidth, height = profile.resolutionHeight)
             } else {
                 xServerManager.autoDisplayConfig(
@@ -612,7 +615,11 @@ class LibraryViewModel(
                         args = launchArgs,
                         profile = profile,
                         displayConfig = displayConfig,
+                        testPanvk = testPanvk,
                     ) { line ->
+                        if (testPanvk && (line.startsWith("[PANVK") || line.startsWith("[GPU") ||
+                                line.startsWith("info:") || line.startsWith("err:"))
+                        ) android.util.Log.i("AndroidPC-GPU", line.take(500))
                         _state.update { s -> s.copy(runLog = (s.runLog + line).takeLast(300)) }
                         runCatching {
                             // FPS de DXVK/VKD3D ("123.45 fps") y errores `err:` de Wine.
@@ -628,12 +635,14 @@ class LibraryViewModel(
                 }
                 _state.update { it.copy(runBusy = false, runMessage = "Proceso terminado (código $exitCode)") }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (testPanvk) android.util.Log.w("AndroidPC-GPU", "[PANVK-QA] ${e.message}")
                 launchError = e.message
                 _state.update { it.copy(runBusy = false, runMessage = "Error: ${e.message}") }
             } finally {
-                withContext(Dispatchers.IO) { xServerManager.stop() }
+                withContext(NonCancellable + Dispatchers.IO) { xServerManager.stop() }
                 _state.update {
-                    it.copy(displayConfig = null, framebufferPath = null, sessionHidden = false)
+                    it.copy(runBusy = false, displayConfig = null, framebufferPath = null, sessionHidden = false)
                 }
             }
             if (started) {

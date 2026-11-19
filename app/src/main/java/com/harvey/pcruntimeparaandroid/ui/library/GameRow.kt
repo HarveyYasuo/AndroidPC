@@ -52,6 +52,7 @@ fun TgGameRow(
     onLaunch: () -> Unit = {},
     onViewLog: () -> Unit = {},
     onControls: () -> Unit = {},
+    onLaunchPanvk: (() -> Unit)? = null,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -145,6 +146,15 @@ fun TgGameRow(
                         onViewLog()
                     },
                 )
+                if (onLaunchPanvk != null) {
+                    DropdownMenuItem(
+                        text = { Text("Probar con PanVK (QA)") },
+                        onClick = {
+                            menuExpanded = false
+                            onLaunchPanvk()
+                        },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("Controles") },
                     leadingIcon = { Icon(Icons.Filled.Gamepad, contentDescription = null) },

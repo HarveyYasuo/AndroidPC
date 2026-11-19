@@ -18,9 +18,9 @@ import java.util.zip.ZipInputStream
  * Opt-in staging of a user-provided glibc AArch64 PanVK ICD.
  *
  * Never installs a Bionic Android driver in Ubuntu and never loads an
- * unverified .so. The isolated probe never enables a driver for Wine.
- * Third-party GPU drivers may trigger kernel faults: user confirmation in UI
- * is mandatory before the first device probe.
+ * unverified .so. The candidate stays out of the default Wine environment.
+ * Third-party GPU drivers may trigger kernel faults. Explicit QA tests require
+ * user confirmation in the UI.
  */
 internal class PanvkDriverSandbox(private val resolver: RuntimeResolver) {
     private val root get() = File(resolver.enginesHost, "androidpc-panvk")

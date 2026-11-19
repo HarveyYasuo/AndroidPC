@@ -230,6 +230,20 @@ Xvfb y Wine.
 La prueba cubre este recorrido Direct3D 11. Quedan pendientes el inventario
 individual de extensiones Vulkan y la compatibilidad con juegos.
 
+### DOOM 64 en el Galaxy A50
+
+En la QA, abrir **Biblioteca → DOOM 64 → Más opciones → Probar con PanVK
+(QA)**. El prefijo `panvk-qa-doom64` se prepara por separado, con
+`WINEPREFIX=/prefix` dentro de PRoot y un escritorio Wine de 960×540.
+Wine debe crear `system.reg` y `kernel32.dll` antes de lanzar el juego.
+
+El 19 de noviembre de 2026, `DOOM64_x64.exe` mostró la introducción, la
+pantalla de título y la demo integrada. Durante el arranque del juego Mesa
+registró `panvk: gpu_id 0x62210010 ... model Mali-G72`, asignaciones kbase
+y presentación X11 a 960×540. El ensayo confirma Vulkan con PanVK para
+esas escenas. Quedan pendientes la selección efectiva de DXVK para este
+juego, una partida controlada y una medición de FPS.
+
 La script comprueba que el APK final incluye tanto `libsteam_lite.so`
 como `libandroidpc_gpu_probe.so` (ARM64). No se ejecuta `bundleRelease`,
 no se crea AAB ni se activa CI. Instalar NDK/CMake desde Android SDK Manager

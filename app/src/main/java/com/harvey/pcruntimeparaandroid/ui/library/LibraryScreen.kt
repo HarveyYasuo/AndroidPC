@@ -81,6 +81,7 @@ fun LibraryScreen(
     val copyLogScope = rememberCoroutineScope()
     var selectedGame by remember { mutableStateOf<GameEntity?>(null) }
     var pendingDelete by remember { mutableStateOf<GameEntity?>(null) }
+    var pendingPanvk by remember { mutableStateOf<GameEntity?>(null) }
 
     // Con una partida en marcha (aunque esté minimizada), "atrás" no cierra la
     // app: vuelve a la sesión en lugar de matar el juego.
@@ -136,6 +137,10 @@ fun LibraryScreen(
                             },
                             onViewLog = { viewModel.openLog(game) },
                             onControls = { viewModel.openControls(game) },
+                            onLaunchPanvk = if (runtimeReady && !state.runBusy && game.is64Bit &&
+                                game.displayName.equals("DOOM 64", ignoreCase = true) &&
+                                com.harvey.pcruntimeparaandroid.BuildConfig.BUILD_TYPE == "qa"
+                            ) ({ pendingPanvk = game }) else null,
                         )
                         Box(
                             Modifier
@@ -155,6 +160,24 @@ fun LibraryScreen(
             game = game,
             onDismiss = { selectedGame = null },
             viewModel = viewModel,
+        )
+    }
+
+    pendingPanvk?.let { game ->
+        AlertDialog(
+            onDismissRequest = { pendingPanvk = null },
+            title = { Text("Probar DOOM 64 con PanVK") },
+            text = {
+                Text("La prueba usa un prefijo QA independiente. El controlador experimental " +
+                    "puede bloquear o reiniciar el dispositivo. Guarda tu trabajo antes de seguir.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingPanvk = null
+                    viewModel.launchGame(game, testPanvk = true)
+                }) { Text("Acepto: iniciar DOOM 64") }
+            },
+            dismissButton = { TextButton(onClick = { pendingPanvk = null }) { Text("Cancelar") } },
         )
     }
 
