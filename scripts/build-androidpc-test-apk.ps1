@@ -1,10 +1,10 @@
 # AndroidPC + Steam Lite: fast APK-only device-test builds.
 # No bundleRelease, no AAB, no jarsigner, no Google Play upload.
-# PowerShell 5.1+; by default uses the production package ID and local release key.
+# PowerShell 5.1+; by default uses package com.harvey.androidpc and a locally configured release key.
 [CmdletBinding()]
 param(
-    [ValidateSet("Release", "Benchmark", "Debug")]
-    [string]$Variant = "Release",
+    [ValidateSet("Qa", "Release", "Benchmark", "Debug")]
+    [string]$Variant = "Qa",
 
     # First build: supply the validated Rust ARM64 artifact ZIP.
     # Later builds: omit and reuse the already-imported library.
@@ -21,13 +21,13 @@ $variantLower = $Variant.ToLowerInvariant()
 $apk = Join-Path $root "app\build\outputs\apk\$variantLower\app-$variantLower.apk"
 $keystoreProps = Join-Path $root "keystore.properties"
 
-if ($Variant -eq "Release") {
+if ($Variant -in @("Qa", "Release")) {
     $hasKeystore = (Test-Path -LiteralPath $keystoreProps -PathType Leaf) -or [bool](
         $env:KEYSTORE_FILE -and $env:KEYSTORE_PASSWORD -and
         $env:KEY_ALIAS -and $env:KEY_PASSWORD
     )
     if (-not $hasKeystore) {
-        throw "Release exige una clave de firma local valida (keystore.properties). Si quieres probar sin ella usa -Variant Debug; utiliza un paquete separado."
+        throw "Qa/Release exigen una clave de firma local valida (keystore.properties). Para pruebas con paquete separado usa -Variant Debug."
     }
 }
 
@@ -65,7 +65,7 @@ try {
     $tasks = @()
     if ($RunTests) { $tasks += ":app:testDebugUnitTest" }
     $tasks += ":app:assemble$Variant"
-    Write-Host "[APK] Variante $Variant; sin AAB y sin tareas bundleRelease."
+    Write-Host "[APK] Variante $Variant; sin AAB. Qa omite minificacion R8 y conserva applicationId."
     & ".\gradlew.bat" @tasks "--no-daemon"
     if ($LASTEXITCODE -ne 0) {
         throw "Gradle falló. No se generó un APK de pruebas válido."
@@ -93,7 +93,7 @@ try {
 Write-Host "[OK] APK de AndroidPC + Steam Lite verificado, SIN crear AAB."
 Write-Host "APK: $apk"
 Write-Host ("APK SHA256: " + (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash)
-if ($Variant -eq "Release") {
+if ($Variant -in @("Qa", "Release")) {
     Write-Host "El APK tiene applicationId com.harvey.androidpc; instalar con: adb install -r `"$apk`""
     Write-Host "ADVERTENCIA: Play App Signing puede usar una firma distinta a tu clave de carga."
     Write-Host "Si Android rechaza la actualizacion por firma, NO desinstales ni borres datos."
