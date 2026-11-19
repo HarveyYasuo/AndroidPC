@@ -1215,7 +1215,7 @@ class WineManager(
      * Device-node visibility does NOT imply usable EGL/Vulkan or access rights.
      * Never logs filesystem contents, usernames or Steam data.
      */
-    private fun gpuBridgeDiagnostic(): String {
+    private suspend fun gpuBridgeDiagnostic(): String {
         val deviceNames = listOf("/dev/mali0", "/dev/dri/renderD128", "/dev/dri/renderD129")
         val accessible = deviceNames.filter { File(it).exists() }
             .map { it.substringAfterLast('/') }
