@@ -1295,6 +1295,11 @@ class WineManager(
     /** Exercises D3D11 with the normal, hardware-only guest configuration. */
     internal suspend fun testGuestDxvk(onLog: (String) -> Unit): Boolean = withContext(Dispatchers.IO) {
         check(com.harvey.pcruntimeparaandroid.BuildConfig.BUILD_TYPE == "qa")
+        val turnip = resolver.pick(RuntimeResolver.turnipKind)?.version ?: "ninguno"
+        val mesa = resolver.pick(RuntimeResolver.mesaKind)?.version ?: "ninguno"
+        val defaultPanvk = prefersDefaultPanvk(true, "DXVK")
+        onLog("[GPU-PATH] Motores activos: Turnip=$turnip; Mesa=$mesa; PanVK del APK=$defaultPanvk")
+        inspectGuestGpuPaths(onLog)
         val env = envFor(null).toMutableMap().apply {
             keys.removeAll { it.startsWith("VK_") }
             remove("LD_PRELOAD")
@@ -1304,7 +1309,7 @@ class WineManager(
             put("VK_LOADER_LAYERS_DISABLE", "*")
             put("VK_LOADER_DRIVERS_DISABLE", "*lvp*,*lavapipe*,*swrast*")
         }
-        val panvk = if (prefersDefaultPanvk(true, "DXVK")) {
+        val panvk = if (defaultPanvk) {
             PanvkDriverSandbox(resolver, bundled = true).bundledCandidate()
         } else null
         val gpu = if (panvk != null) verifyPanvkGameGpu(panvk, resolve(), requireG72 = true)
@@ -1600,7 +1605,7 @@ class WineManager(
      * Never logs filesystem contents, usernames or Steam data.
      */
     private suspend fun gpuBridgeDiagnostic(): String {
-        val deviceNames = listOf("/dev/mali0", "/dev/dri/renderD128", "/dev/dri/renderD129")
+        val deviceNames = listOf("/dev/mali0", "/dev/kgsl-3d0", "/dev/dri/renderD128", "/dev/dri/renderD129")
         val accessible = deviceNames.filter { File(it).exists() }
             .map { it.substringAfterLast('/') }
         val icdDir = File(resolver.rootfsDir, "usr/share/vulkan/icd.d")
@@ -1629,6 +1634,8 @@ class WineManager(
             val script = """
                 if test -c /dev/mali0; then echo 'mali0=visible'; else echo 'mali0=absent'; fi
                 if test -r /dev/mali0 && test -w /dev/mali0; then echo 'mali0_test_rw=yes'; else echo 'mali0_test_rw=no'; fi
+                if test -c /dev/kgsl-3d0; then echo 'kgsl=visible'; else echo 'kgsl=absent'; fi
+                if test -r /dev/kgsl-3d0 && test -w /dev/kgsl-3d0; then echo 'kgsl_test_rw=yes'; else echo 'kgsl_test_rw=no'; fi
                 set -- /dev/dri/renderD*
                 if test -c "${'$'}1"; then echo 'drm_render=visible'; else echo 'drm_render=absent'; fi
                 if test -x /usr/bin/vulkaninfo; then echo 'vulkaninfo=present'; else echo 'vulkaninfo=absent'; fi
@@ -1641,10 +1648,10 @@ class WineManager(
                 done
             """.trimIndent()
             val command = prootBase("system-setup", emptyList(), "/").apply {
-                addAll(listOf("/bin/sh", "-c", script))
+                addAll(listOf("/usr/bin/timeout", "-k", "1", "6", "/bin/sh", "-c", script))
             }
             val evidence = mutableListOf<String>()
-            val field = Regex("^(mali0|mali0_test_rw|drm_render|vulkaninfo|glibc|icd)=[A-Za-z0-9_.+-]{1,64}$")
+            val field = Regex("^(mali0|mali0_test_rw|kgsl|kgsl_test_rw|drm_render|vulkaninfo|glibc|icd)=[A-Za-z0-9_.+-]{1,64}$")
             val code = runner.run(command, envFor(null), timeoutMillis = 8_000) { line ->
                 if (evidence.size < 16 && field.matches(line)) evidence.add(line)
             }
@@ -1731,10 +1738,12 @@ class WineManager(
                     if (vulkanHeadless && api == HardwareGraphicsApi.VULKAN) {
                         remove("DISPLAY")
                         remove("WAYLAND_DISPLAY")
+                        put("VK_LOADER_DEBUG", "error,warn,driver")
                     }
                     if (chosenIcd != null) put("VK_ICD_FILENAMES", chosenIcd)
                 }
                 val cmd = prootBase(prefixName, emptyList(), "/").apply {
+                    if (vulkanHeadless) addAll(listOf("/usr/bin/timeout", "-k", "1", "12"))
                     add("/usr/bin/$tool")
                     addAll(
                         if (api == HardwareGraphicsApi.VULKAN) listOf("--summary")
@@ -1768,17 +1777,14 @@ class WineManager(
                 )
                 val source = chosenIcd ?: "ICD predeterminado"
                 log("[GPU-DIAG] $tool ($source): $report")
-                val missing = code != 0 && (
-                    output.contains("No such file or directory", ignoreCase = true) ||
-                        output.contains("not found", ignoreCase = true)
-                    )
                 val softwareRenderer = api == HardwareGraphicsApi.OPENGL &&
                     HardwareGpuPolicy.rejectSoftwareName(output.lineSequence()
                         .firstOrNull {
                             it.trim().startsWith("OpenGL renderer string:", ignoreCase = true)
                         }.orEmpty())
                 candidatesText += when {
-                    missing -> "$tool: no se pudo ejecutar dentro de PRoot"
+                    code == 126 || code == 127 -> "$tool: el comando no arrancó dentro de PRoot (código $code)"
+                    code == 124 -> "$tool: agotó el tiempo dentro de PRoot"
                     softwareRenderer -> "$tool: detectó renderizador por CPU"
                     else -> "$tool: GPU no confirmada (código $code)"
                 }
@@ -1789,9 +1795,7 @@ class WineManager(
         log("[GPU] Bloqueado: $message")
         throw WineNotReadyException(
             "Juego bloqueado: no se verificó aceleración por GPU dentro de Wine. " +
-                "$message. Abre el registro del juego y busca [GPU-DIAG]: " +
-                "incluye el renderer OpenGL y el error Vulkan. Las herramientas " +
-                "de prueba ya están instaladas; llvmpipe/lavapipe siguen prohibidos."
+                "$message. Busca [GPU-DIAG] en el registro para ver el motivo de cada sondeo."
         )
     }
 

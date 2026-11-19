@@ -138,6 +138,16 @@ OpenGL core profile version string: 4.5
         org.junit.Assert.assertTrue(result.contains("exit=0"))
     }
 
+    @Test fun prioritizesDriverDependencyAndPermissionErrorsAfterGenericLoaderOutput() {
+        val output = (1..12).joinToString("\n") { "ERROR: generic $it" } +
+            "\nlibvulkan_freedreno.so: libdrm.so.2: cannot open shared object file" +
+            "\nopen /dev/kgsl-3d0: Permission denied"
+        val report = HardwareGpuPolicy.failureSummary(HardwareGraphicsApi.VULKAN, output, 1)
+        org.junit.Assert.assertTrue(report.contains("libdrm.so.2"))
+        org.junit.Assert.assertTrue(report.contains("Permission denied"))
+        org.junit.Assert.assertTrue(report.length <= 1050)
+    }
+
     @Test fun diagnosticOutputIsBounded() {
         val output = (1..30).joinToString("\n") { "ERROR: number $it" }
         val result = HardwareGpuPolicy.failureSummary(

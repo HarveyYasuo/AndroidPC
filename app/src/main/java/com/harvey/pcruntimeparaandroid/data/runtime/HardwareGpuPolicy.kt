@@ -92,6 +92,12 @@ internal object HardwareGpuPolicy {
                 "Accelerated:", "direct rendering:",
             )
         }
+        fun driverFailure(line: String): Boolean =
+            line.contains("cannot open shared object", ignoreCase = true) ||
+                line.contains("permission denied", ignoreCase = true) ||
+                line.contains("not permitted", ignoreCase = true) ||
+                line.contains("wrong ELF class", ignoreCase = true) ||
+                line.contains("undefined symbol", ignoreCase = true)
         val relevant = output.lineSequence()
             .map { it.trim().replace(Regex("""\s+"""), " ") }
             .filter { line ->
@@ -103,10 +109,13 @@ internal object HardwareGpuPolicy {
                     line.contains("failed to", ignoreCase = true) ||
                     line.contains("cannot ", ignoreCase = true) ||
                     line.contains("no drivers", ignoreCase = true) ||
-                    line.contains("No such file", ignoreCase = true)
+                    line.contains("No such file", ignoreCase = true) ||
+                    line.contains("not found", ignoreCase = true) ||
+                    driverFailure(line)
                 )
             }
             .distinct()
+            .sortedBy { if (driverFailure(it)) 0 else 1 }
             .take(6)
             .map { it.take(160) }
             .toList()

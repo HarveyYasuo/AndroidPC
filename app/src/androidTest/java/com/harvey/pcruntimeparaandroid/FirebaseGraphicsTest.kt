@@ -15,6 +15,7 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.harvey.pcruntimeparaandroid.data.ads.AdsManager
 import com.harvey.pcruntimeparaandroid.data.runtime.AndroidVulkanProbe
+import com.harvey.pcruntimeparaandroid.data.runtime.WineNotReadyException
 import com.harvey.pcruntimeparaandroid.ui.engines.EnginesViewModel
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -80,12 +81,22 @@ class FirebaseGraphicsTest {
                 log("3/4 Runtime preparado con el instalador de AndroidPC")
 
                 val wine = (context.applicationContext as PCLauncherApplication).container.wineManager
-                val evidence = mutableListOf<String>()
-                val presented = runBlocking {
-                    wine.testGuestDxvk { line ->
-                        evidence.add(line)
-                        log(line)
+                val evidence = ArrayDeque<String>()
+                val presented = try {
+                    runBlocking {
+                        wine.testGuestDxvk { line ->
+                            if (evidence.size == 16) evidence.removeFirst()
+                            evidence.addLast(line.take(1050))
+                            log(line)
+                        }
                     }
+                } catch (error: WineNotReadyException) {
+                    throw AssertionError(
+                        "4/4 Direct3D 11/DXVK en ${Build.MODEL}\n" +
+                            "Vulkan Android: ${gpu.diagnostic}\n" +
+                            (listOfNotNull(error.message) + evidence).joinToString("\n").take(6000),
+                        error,
+                    )
                 }
                 assertTrue("DXVK no presentó los colores esperados: ${evidence.takeLast(8).joinToString(" | ")}", presented)
                 log("4/4 DXVK presentó 16 frames y Xvfb confirmó los dos colores")
