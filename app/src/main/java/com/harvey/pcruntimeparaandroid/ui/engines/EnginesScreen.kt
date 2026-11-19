@@ -1,5 +1,7 @@
 package com.harvey.pcruntimeparaandroid.ui.engines
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -91,8 +93,13 @@ fun EnginesScreen(
     val runtimeAuto by viewModel.runtimeAuto.collectAsState()
     val gpuTools by viewModel.gpuTools.collectAsState()
     val nativeGpu by viewModel.nativeGpu.collectAsState()
+    val panvk by viewModel.panvk.collectAsState()
     val advice by viewModel.advice.collectAsState()
     var uninstallTarget by remember { mutableStateOf<Pair<EngineKind, String>?>(null) }
+    var panvkConfirmation by remember { mutableStateOf(false) }
+    val panvkPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.importPanvk(uri)
+    }
 
     Scaffold(
         topBar = {
@@ -142,6 +149,7 @@ fun EnginesScreen(
                     auto = runtimeAuto,
                     gpuTools = gpuTools,
                     nativeGpu = nativeGpu,
+                    panvk = panvk,
                     installedVersion = viewModel::installedComponentVersion,
                     onRefresh = viewModel::refreshRuntime,
                     onDownload = viewModel::installRuntimeComponent,
@@ -153,6 +161,9 @@ fun EnginesScreen(
                     onTestWine = viewModel::testWine,
                     onPrepareGpuTools = viewModel::prepareGpuTools,
                     onProbeNativeGpu = viewModel::probeNativeGpu,
+                    onImportPanvk = { panvkPicker.launch(arrayOf("*/*")) },
+                    onTestPanvk = { panvkConfirmation = true },
+                    onDisablePanvk = viewModel::disablePanvk,
                 )
             }
             if (advice != null || viewModel.advisorLabel != null) {
@@ -197,6 +208,31 @@ fun EnginesScreen(
         }
     }
 
+    if (panvkConfirmation) {
+        AlertDialog(
+            onDismissRequest = { panvkConfirmation = false },
+            title = { Text("Prueba experimental PanVK") },
+            text = {
+                Text(
+                    "Vas a ejecutar un controlador GPU de terceros en PRoot. " +
+                        "Si no es compatible con el kernel kbase, podría congelar " +
+                        "la GPU o reiniciar el teléfono. Guarda tu trabajo antes. " +
+                        "No se lanzará ningún juego ni se modificarán drivers del sistema."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    panvkConfirmation = false
+                    viewModel.testPanvk()
+                }) { Text("Acepto: probar PanVK") }
+            },
+            dismissButton = {
+                TextButton(onClick = { panvkConfirmation = false }) {
+                    Text("Cancelar")
+                }
+            },
+        )
+    }
     uninstallTarget?.let { (kind, version) ->
         AlertDialog(
             onDismissRequest = { uninstallTarget = null },
@@ -303,6 +339,7 @@ private fun RuntimeGuideCard(
     auto: RuntimeAutoUi?,
     gpuTools: GpuToolsUi,
     nativeGpu: NativeGpuUi,
+    panvk: PanvkUi,
     installedVersion: (RuntimeKitRelease) -> String?,
     onRefresh: () -> Unit,
     onDownload: (RuntimeKitRelease) -> Unit,
@@ -314,6 +351,9 @@ private fun RuntimeGuideCard(
     onTestWine: () -> Unit = {},
     onPrepareGpuTools: () -> Unit,
     onProbeNativeGpu: () -> Unit,
+    onImportPanvk: () -> Unit,
+    onTestPanvk: () -> Unit,
+    onDisablePanvk: () -> Unit,
 ) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -429,12 +469,53 @@ private fun RuntimeGuideCard(
                 }
             }
             Text(
-                "Fase 2 · PanVK sobre kbase requiere un driver compatible con " +
-                    "este kernel y formato glibc para PRoot; instalar o cargar " +
-                    "cualquier ZIP de Android no lo habilita automáticamente.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                "Fase 2 · PanVK experimental sobre kbase (solo glibc ARM64)",
+                style = MaterialTheme.typography.titleSmall,
             )
+            Text(
+                "Importa una biblioteca PanVK glibc ARM64. Un paquete Android " +
+                    "Bionic/AdrenoTools no se puede ejecutar directamente en Ubuntu. " +
+                    "El archivo queda aislado y se verifica antes de permitir usarlo.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            OutlinedButton(
+                onClick = onImportPanvk,
+                enabled = !panvk.busy && !nativeGpu.busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Importar PanVK glibc (prueba)") }
+            panvk.staged?.let {
+                Text(
+                    "Controlador importado: SHA-256 ${it}…",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedButton(
+                    onClick = onTestPanvk,
+                    enabled = !panvk.busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Probar PanVK en PRoot (experimental)") }
+            }
+            panvk.active?.let {
+                Text(
+                    "ICD candidato validado en PRoot: ${it}… " +
+                        "Wine debe volver a verificarlo antes de jugar.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                OutlinedButton(
+                    onClick = onDisablePanvk,
+                    enabled = !panvk.busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Desactivar PanVK") }
+            }
+            if (panvk.busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            panvk.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            panvk.error?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             HorizontalDivider()
 
             if (gpuTools.ready) {
