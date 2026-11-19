@@ -88,7 +88,7 @@ internal object HardwareGpuPolicy {
             )
         }
         val relevant = output.lineSequence()
-            .map { it.trim().replace(Regex("""\\s+"""), " ") }
+            .map { it.trim().replace(Regex("""\s+"""), " ") }
             .filter { line ->
                 line.isNotEmpty() && (
                     expected.any { line.startsWith(it, ignoreCase = true) } ||
