@@ -20,20 +20,24 @@ git switch --track origin/feature/androidpc-apk-gpu-path-087
 .\scripts\build-androidpc-test-apk.ps1
 ```
 
-El script compila **únicamente** `:app:assembleRelease`; no invoca `bundleRelease`,
+El script compila por defecto **únicamente** `:app:assembleQa`; no invoca `bundleRelease`,
 no crea AAB, no invoca `jarsigner` y **por defecto no ejecuta tests**.
-Su salida queda en `app/build/outputs/apk/release/app-release.apk`.
+La variante QA utiliza el mismo applicationId y firma local de Release, pero
+no ejecuta minificación R8 ni reducción de recursos.
+Su salida queda en `app/build/outputs/apk/qa/app-qa.apk`.
 Comprueba que el APK contiene `lib/arm64-v8a/libsteam_lite.so` y SHA-256.
 
-Para pruebas de código sin la firma Release:
+Para pruebas aún más rápidas sin la firma Release (paquete separado):
 ```powershell
 .\scripts\build-androidpc-test-apk.ps1 -Variant Debug
 ```
 
-Debug suele ser más rápida al no aplicar la minificación de Release, pero
+QA evita R8 y permite probar el paquete real sin crear AAB.
+Debug también omite minificación y permite usar firma de desarrollo, pero
 instala el paquete `com.harvey.androidpc.debug` (separado, sin los datos de
 `com.harvey.androidpc`). El flag `-RunTests` permite pruebas unitarias al
-solicitarlas explícitamente. No utilizar un APK con firma local para
+solicitarlas explícitamente. Para un APK optimizado de Release solo cuando
+sea necesario, utilizar `-Variant Release`. No utilizar un APK con firma local para
 actualizar una instalación Play si Play App Signing usó una clave distinta:
 no desinstalar la aplicación para resolver conflictos de firma.
 
