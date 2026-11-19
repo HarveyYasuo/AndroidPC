@@ -72,6 +72,44 @@ internal object HardwareGpuPolicy {
         return VerifiedHardwareGpu(HardwareGraphicsApi.OPENGL, name)
     }
 
+    /**
+     * Relevant failure evidence from the real guest probe, not generic
+     * "GPU unconfirmed". Bounded so a noisy Vulkan loader cannot flood logs.
+     * Output is diagnostic only and NEVER changes the fail-closed decision.
+     */
+    fun failureSummary(api: HardwareGraphicsApi, output: String, exitCode: Int): String {
+        val expected = when (api) {
+            HardwareGraphicsApi.VULKAN -> listOf(
+                "deviceName", "deviceType", "driverName", "driverID",
+            )
+            HardwareGraphicsApi.OPENGL -> listOf(
+                "OpenGL renderer string:", "OpenGL vendor string:",
+                "Accelerated:", "direct rendering:",
+            )
+        }
+        val relevant = output.lineSequence()
+            .map { it.trim().replace(Regex("""\\s+"""), " ") }
+            .filter { line ->
+                line.isNotEmpty() && (
+                    expected.any { line.startsWith(it, ignoreCase = true) } ||
+                    line.contains("VK_ERROR_", ignoreCase = true) ||
+                    line.contains("ERROR:", ignoreCase = true) ||
+                    line.contains("MESA-LOADER:", ignoreCase = true) ||
+                    line.contains("failed to", ignoreCase = true) ||
+                    line.contains("cannot ", ignoreCase = true) ||
+                    line.contains("no drivers", ignoreCase = true) ||
+                    line.contains("No such file", ignoreCase = true)
+                )
+            }
+            .distinct()
+            .take(6)
+            .map { it.take(160) }
+            .toList()
+        return "exit=$exitCode" +
+            if (relevant.isNotEmpty()) " | " + relevant.joinToString(" | ")
+            else " | el comando no devolvió datos gráficos concluyentes"
+    }
+
     fun rejectSoftwareName(value: String): Boolean = software.containsMatchIn(value)
 
     /** Don't reject a GPU merely because Vulkan enumerated an unused CPU ICD. */
