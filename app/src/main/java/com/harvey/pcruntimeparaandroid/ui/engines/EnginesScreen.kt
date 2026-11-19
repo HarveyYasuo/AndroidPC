@@ -90,6 +90,7 @@ fun EnginesScreen(
     val runtimeKitInstall by viewModel.runtimeKitInstall.collectAsState()
     val runtimeAuto by viewModel.runtimeAuto.collectAsState()
     val gpuTools by viewModel.gpuTools.collectAsState()
+    val nativeGpu by viewModel.nativeGpu.collectAsState()
     val advice by viewModel.advice.collectAsState()
     var uninstallTarget by remember { mutableStateOf<Pair<EngineKind, String>?>(null) }
 
@@ -140,6 +141,7 @@ fun EnginesScreen(
                     kitInstall = runtimeKitInstall,
                     auto = runtimeAuto,
                     gpuTools = gpuTools,
+                    nativeGpu = nativeGpu,
                     installedVersion = viewModel::installedComponentVersion,
                     onRefresh = viewModel::refreshRuntime,
                     onDownload = viewModel::installRuntimeComponent,
@@ -150,6 +152,7 @@ fun EnginesScreen(
                     onPrepareRootfs = viewModel::prepareRootfs,
                     onTestWine = viewModel::testWine,
                     onPrepareGpuTools = viewModel::prepareGpuTools,
+                    onProbeNativeGpu = viewModel::probeNativeGpu,
                 )
             }
             if (advice != null || viewModel.advisorLabel != null) {
@@ -299,6 +302,7 @@ private fun RuntimeGuideCard(
     kitInstall: RuntimeKitInstallUi?,
     auto: RuntimeAutoUi?,
     gpuTools: GpuToolsUi,
+    nativeGpu: NativeGpuUi,
     installedVersion: (RuntimeKitRelease) -> String?,
     onRefresh: () -> Unit,
     onDownload: (RuntimeKitRelease) -> Unit,
@@ -309,6 +313,7 @@ private fun RuntimeGuideCard(
     onPrepareRootfs: () -> Unit = {},
     onTestWine: () -> Unit = {},
     onPrepareGpuTools: () -> Unit,
+    onProbeNativeGpu: () -> Unit,
 ) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -384,6 +389,52 @@ private fun RuntimeGuideCard(
                 }
             }
 
+            HorizontalDivider()
+
+            Text(
+                "Fase 1 · Vulkan nativo de Android",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Text(
+                "Esta prueba usa el controlador Vulkan del sistema Android. No " +
+                    "significa que Wine ni DXVK tengan acceso a esa GPU.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            OutlinedButton(
+                onClick = onProbeNativeGpu,
+                enabled = !nativeGpu.busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    if (nativeGpu.busy) "Comprobando Vulkan Android…"
+                    else "Probar Vulkan nativo",
+                )
+            }
+            nativeGpu.result?.let { result ->
+                val explanation = if (result.hardwareConfirmed) {
+                    "GPU Vulkan del sistema confirmada: " +
+                        "${result.deviceName} (API ${result.apiVersion}). " +
+                        "Aún falta comprobar el controlador dentro de Wine."
+                } else {
+                    "Vulkan nativo no confirmado: ${result.diagnostic.take(180)}"
+                }
+                SelectionContainer {
+                    Text(
+                        explanation,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (result.hardwareConfirmed) {
+                            MaterialTheme.colorScheme.primary
+                        } else MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+            Text(
+                "Fase 2 · PanVK sobre kbase requiere un driver compatible con " +
+                    "este kernel y formato glibc para PRoot; instalar o cargar " +
+                    "cualquier ZIP de Android no lo habilita automáticamente.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             HorizontalDivider()
 
             if (gpuTools.ready) {
