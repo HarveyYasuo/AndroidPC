@@ -11,7 +11,10 @@ param(
     [string]$ArtifactZip,
 
     # Tests are deliberately opt-in during quick device iterations.
-    [switch]$RunTests
+    [switch]$RunTests,
+
+    # Keep the Gradle daemon warm by default; opt out if troubleshooting.
+    [switch]$NoDaemon
 )
 
 $ErrorActionPreference = "Stop"
@@ -66,7 +69,8 @@ try {
     if ($RunTests) { $tasks += ":app:testDebugUnitTest" }
     $tasks += ":app:assemble$Variant"
     Write-Host "[APK] Variante $Variant; sin AAB. Qa omite minificacion R8 y conserva applicationId."
-    & ".\gradlew.bat" @tasks "--no-daemon"
+    if ($NoDaemon) { $tasks += "--no-daemon" }
+    & ".\gradlew.bat" @tasks
     if ($LASTEXITCODE -ne 0) {
         throw "Gradle falló. No se generó un APK de pruebas válido."
     }
