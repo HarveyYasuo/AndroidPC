@@ -1203,8 +1203,8 @@ class WineManager(
     }
 
     /** Staged PanVK is inert until a manual guest-side probe succeeds. */
-    fun stagedPanvkId(): String? = PanvkDriverSandbox(resolver).staged()?.sha256?.take(12)
-    fun activePanvkId(): String? = PanvkDriverSandbox(resolver).activated()?.sha256?.take(12)
+    fun stagedPanvkId(): String? = PanvkDriverSandbox(resolver).stagedId()?.take(12)
+    fun activePanvkId(): String? = PanvkDriverSandbox(resolver).activeId()?.take(12)
 
     suspend fun importPanvkCandidate(uri: android.net.Uri): String {
         val candidate = PanvkDriverSandbox(resolver).importFrom(uri)
