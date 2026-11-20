@@ -8,6 +8,9 @@ internal data class VerifiedHardwareGpu(
     val deviceName: String,
     /** The exact hardware ICD proved by the same probe, if manually selected. */
     val icdPath: String? = null,
+    val vulkanVendorId: UInt? = null,
+    val vulkanDeviceId: UInt? = null,
+    val vulkanDriverId: String? = null,
 )
 
 /**
@@ -50,9 +53,22 @@ internal object HardwareGpuPolicy {
     fun matchesAdrenoChip(name: String, chip: Int): Boolean =
         !software.containsMatchIn(name) && adrenoChip.find(name)?.groupValues?.get(1)?.toIntOrNull() == chip
 
+    fun matchesQaTurnipChip(gpu: VerifiedHardwareGpu, chip: Int): Boolean {
+        if (gpu.api != HardwareGraphicsApi.VULKAN) return false
+        if (matchesAdrenoChip(gpu.deviceName, chip)) return true
+        // Mesa calls chip 0x07030002 FD725 (Adreno 730 v3 / 725 v1).
+        return chip == 730 && matchesAdrenoChip(gpu.deviceName, 725) &&
+            gpu.vulkanVendorId == 0x5143u && gpu.vulkanDeviceId == 0x07030002u &&
+            (gpu.vulkanDriverId == "DRIVER_ID_MESA_TURNIP" || gpu.vulkanDriverId == "VK_DRIVER_ID_MESA_TURNIP")
+    }
+
     private fun keyValue(block: String, key: String): String? =
         attr.findAll(block).firstOrNull { it.groupValues[1] == key }
             ?.groupValues?.get(2)?.trim()
+
+    private fun vulkanId(value: String?): UInt? =
+        if (value?.startsWith("0x", ignoreCase = true) == true) value.substring(2).toUIntOrNull(16)
+        else value?.toUIntOrNull()
 
     fun vulkan(output: String, exitCode: Int, requirePanvk: Boolean = false): VerifiedHardwareGpu? {
         if (exitCode != 0 || output.length > 512_000) return null
@@ -79,7 +95,12 @@ internal object HardwareGpuPolicy {
             ) continue
             // Filter DXVK to precisely this GPU name. An unavailable device
             // must fail to create D3D, not silently select a CPU Vulkan ICD.
-            return VerifiedHardwareGpu(HardwareGraphicsApi.VULKAN, name)
+            return VerifiedHardwareGpu(
+                HardwareGraphicsApi.VULKAN, name,
+                vulkanVendorId = vulkanId(keyValue(section, "vendorID")),
+                vulkanDeviceId = vulkanId(keyValue(section, "deviceID")),
+                vulkanDriverId = driverId,
+            )
         }
         return null
     }
@@ -102,7 +123,7 @@ internal object HardwareGpuPolicy {
     fun failureSummary(api: HardwareGraphicsApi, output: String, exitCode: Int): String {
         val expected = when (api) {
             HardwareGraphicsApi.VULKAN -> listOf(
-                "deviceName", "deviceType", "driverName", "driverID",
+                "deviceName", "deviceType", "driverName", "driverID", "vendorID", "deviceID",
             )
             HardwareGraphicsApi.OPENGL -> listOf(
                 "OpenGL renderer string:", "OpenGL vendor string:",

@@ -357,6 +357,17 @@ Selecciona únicamente el equipo físico `OP5552L1` en API 34, en español,
 con un límite de 45 minutos. La instrumentación detecta la Adreno 730
 en Android antes de preparar el runtime. [Catálogo de Google](https://docs.cloud.google.com/developer-device-platform/device-catalog)
 
+La primera ejecución del OnePlus 10T (`CPH2415`, API 34) confirmó
+Adreno 730 en Android con `deviceID=117637122` (`0x07030002`).
+`vulkaninfo --summary` terminó con código 0, enumeró una GPU integrada
+y registró Mesa Turnip con el nombre `Turnip Adreno (TM) 725`. El
+sondeo comparaba los nombres y se detuvo antes de la presentación. El
+código de Mesa usado por DD-Turnip clasifica ese ID como `FD725`,
+también conocido como Adreno 730 v3 o 725 v1. La prueba solo admite
+ese alias con el chip `0x07030002`, fabricante `0x5143` y controlador
+Mesa Turnip. Queda pendiente la verificación visual en Xvfb.
+[Tabla de chips de Mesa](https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa/+/f1ec46beaa6739fb15de953e6f4dc679b4e8c07f/src/freedreno/common/freedreno_devices.py)
+
 El 19 de noviembre de 2026 la prueba por ADB pasó en el Galaxy S23+
 físico de Device Streaming, `SM-S916U` (`dm2q`), API 34. Vulkan de
 Android y DD-Turnip Linux v0.8.0 dentro de PRoot confirmaron la Adreno

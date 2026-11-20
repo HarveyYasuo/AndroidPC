@@ -1492,12 +1492,16 @@ class WineManager(
             val gpu = HardwareGpuPolicy.vulkan(output, code, requirePanvk = panvk)
                 ?.takeIf {
                     if (panvk) Regex("""\bMali-G715\b""", RegexOption.IGNORE_CASE).containsMatchIn(it.deviceName)
-                    else adrenoChip != null && HardwareGpuPolicy.matchesAdrenoChip(it.deviceName, adrenoChip)
+                    else adrenoChip != null && HardwareGpuPolicy.matchesQaTurnipChip(it, adrenoChip)
                 }
                 ?: throw WineNotReadyException(
                     "$name, vulkaninfo: " + HardwareGpuPolicy.failureSummary(HardwareGraphicsApi.VULKAN, output, code),
                 )
             log("[GPU-DIAG] $name: ${gpu.deviceName} verificada en PRoot.")
+            if (adrenoChip != null && !HardwareGpuPolicy.matchesAdrenoChip(gpu.deviceName, adrenoChip)) {
+                log("[GPU-DIAG] Adreno $adrenoChip identificada por Turnip como ${gpu.deviceName} " +
+                    "(chip 0x${gpu.vulkanDeviceId?.toString(16)}).")
+            }
             if (panvk) inspectFirebaseWineLibraries(env, dependencies, log)
             return run(gpu.copy(icdPath = env["VK_ICD_FILENAMES"]), dependencies, panvk)
         } finally {

@@ -39,6 +39,29 @@ class HardwareGpuPolicyTest {
         assertEquals(false, HardwareGpuPolicy.matchesAdrenoChip("Adreno 740 (SwiftShader)", 740))
     }
 
+    @Test fun acceptsKnownAdreno730RevisionUnderTurnips725Name() {
+        val output = """
+            GPU0:
+                vendorID = 0x5143
+                deviceID = 0x07030002
+                deviceType = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+                deviceName = Turnip Adreno (TM) 725
+                driverID = DRIVER_ID_MESA_TURNIP
+                driverName = turnip Mesa driver
+        """.trimIndent()
+        fun matches(value: String, chip: Int = 730): Boolean =
+            HardwareGpuPolicy.vulkan(value, 0)?.let { HardwareGpuPolicy.matchesQaTurnipChip(it, chip) } == true
+
+        assertEquals(true, matches(output))
+        assertEquals(true, matches(output.replace("0x07030002", "117637122")))
+        assertEquals(false, matches(output, chip = 740))
+        assertEquals(false, matches(output.replace("0x07030002", "0x07030001")))
+        assertEquals(false, matches(output.replace("0x07030002", "")))
+        assertEquals(false, matches(output.replace("0x5143", "0x8086")))
+        assertEquals(false, matches(output.replace("DRIVER_ID_MESA_TURNIP", "DRIVER_ID_QUALCOMM_PROPRIETARY")))
+        assertEquals(false, matches(output.replace("PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU", "PHYSICAL_DEVICE_TYPE_CPU")))
+    }
+
     @Test fun requiresPanvkAndMaliOnTheSamePhysicalDevice() {
         val output = """
             GPU0:
