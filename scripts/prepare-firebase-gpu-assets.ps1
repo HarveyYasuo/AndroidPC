@@ -1,4 +1,7 @@
-param([string]$ArchivePath)
+param(
+    [string]$ArchivePath,
+    [string]$WineArchivePath
+)
 
 $ErrorActionPreference = 'Stop'
 $tag = 'DD-Turnip-v0.8.0'
@@ -17,7 +20,8 @@ if ((Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash -ne $archive
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $repo = Split-Path -Parent $PSScriptRoot
-$assetsDir = Join-Path $repo 'app/build/firebaseGpuAssets'
+$assetDirectoryName = if ($WineArchivePath) { 'firebaseGpuAssetsWithWine' } else { 'firebaseGpuAssets' }
+$assetsDir = Join-Path $repo "app/build/$assetDirectoryName"
 $driverDir = Join-Path $assetsDir 'firebase-gpu'
 New-Item -ItemType Directory -Path $driverDir -Force | Out-Null
 $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $ArchivePath).Path)
@@ -86,4 +90,16 @@ if ((Get-Item -LiteralPath $rootfs).Length -ne 29870567 -or
 # AAPT treats .gz assets as precompressed and unpacks them. Keep the original bytes.
 Copy-Item -LiteralPath $rootfs -Destination (Join-Path $driverDir 'rootfs.bin') -Force
 $rootfsUrl | Add-Content -LiteralPath (Join-Path $driverDir 'source.txt') -Encoding ascii
+
+if ($WineArchivePath) {
+    $wine = Get-Item -LiteralPath $WineArchivePath
+    if ($wine.Length -ne 450948474 -or
+        (Get-FileHash -LiteralPath $wine.FullName -Algorithm SHA256).Hash -ne
+        'b34f23a86254636db72385ab12846f30cbf329f95a802b145a0fba1ec3de8ff7') {
+        throw "El archivo de Wine no coincide con el catálogo de AndroidPC: $WineArchivePath"
+    }
+    Copy-Item -LiteralPath $wine.FullName -Destination (Join-Path $driverDir 'wine-android.bin') -Force
+    'https://github.com/HarveyYasuo/wine10_parcheado/releases/download/Wine10_10Parchado/wine10-android-35-p3.tgz' |
+        Add-Content -LiteralPath (Join-Path $driverDir 'source.txt') -Encoding ascii
+}
 $assetsDir

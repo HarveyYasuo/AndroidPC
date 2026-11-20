@@ -426,6 +426,22 @@ TLS usa las autoridades de confianza de Android y APT verifica los
 índices con el llavero de Ubuntu incluido en el RootFS. Falta confirmar
 este recorrido en Firebase. [Documentación de APT sobre HTTPS](https://manpages.ubuntu.com/manpages/noble/man1/apt-transport-https.1.html)
 
+La siguiente matriz del Pixel 8 completó APT por HTTPS, instaló Box64
+y el runtime de Winlator y agotó los 35 minutos con
+15 135 484 de 450 948 474 bytes de Wine 10.10 p3 descargados. Para repetir
+ese dispositivo, se puede incluir el archivo exacto del catálogo en el
+APK de instrumentación con `-WineArchivePath`:
+
+```powershell
+$assets = .\scripts\prepare-firebase-gpu-assets.ps1 -WineArchivePath .\dist\drivers\wine10-android-35-p3.tgz
+.\gradlew.bat -PandroidpcFirebaseTest=true "-PandroidpcFirebaseGpuAssets=$assets" :app:assembleQa :app:assembleQaAndroidTest
+```
+
+La sonda prepara el archivo de caché con verificación de tamaño y SHA-256.
+El instalador conserva su orden, verifica el archivo y extrae Wine cuando
+llega a ese paso. La preparación sin `-WineArchivePath` genera la variante
+ligera de la instrumentación para otras comprobaciones.
+
 ## Criterios de aceptación
 
 - [x] La build QA compila Kotlin + C/NDK en Windows sin errores.

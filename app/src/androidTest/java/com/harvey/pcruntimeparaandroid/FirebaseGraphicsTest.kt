@@ -62,7 +62,8 @@ class FirebaseGraphicsTest {
             Settings.System.getString(context.contentResolver, "firebase.test.lab"))
         assertEquals("El runtime requiere ARM64 nativo", "arm64-v8a", Build.SUPPORTED_ABIS.firstOrNull())
         val testAssets = instrumentation.context.assets
-        val useIsolatedDrivers = testAssets.list("firebase-gpu").orEmpty().contains("libvulkan_freedreno.so")
+        val firebaseAssets = testAssets.list("firebase-gpu").orEmpty()
+        val useIsolatedDrivers = "libvulkan_freedreno.so" in firebaseAssets
         if (useIsolatedDrivers) {
             assumeTrue(
                 "La matriz de controladores solo cubre OnePlus 11 (CPH2449) y Pixel 8 con Android 14",
@@ -85,7 +86,13 @@ class FirebaseGraphicsTest {
             assertTrue("Vulkan Android no confirmó hardware: ${gpu.diagnostic}", gpu.hardwareConfirmed)
 
             val container = (context.applicationContext as PCLauncherApplication).container
-            if (useIsolatedDrivers) runBlocking { cacheRootfsAsset(container.runtimeKitInstaller) }
+            if (useIsolatedDrivers) runBlocking {
+                val installer = container.runtimeKitInstaller
+                cacheRuntimeAsset(installer, RuntimeSetupComponent.ROOTFS, "rootfs.bin")
+                if ("wine-android.bin" in firebaseAssets) {
+                    cacheRuntimeAsset(installer, RuntimeSetupComponent.WINE_ANDROID, "wine-android.bin")
+                }
+            }
             lateinit var engines: EnginesViewModel
             scenario.onActivity { activity ->
                 engines = ViewModelProvider(activity, EnginesViewModel.Factory)[EnginesViewModel::class.java]
@@ -145,25 +152,29 @@ class FirebaseGraphicsTest {
         }
     }
 
-    private suspend fun cacheRootfsAsset(installer: RuntimeKitInstaller): Unit = withContext(Dispatchers.IO) {
-        val release = checkNotNull(RuntimeKitCatalog.component(RuntimeSetupComponent.ROOTFS))
+    private suspend fun cacheRuntimeAsset(
+        installer: RuntimeKitInstaller,
+        kind: RuntimeSetupComponent,
+        asset: String,
+    ): Unit = withContext(Dispatchers.IO) {
+        val release = checkNotNull(RuntimeKitCatalog.component(kind))
         val archive = installer.cachedArchive(release)
         if (installer.isInstalled(release) || archive.exists()) return@withContext
         // The existing installer validates this same archive again and handles extraction.
-        val temporary = File.createTempFile("firebase-rootfs-", ".part", context.cacheDir)
+        val temporary = File.createTempFile("firebase-${release.id}-", ".part", context.cacheDir)
         try {
             val digest = MessageDigest.getInstance("SHA-256")
-            val bytes = DigestInputStream(instrumentation.context.assets.open("firebase-gpu/rootfs.bin"), digest)
-                .use { input -> temporary.outputStream().use { input.copyTo(it) } }
+            val bytes = DigestInputStream(instrumentation.context.assets.open("firebase-gpu/$asset"), digest)
+                .use { input -> temporary.outputStream().use { input.copyTo(it, bufferSize = 64 * 1024) } }
             val hash = digest.digest().joinToString("") { "%02x".format(it) }
             check(bytes == release.sizeBytes && hash.equals(release.sha256, ignoreCase = true)) {
-                "El RootFS incluido no coincide con el catálogo de AndroidPC (bytes=$bytes, SHA-256=$hash)."
+                "El componente ${release.id} incluido no coincide con el catálogo (bytes=$bytes, SHA-256=$hash)."
             }
             try {
                 Files.move(temporary.toPath(), archive.toPath())
-                log("[RUNTIME-SETUP] RootFS ${release.version} tomado del APK de prueba ($bytes bytes, SHA-256 verificado).")
+                log("[RUNTIME-SETUP] ${release.id} ${release.version} desde el APK de prueba ($bytes bytes, SHA-256 verificado).")
             } catch (_: FileAlreadyExistsException) {
-                log("[RUNTIME-SETUP] Se conserva el archivo de RootFS que ya está en caché.")
+                log("[RUNTIME-SETUP] Se conserva el archivo de ${release.id} que ya está en caché.")
             }
         } finally {
             temporary.delete()
