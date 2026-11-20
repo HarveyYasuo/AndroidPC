@@ -1,5 +1,7 @@
 package com.harvey.pcruntimeparaandroid
 
+import com.harvey.pcruntimeparaandroid.data.runtime.AndroidVulkanProbe
+import com.harvey.pcruntimeparaandroid.data.runtime.FirebaseQaRoute
 import com.harvey.pcruntimeparaandroid.data.runtime.HardwareGpuPolicy
 import com.harvey.pcruntimeparaandroid.data.runtime.HardwareGraphicsApi
 import org.junit.Assert.assertEquals
@@ -7,6 +9,32 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class HardwareGpuPolicyTest {
+    @Test fun routesUnknownFirebaseHardwareWithoutRelyingOnItsModelName() {
+        val probe = AndroidVulkanProbe.parse(
+            "HARDWARE|name=Adreno (TM) 730|type=1|api=1.1.128|vendor=20803|device=117637122|queue=0",
+        )
+        fun route(api: Int = 34, abi: String = "arm64-v8a", known: Boolean = false, assets: Boolean = true) =
+            HardwareGpuPolicy.firebaseQaRoute(api, abi, known, assets, probe)
+
+        assertEquals(FirebaseQaRoute.TURNIP_730_REFERENCE, route())
+        assertEquals(FirebaseQaRoute.KNOWN_MODEL, route(known = true))
+        assertEquals(FirebaseQaRoute.PROFILE_UNKNOWN, route(api = 35))
+        assertEquals(FirebaseQaRoute.ASSETS_MISSING, route(assets = false))
+        assertEquals(FirebaseQaRoute.ABI_UNSUPPORTED, route(abi = "x86_64"))
+    }
+
+    @Test fun keepsUnknownChipRevisionsAndSoftwareInDiscovery() {
+        val raw = "HARDWARE|name=Adreno (TM) 730|type=1|api=1.1.128|vendor=20803|device=117637122|queue=0"
+        for (other in listOf(raw.replace("117637122", "117637121"), raw.replace("20803", "5045"),
+            raw.replace("1.1.128", "1.1.129"))) {
+            assertEquals(FirebaseQaRoute.PROFILE_UNKNOWN,
+                HardwareGpuPolicy.firebaseQaRoute(34, "arm64-v8a", false, true, AndroidVulkanProbe.parse(other)))
+        }
+        val software = AndroidVulkanProbe.parse(raw.replace("Adreno (TM) 730", "SwiftShader"))
+        assertEquals(FirebaseQaRoute.VULKAN_UNCONFIRMED,
+            HardwareGpuPolicy.firebaseQaRoute(34, "arm64-v8a", false, true, software))
+    }
+
     @Test fun interactiveAdrenoProbeAcceptsGalaxyS23PlusOnApi34() {
         assertEquals(740, HardwareGpuPolicy.qaAdrenoChip(34, "samsung", "dm2q", "SM-S916B", interactiveAdb = true))
         assertEquals(740, HardwareGpuPolicy.qaAdrenoChip(34, "Samsung", "dm2qxxx", "SM-S916U1", interactiveAdb = true))
@@ -60,6 +88,14 @@ class HardwareGpuPolicyTest {
         assertEquals(false, matches(output.replace("0x5143", "0x8086")))
         assertEquals(false, matches(output.replace("DRIVER_ID_MESA_TURNIP", "DRIVER_ID_QUALCOMM_PROPRIETARY")))
         assertEquals(false, matches(output.replace("PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU", "PHYSICAL_DEVICE_TYPE_CPU")))
+
+        fun reference(value: String): Boolean =
+            HardwareGpuPolicy.vulkan(value, 0)?.let(HardwareGpuPolicy::matchesFirebaseTurnip730Guest) == true
+        assertEquals(true, reference(output))
+        val sameName = output.replace("(TM) 725", "(TM) 730")
+        assertEquals(true, reference(sameName))
+        assertEquals(false, reference(sameName.replace("0x07030002", "0x07030001")))
+        assertEquals(false, reference(sameName.replace("DRIVER_ID_MESA_TURNIP", "DRIVER_ID_QUALCOMM_PROPRIETARY")))
     }
 
     @Test fun requiresPanvkAndMaliOnTheSamePhysicalDevice() {

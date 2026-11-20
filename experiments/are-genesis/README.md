@@ -112,6 +112,18 @@ El siguiente paso aparece en `next`. Si hay una falla explícita, dirige la comp
 
 Hay pruebas con sesiones sintéticas completas para comprobar la reutilización y la separación por chip, API, versión Vulkan y build. Las pruebas también cubren datos conflictivos, renderizadores de software, dispositivos con el mismo nombre, capturas auxiliares y registros con varios PID. Los fragmentos reales anteriores se conservaron sin completar campos ausentes.
 
+### Una ejecución en un teléfono nuevo
+
+Usa los APK de AndroidPC QA y de instrumentación preparados con los assets aislados para Firebase. La prueba abre la app, comprueba que los anuncios quedaron bloqueados y mide Vulkan en el dispositivo. El mensaje `ARE_ANDROIDPC_ROUTE` queda en Logcat como JSON y registra la ruta, su motivo, la ABI, el nivel de API y la identidad Vulkan.
+
+| Ruta del JSON | Qué ejecuta |
+| --- | --- |
+| `known_model` | Conserva la prueba existente de los modelos conocidos. |
+| `matching_reference` | Prueba el perfil del 10T en un teléfono de otro modelo cuando usa ARM64 nativo, API 34, Vulkan 1.1.128, proveedor `0x5143`, chip `0x07030002` y están presentes los archivos de QA. Prepara el runtime aislado y exige que PRoot vuelva a verificar Turnip y el chip antes de probar DXVK 3.0.2 y Xvfb. |
+| `discovery` | Termina después de registrar capacidades. En este recorrido un resultado verde significa que terminó el descubrimiento. |
+
+`are androidpc assess` conserva la ruta en su informe. Una ruta de descubrimiento no puede convertirse en una referencia gráfica. Si se probó un perfil, ARE exige los resultados del sondeo y de la presentación en el mismo dispositivo. El perfil del 10T está fijado en el APK de QA de esta fase. Los perfiles adicionales se incorporarán a partir de pruebas físicas verificadas.
+
 ## Contratos para extender la integración
 
 | Adaptador | Contrato previsto |
@@ -121,4 +133,4 @@ Hay pruebas con sesiones sintéticas completas para comprobar la reutilización 
 | AndroidPC y otros motores | Toma un perfil de prueba permitido y devuelve versiones, códigos de resultado, tiempo y evidencia de presentación. Las operaciones autorizadas las define el núcleo y se ejecutan en QA. |
 | Cámara | Enumera combinaciones admitidas de tamaño, formato y frecuencia mediante la API del sistema. Una prueba de cámara requiere permiso explícito y devuelve métricas locales. |
 
-El próximo paso es emitir un resultado estructurado desde la instrumentación de QA y cubrir el primer dispositivo físico con una ejecución completa archivada. Los adaptadores de Android y Linux requieren validación física. Conviene separar la compilación de Wasm en un proceso de mínimos privilegios antes de ampliar el lenguaje permitido y medir la latencia del servicio con la verificación incluida.
+El próximo paso es validar el recorrido de descubrimiento o reutilización en otro teléfono físico. Los adaptadores de Android y Linux requieren validación física. Conviene separar la compilación de Wasm en un proceso de mínimos privilegios antes de ampliar el lenguaje permitido y medir la latencia del servicio con la verificación incluida.

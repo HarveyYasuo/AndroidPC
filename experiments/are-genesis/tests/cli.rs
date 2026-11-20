@@ -454,3 +454,77 @@ fn androidpc_reads_misencoded_firebase_completion_and_captures() {
     assert_eq!(output["report"]["captures"][0]["root_exact"], true);
     assert_eq!(output["report"]["reference_eligible"], true);
 }
+
+fn qa_route(mode: &str, reason: &str, device_id: u32) -> String {
+    format!(
+        "ARE_ANDROIDPC_ROUTE {}",
+        serde_json::json!({
+            "schema": 1, "mode": mode, "reason": reason, "abi": "arm64-v8a",
+            "android_api": 34, "hardware_vulkan": true, "vendor_id": 20803,
+            "device_id": device_id, "vulkan_api": "1.1.128",
+        })
+    )
+}
+
+#[test]
+fn androidpc_discovery_does_not_mark_runtime_or_presentation_as_tested() {
+    let dir = tempdir().unwrap();
+    let log = dir.path().join("discovery.log");
+    let host = HOST.replace("117637122", "117637123");
+    let route = qa_route("discovery", "no_matching_reference", 117637123);
+    fs::write(
+        &log,
+        threadtime(100, &["Dispositivo Nuevo, API 34", &host, &route]),
+    )
+    .unwrap();
+    let output = assessment(dir.path(), &log, "firebase", QA_BUILD, true);
+    assert_eq!(output["report"]["qa_route"]["mode"], "discovery");
+    assert_eq!(output["report"]["stages"]["android_vulkan"], "passed");
+    assert_eq!(output["report"]["stages"]["runtime_setup"], "unobserved");
+    assert_eq!(
+        output["report"]["stages"]["xvfb_presentation"],
+        "unobserved"
+    );
+    assert_eq!(output["report"]["reference_eligible"], false);
+    assert_eq!(output["next"]["action"], "identify_compatible_guest_driver");
+}
+
+#[test]
+fn androidpc_requires_consistent_route_and_actual_presentation_for_a_matching_profile() {
+    let dir = tempdir().unwrap();
+    let log = dir.path().join("reference.log");
+    let route = qa_route("matching_reference", "turnip_730_api34", 117637122);
+    fs::write(
+        &log,
+        threadtime(100, &["Dispositivo Nuevo, API 34", HOST, &route]),
+    )
+    .unwrap();
+    let pending = assessment(dir.path(), &log, "firebase", QA_BUILD, false);
+    assert_eq!(pending["report"]["qa_route"]["mode"], "matching_reference");
+    assert_eq!(pending["report"]["reference_eligible"], false);
+    assert_eq!(pending["next"]["action"], "verify_runtime_setup");
+
+    let passed = tagged_success(100) + &threadtime(100, &[&route]);
+    fs::write(&log, &passed).unwrap();
+    assert_eq!(
+        assessment(dir.path(), &log, "firebase", QA_BUILD, false)["report"]["reference_eligible"],
+        true
+    );
+    let contradictory = passed.replace("\"device_id\":117637122", "\"device_id\":117637123");
+    fs::write(&log, contradictory).unwrap();
+    let rejected = assessment(dir.path(), &log, "firebase", QA_BUILD, false);
+    assert_eq!(rejected["report"]["qa_route_invalid"], true);
+    assert_eq!(rejected["report"]["reference_eligible"], false);
+    assert_eq!(rejected["next"]["action"], "review_qa_route_evidence");
+}
+
+#[test]
+fn androidpc_discovery_cannot_be_combined_with_a_smoke_pass() {
+    let dir = tempdir().unwrap();
+    let log = dir.path().join("invalid.log");
+    let discovery = qa_route("discovery", "reference_assets_missing", 117637122);
+    fs::write(&log, tagged_success(100) + &threadtime(100, &[&discovery])).unwrap();
+    let output = assessment(dir.path(), &log, "firebase", QA_BUILD, false);
+    assert_eq!(output["report"]["qa_route_invalid"], true);
+    assert_eq!(output["report"]["reference_eligible"], false);
+}

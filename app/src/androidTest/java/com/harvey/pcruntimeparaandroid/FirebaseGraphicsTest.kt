@@ -23,6 +23,8 @@ import com.harvey.pcruntimeparaandroid.data.display.FrameBuffer
 import com.harvey.pcruntimeparaandroid.data.engine.EngineInstaller
 import com.harvey.pcruntimeparaandroid.data.engine.EngineKind
 import com.harvey.pcruntimeparaandroid.data.runtime.AndroidVulkanProbe
+import com.harvey.pcruntimeparaandroid.data.runtime.AndroidVulkanResult
+import com.harvey.pcruntimeparaandroid.data.runtime.FirebaseQaRoute
 import com.harvey.pcruntimeparaandroid.data.runtime.HardwareGpuPolicy
 import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeKitCatalog
 import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeKitInstaller
@@ -48,6 +50,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.json.JSONObject
 import java.io.File
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
@@ -89,7 +92,8 @@ class FirebaseGraphicsTest {
             assertEquals("Firebase Test Lab debe marcar el dispositivo", "true",
                 Settings.System.getString(context.contentResolver, "firebase.test.lab"))
         }
-        assertEquals("El runtime requiere ARM64 nativo", "arm64-v8a", Build.SUPPORTED_ABIS.firstOrNull())
+        val primaryAbi = Build.SUPPORTED_ABIS.firstOrNull()
+        if (interactiveAdb) assertEquals("El runtime requiere ARM64 nativo", "arm64-v8a", primaryAbi)
         val testAssets = instrumentation.context.assets
         if (testDoom64) assertTrue(
             "Falta el ejecutable de DOOM 64 en el APK de instrumentación.",
@@ -101,14 +105,7 @@ class FirebaseGraphicsTest {
             val required = listOf("libvulkan_freedreno.so", "libxcb-keysyms.so.1", "rootfs.bin", "wine-android.bin")
             val missing = required.filterNot { it in firebaseAssets }
             assertTrue("Faltan assets de QA para ADB: ${missing.joinToString()}", missing.isEmpty())
-        } else if (useIsolatedDrivers) {
-            assumeTrue(
-                "La matriz de controladores cubre OnePlus 10T, OnePlus 11 y Pixel 8 con Android 14",
-                Build.VERSION.SDK_INT == 34 && (adrenoChip != null || Build.MODEL == "Pixel 8"),
-            )
         }
-        val isolatedOnePlus10T = useIsolatedDrivers && !interactiveAdb && adrenoChip == 730
-        if (isolatedOnePlus10T) assertTrue("Falta dxvk.bin en el APK de prueba.", "dxvk.bin" in firebaseAssets)
         log("Dispositivo ${Build.MODEL}, API ${Build.VERSION.SDK_INT}")
         if (interactiveAdb) log("QA por ADB en ${Build.DEVICE}; anuncios según la configuración habitual.")
 
@@ -126,10 +123,23 @@ class FirebaseGraphicsTest {
             val gpu = AndroidVulkanProbe.probe()
             val adsStatus = if (interactiveAdb) "" else "Anuncios bloqueados. "
             log("2/4 ${adsStatus}Vulkan Android: ${gpu.diagnostic}")
+            val route = if (!interactiveAdb) HardwareGpuPolicy.firebaseQaRoute(
+                Build.VERSION.SDK_INT, primaryAbi, adrenoChip != null || Build.MODEL == "Pixel 8",
+                listOf("libvulkan_freedreno.so", "libxcb-keysyms.so.1", "rootfs.bin", "wine-android.bin", "dxvk.bin")
+                    .all { it in firebaseAssets },
+                gpu,
+            ) else null
+            if (route != null) {
+                logAreRoute(route, primaryAbi, gpu)
+                if (!route.runsDxvk) return@use
+            }
             assertTrue("Vulkan Android no confirmó hardware: ${gpu.diagnostic}", gpu.hardwareConfirmed)
             if (adrenoChip != null) assertTrue("Vulkan Android debe identificar Adreno $adrenoChip: ${gpu.diagnostic}",
                 HardwareGpuPolicy.matchesAdrenoChip(gpu.deviceName.orEmpty(), adrenoChip))
 
+            val fromReference = route == FirebaseQaRoute.TURNIP_730_REFERENCE
+            val isolatedTurnip730 = useIsolatedDrivers && !interactiveAdb && (adrenoChip == 730 || fromReference)
+            if (isolatedTurnip730) assertTrue("Falta dxvk.bin en el APK de prueba.", "dxvk.bin" in firebaseAssets)
             val container = (context.applicationContext as PCLauncherApplication).container
             if (useIsolatedDrivers) runBlocking {
                 val installer = container.runtimeKitInstaller
@@ -137,9 +147,10 @@ class FirebaseGraphicsTest {
                 if ("wine-android.bin" in firebaseAssets) {
                     cacheRuntimeAsset(installer, RuntimeSetupComponent.WINE_ANDROID, "wine-android.bin")
                 }
-                if (isolatedOnePlus10T) {
+                if (isolatedTurnip730) {
                     val repository = container.engineRepository
                     val dxvk = checkNotNull(repository.latest(EngineKind.DXVK))
+                    if (fromReference) check(dxvk.version == "3.0.2") { "DXVK distinto al de la referencia Turnip 730" }
                     val installed = repository.observeInstalled().first()
                     if (installed.none { it.kind == dxvk.kind && it.version == dxvk.version }) {
                         cacheVerifiedArchive(
@@ -148,13 +159,16 @@ class FirebaseGraphicsTest {
                         )
                         repository.install(dxvk) { }
                     }
+                    if (fromReference) check(repository.observeInstalled().first().any {
+                        it.kind == dxvk.kind && it.version == dxvk.version && it.isActive
+                    }) { "DXVK de referencia no está activo" }
                     log("[RUNTIME-SETUP] DXVK ${dxvk.version} preparado para el sondeo aislado.")
                 }
             }
             lateinit var engines: EnginesViewModel
             scenario.onActivity { activity ->
                 engines = ViewModelProvider(activity, EnginesViewModel.Factory)[EnginesViewModel::class.java]
-                if (isolatedOnePlus10T) engines.prepareRuntimeForIsolatedGpuProbe()
+                if (isolatedTurnip730) engines.prepareRuntimeForIsolatedGpuProbe()
                 else engines.configureRuntimeAutomatically()
             }
             try {
@@ -227,6 +241,20 @@ class FirebaseGraphicsTest {
                 if (engines.runtimeAuto.value?.isDone == false) scenario.onActivity { engines.cancelRuntimeAuto() }
             }
         }
+    }
+
+    private fun logAreRoute(route: FirebaseQaRoute, abi: String?, gpu: AndroidVulkanResult) {
+        val payload = JSONObject()
+            .put("schema", 1)
+            .put("mode", route.mode)
+            .put("reason", route.reason)
+            .put("abi", abi ?: JSONObject.NULL)
+            .put("android_api", Build.VERSION.SDK_INT)
+            .put("hardware_vulkan", gpu.hardwareConfirmed)
+            .put("vendor_id", gpu.vendorId?.toLong() ?: JSONObject.NULL)
+            .put("device_id", gpu.deviceId?.toLong() ?: JSONObject.NULL)
+            .put("vulkan_api", gpu.apiVersion ?: JSONObject.NULL)
+        log("ARE_ANDROIDPC_ROUTE $payload")
     }
 
     private fun playDoom64(scenario: ActivityScenario<MainActivity>, assets: AssetManager) = runBlocking {

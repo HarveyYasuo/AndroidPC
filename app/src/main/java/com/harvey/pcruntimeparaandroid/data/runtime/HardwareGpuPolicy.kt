@@ -3,6 +3,17 @@ package com.harvey.pcruntimeparaandroid.data.runtime
 /** No CPU renderer is permitted in public game launch paths. */
 internal enum class HardwareGraphicsApi { VULKAN, OPENGL }
 
+internal enum class FirebaseQaRoute(val mode: String, val reason: String) {
+    KNOWN_MODEL("known_model", "approved_model"),
+    TURNIP_730_REFERENCE("matching_reference", "turnip_730_api34"),
+    ABI_UNSUPPORTED("discovery", "abi_unsupported"),
+    VULKAN_UNCONFIRMED("discovery", "android_vulkan_unconfirmed"),
+    PROFILE_UNKNOWN("discovery", "no_matching_reference"),
+    ASSETS_MISSING("discovery", "reference_assets_missing");
+
+    val runsDxvk: Boolean get() = this == KNOWN_MODEL || this == TURNIP_730_REFERENCE
+}
+
 internal data class VerifiedHardwareGpu(
     val api: HardwareGraphicsApi,
     val deviceName: String,
@@ -53,13 +64,34 @@ internal object HardwareGpuPolicy {
     fun matchesAdrenoChip(name: String, chip: Int): Boolean =
         !software.containsMatchIn(name) && adrenoChip.find(name)?.groupValues?.get(1)?.toIntOrNull() == chip
 
+    /** Firebase reference proven on CPH2415. A family name alone does not authorize this ICD. */
+    fun matchesFirebaseTurnip730Host(apiLevel: Int, primaryAbi: String?, gpu: AndroidVulkanResult): Boolean =
+        primaryAbi == "arm64-v8a" && apiLevel == 34 && gpu.hardwareConfirmed &&
+            gpu.apiVersion == "1.1.128" && gpu.vendorId == 0x5143u && gpu.deviceId == 0x07030002u
+
+    fun firebaseQaRoute(
+        apiLevel: Int, primaryAbi: String?, knownModel: Boolean, hasReferenceAssets: Boolean, gpu: AndroidVulkanResult,
+    ): FirebaseQaRoute = when {
+        primaryAbi != "arm64-v8a" -> FirebaseQaRoute.ABI_UNSUPPORTED
+        knownModel && apiLevel == 34 -> FirebaseQaRoute.KNOWN_MODEL
+        !gpu.hardwareConfirmed -> FirebaseQaRoute.VULKAN_UNCONFIRMED
+        !matchesFirebaseTurnip730Host(apiLevel, primaryAbi, gpu) -> FirebaseQaRoute.PROFILE_UNKNOWN
+        !hasReferenceAssets -> FirebaseQaRoute.ASSETS_MISSING
+        else -> FirebaseQaRoute.TURNIP_730_REFERENCE
+    }
+
+    fun matchesFirebaseTurnip730Guest(gpu: VerifiedHardwareGpu): Boolean =
+        matchesQaTurnipChip(gpu, 730) && isTurnip730VulkanId(gpu)
+
+    private fun isTurnip730VulkanId(gpu: VerifiedHardwareGpu): Boolean =
+        gpu.vulkanVendorId == 0x5143u && gpu.vulkanDeviceId == 0x07030002u &&
+            (gpu.vulkanDriverId == "DRIVER_ID_MESA_TURNIP" || gpu.vulkanDriverId == "VK_DRIVER_ID_MESA_TURNIP")
+
     fun matchesQaTurnipChip(gpu: VerifiedHardwareGpu, chip: Int): Boolean {
         if (gpu.api != HardwareGraphicsApi.VULKAN) return false
         if (matchesAdrenoChip(gpu.deviceName, chip)) return true
         // Mesa calls chip 0x07030002 FD725 (Adreno 730 v3 / 725 v1).
-        return chip == 730 && matchesAdrenoChip(gpu.deviceName, 725) &&
-            gpu.vulkanVendorId == 0x5143u && gpu.vulkanDeviceId == 0x07030002u &&
-            (gpu.vulkanDriverId == "DRIVER_ID_MESA_TURNIP" || gpu.vulkanDriverId == "VK_DRIVER_ID_MESA_TURNIP")
+        return chip == 730 && matchesAdrenoChip(gpu.deviceName, 725) && isTurnip730VulkanId(gpu)
     }
 
     private fun keyValue(block: String, key: String): String? =

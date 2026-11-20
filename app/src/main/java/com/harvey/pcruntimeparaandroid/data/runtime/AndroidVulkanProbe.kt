@@ -10,6 +10,8 @@ internal data class AndroidVulkanResult(
     val deviceName: String?,
     val apiVersion: String?,
     val diagnostic: String,
+    val vendorId: UInt?,
+    val deviceId: UInt?,
 ) {
     val hardwareConfirmed: Boolean get() = status == "HARDWARE"
 }
@@ -61,6 +63,8 @@ internal object AndroidVulkanProbe {
             deviceName = if (validStatus) name else null,
             apiVersion = if (validStatus) fields["api"] else null,
             diagnostic = safe,
+            vendorId = if (validStatus) fields["vendor"]?.toUIntOrNull() else null,
+            deviceId = if (validStatus) fields["device"]?.toUIntOrNull() else null,
         )
     }
 }

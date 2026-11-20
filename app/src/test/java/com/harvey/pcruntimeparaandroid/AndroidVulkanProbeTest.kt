@@ -13,6 +13,8 @@ class AndroidVulkanProbeTest {
         )
         assertTrue(r.hardwareConfirmed)
         assertEquals("Mali-G72", r.deviceName)
+        assertEquals(5045u, r.vendorId)
+        assertEquals(0u, r.deviceId)
     }
 
     @Test fun rejectsCpuAndInvalidHardwareClaims() {

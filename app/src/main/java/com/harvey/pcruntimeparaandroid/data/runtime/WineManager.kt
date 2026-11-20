@@ -1090,14 +1090,18 @@ class WineManager(
                 addAll(args.drop(1))
             } else addAll(args)
         }
+        val firebaseChip = if (firebaseQa) HardwareGpuPolicy.qaAdrenoChip(
+            Build.VERSION.SDK_INT, Build.MANUFACTURER, Build.DEVICE, Build.MODEL, interactiveAdb = false,
+        ) else null
+        val includeXwd = firebaseQa && (firebaseChip == 730 ||
+            (firebaseChip == null && Build.VERSION.SDK_INT == 34 && Build.MODEL != "Pixel 8" &&
+                withContext(Dispatchers.IO) { matchesFirebaseTurnip730Reference() }))
         val firebasePackages = when {
             firebaseQa && Build.MODEL == "Pixel 8" -> {
                 // GTK also brings in the native CUPS library that Box64 tries to load.
                 listOf("libdbus-1-3:arm64", "libgstreamer-plugins-base1.0-0:arm64", "libgtk-3-0t64:arm64")
             }
-            firebaseQa && HardwareGpuPolicy.qaAdrenoChip(
-                Build.VERSION.SDK_INT, Build.MANUFACTURER, Build.DEVICE, Build.MODEL, interactiveAdb = false,
-            ) == 730 -> listOf("x11-apps:arm64")
+            includeXwd -> listOf("x11-apps:arm64")
             else -> emptyList()
         }
         val steps = listOf(
@@ -1421,6 +1425,10 @@ class WineManager(
             put("VK_LOADER_DRIVERS_DISABLE", "*lvp*,*lavapipe*,*swrast*")
         }
 
+    private fun matchesFirebaseTurnip730Reference(): Boolean = HardwareGpuPolicy.matchesFirebaseTurnip730Host(
+        Build.VERSION.SDK_INT, Build.SUPPORTED_ABIS.firstOrNull(), AndroidVulkanProbe.probe(),
+    )
+
     private suspend fun <T> withIsolatedQaGpu(
         openDriverAsset: (String) -> InputStream,
         env: MutableMap<String, String>,
@@ -1433,12 +1441,16 @@ class WineManager(
                 resolver.context.contentResolver, "firebase.test.lab",
             ) == "true")
         }
-        val adrenoChip = HardwareGpuPolicy.qaAdrenoChip(
+        val modelChip = HardwareGpuPolicy.qaAdrenoChip(
             Build.VERSION.SDK_INT, Build.MANUFACTURER, Build.DEVICE, Build.MODEL, interactiveAdb,
         )
         val renderer = DeviceDetector(resolver.context).detect().gpu?.renderer.orEmpty()
         val panvk = !interactiveAdb && Build.MODEL == "Pixel 8" && renderer.contains("Mali-G715", ignoreCase = true)
-        val turnip = adrenoChip != null && HardwareGpuPolicy.matchesAdrenoChip(renderer, adrenoChip)
+        val useTurnipReference = !interactiveAdb && modelChip == null && Build.MODEL != "Pixel 8" &&
+            matchesFirebaseTurnip730Reference()
+        val adrenoChip = modelChip ?: 730.takeIf { useTurnipReference }
+        val turnip = adrenoChip != null && (HardwareGpuPolicy.matchesAdrenoChip(renderer, adrenoChip) ||
+            (useTurnipReference && HardwareGpuPolicy.matchesAdrenoChip(renderer, 725)))
         if (!panvk && !turnip) throw WineNotReadyException(
             "Controlador aislado de QA no autorizado para ${Build.MODEL} (${renderer.take(96)}).",
         )
@@ -1499,6 +1511,7 @@ class WineManager(
             val gpu = HardwareGpuPolicy.vulkan(output, code, requirePanvk = panvk)
                 ?.takeIf {
                     if (panvk) Regex("""\bMali-G715\b""", RegexOption.IGNORE_CASE).containsMatchIn(it.deviceName)
+                    else if (useTurnipReference) HardwareGpuPolicy.matchesFirebaseTurnip730Guest(it)
                     else adrenoChip != null && HardwareGpuPolicy.matchesQaTurnipChip(it, adrenoChip)
                 }
                 ?: throw WineNotReadyException(

@@ -131,6 +131,109 @@ struct D3dAdapter {
     vendor: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum QaMode {
+    KnownModel,
+    MatchingReference,
+    Discovery,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum QaReason {
+    ApprovedModel,
+    #[serde(rename = "turnip_730_api34")]
+    Turnip730Api34,
+    AbiUnsupported,
+    AndroidVulkanUnconfirmed,
+    NoMatchingReference,
+    ReferenceAssetsMissing,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QaRoute {
+    schema: u8,
+    mode: QaMode,
+    reason: QaReason,
+    abi: Option<String>,
+    android_api: u16,
+    hardware_vulkan: bool,
+    vendor_id: Option<u32>,
+    device_id: Option<u32>,
+    vulkan_api: Option<String>,
+}
+
+impl QaRoute {
+    fn matches_turnip_reference(&self) -> bool {
+        self.abi.as_deref() == Some("arm64-v8a")
+            && self.android_api == 34
+            && self.hardware_vulkan
+            && self.vendor_id == Some(0x5143)
+            && self.device_id == Some(0x07030002)
+            && self.vulkan_api.as_deref() == Some("1.1.128")
+    }
+
+    fn consistent_with(&self, report: &Report) -> bool {
+        if self.schema != 1
+            || self.android_api == 0
+            || self
+                .abi
+                .as_deref()
+                .is_some_and(|abi| technical_text(abi).is_none())
+            || self
+                .vulkan_api
+                .as_deref()
+                .is_some_and(|api| version(api).is_none())
+            || report
+                .android_api
+                .is_some_and(|api| api != self.android_api)
+            || report.android_gpu.as_ref().is_some_and(|gpu| {
+                !self.hardware_vulkan
+                    || self.vendor_id != Some(gpu.vendor_id)
+                    || self.device_id != Some(gpu.device_id)
+                    || self.vulkan_api.as_deref() != Some(gpu.vulkan_api.as_str())
+            })
+        {
+            return false;
+        }
+        let native = self.abi.as_deref() == Some("arm64-v8a");
+        match (self.mode, self.reason) {
+            (QaMode::KnownModel, QaReason::ApprovedModel) => native && self.android_api == 34,
+            (QaMode::MatchingReference, QaReason::Turnip730Api34) => {
+                self.matches_turnip_reference()
+                    && report
+                        .guest_gpu
+                        .as_ref()
+                        .is_none_or(|gpu| gpu.driver == "DD-Turnip Linux v0.8.0")
+                    && report
+                        .dxvk
+                        .as_deref()
+                        .is_none_or(|version| version == "3.0.2")
+            }
+            (QaMode::Discovery, reason)
+                if !report.smoke_pass_marker
+                    && !report.framebuffer_pass_marker
+                    && report.stages.ordered()[1..]
+                        .iter()
+                        .all(|(_, state)| *state == State::Unobserved) =>
+            {
+                match reason {
+                    QaReason::AbiUnsupported => !native,
+                    QaReason::AndroidVulkanUnconfirmed => native && !self.hardware_vulkan,
+                    QaReason::NoMatchingReference => {
+                        native && self.hardware_vulkan && !self.matches_turnip_reference()
+                    }
+                    QaReason::ReferenceAssetsMissing => self.matches_turnip_reference(),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct Report {
     id: String,
@@ -140,6 +243,10 @@ struct Report {
     android_api: Option<u16>,
     hardware_profile: Option<String>,
     tagged_session: bool,
+    #[serde(default)]
+    qa_route: Option<QaRoute>,
+    #[serde(default)]
+    qa_route_invalid: bool,
     android_gpu: Option<AndroidGpu>,
     guest_gpu: Option<GuestGpu>,
     dxvk: Option<String>,
@@ -303,6 +410,8 @@ fn parse(text: &str, source: Origin, build: Option<String>) -> Result<Report> {
         android_api: api,
         hardware_profile: None,
         tagged_session,
+        qa_route: None,
+        qa_route_invalid: false,
         android_gpu: None,
         guest_gpu: None,
         dxvk: None,
@@ -321,6 +430,21 @@ fn parse(text: &str, source: Origin, build: Option<String>) -> Result<Report> {
     for entry in messages {
         let decoded = decode_export_message(entry.body);
         let message = decoded.as_ref();
+        if let Some(raw) = message.strip_prefix("ARE_ANDROIDPC_ROUTE ") {
+            saw_marker = true;
+            match serde_json::from_str::<QaRoute>(raw) {
+                Ok(route)
+                    if report
+                        .qa_route
+                        .as_ref()
+                        .is_none_or(|previous| *previous == route) =>
+                {
+                    report.qa_route = Some(route);
+                }
+                _ => report.qa_route_invalid = true,
+            }
+            continue;
+        }
         if let Some(raw) = host_line(message) {
             saw_marker = true;
             if let Some(gpu) = host_gpu(raw) {
@@ -458,8 +582,20 @@ fn parse(text: &str, source: Origin, build: Option<String>) -> Result<Report> {
         ));
     }
 
+    if report
+        .qa_route
+        .as_ref()
+        .is_some_and(|route| !route.consistent_with(&report))
+    {
+        report.qa_route_invalid = true;
+    }
     report.reference_eligible = report.source.declared_physical()
         && report.tagged_session
+        && !report.qa_route_invalid
+        && report
+            .qa_route
+            .as_ref()
+            .is_none_or(|route| route.mode != QaMode::Discovery)
         && report.hardware_profile.is_some()
         && report.qa_build.is_some()
         && report.dxvk.is_some()
@@ -672,6 +808,24 @@ fn known_references(memory: &Memory, report: &Report) -> Result<Vec<Value>> {
 }
 
 fn next_action(report: &Report, references: &[Value]) -> Value {
+    if report.qa_route_invalid {
+        return json!({"stage": "provenance", "action": "review_qa_route_evidence", "try_reference_driver_first": null});
+    }
+    if let Some(route) = report
+        .qa_route
+        .as_ref()
+        .filter(|route| route.mode == QaMode::Discovery)
+    {
+        let (stage, action) = match route.reason {
+            QaReason::AbiUnsupported => ("android_vulkan", "select_native_arm64_device"),
+            QaReason::AndroidVulkanUnconfirmed => {
+                ("android_vulkan", "verify_android_hardware_vulkan")
+            }
+            QaReason::ReferenceAssetsMissing => ("runtime_setup", "use_reference_qa_assets"),
+            _ => ("proot_vulkan", "identify_compatible_guest_driver"),
+        };
+        return json!({"stage": stage, "action": action, "try_reference_driver_first": null});
+    }
     let order = report.stages.ordered();
     let unresolved = order
         .iter()
