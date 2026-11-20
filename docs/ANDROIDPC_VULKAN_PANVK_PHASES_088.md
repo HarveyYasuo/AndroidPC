@@ -365,8 +365,22 @@ sondeo comparaba los nombres y se detuvo antes de la presentación. El
 código de Mesa usado por DD-Turnip clasifica ese ID como `FD725`,
 también conocido como Adreno 730 v3 o 725 v1. La prueba solo admite
 ese alias con el chip `0x07030002`, fabricante `0x5143` y controlador
-Mesa Turnip. Queda pendiente la verificación visual en Xvfb.
+Mesa Turnip.
 [Tabla de chips de Mesa](https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa/+/f1ec46beaa6739fb15de953e6f4dc679b4e8c07f/src/freedreno/common/freedreno_devices.py)
+
+En la segunda ejecución, Wine inició y DXVK leyó ambos colores del
+backbuffer. Los 16 `Present` devolvieron `S_OK`. La ventana X11 estaba
+visible, pero el framebuffer solo confirmó el verde `#00ff00`: `exit=25`.
+`vkcube` cambió el framebuffer en otro Xvfb con el mismo ICD. Ese control
+verifica la ruta Vulkan nativa por separado de la presentación con DXVK.
+
+En la siguiente prueba del 10T, la sonda mantiene la ventana abierta
+cuatro segundos tras los ocho `Present` de cada color. `xwd` registra
+por separado la ventana de la sonda y la ventana raíz. Las líneas
+`Captura X11` indican, de los 25 puntos muestreados, cuántos coinciden con
+el color esperado y qué color hay en el centro. La aprobación sigue
+requiriendo los dos colores en el framebuffer de Xvfb. En Test Lab,
+solo el 10T incorpora `x11-apps:arm64` a la preparación de QA.
 
 El 19 de noviembre de 2026 la prueba por ADB pasó en el Galaxy S23+
 físico de Device Streaming, `SM-S916U` (`dm2q`), API 34. Vulkan de

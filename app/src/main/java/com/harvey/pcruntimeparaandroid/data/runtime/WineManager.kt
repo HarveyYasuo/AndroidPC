@@ -1089,10 +1089,16 @@ class WineManager(
                 addAll(args.drop(1))
             } else addAll(args)
         }
-        val firebaseWineLibs = if (firebaseQa && Build.MODEL == "Pixel 8") {
-            // GTK also brings in the native CUPS library that Box64 tries to load.
-            listOf("libdbus-1-3:arm64", "libgstreamer-plugins-base1.0-0:arm64", "libgtk-3-0t64:arm64")
-        } else emptyList()
+        val firebasePackages = when {
+            firebaseQa && Build.MODEL == "Pixel 8" -> {
+                // GTK also brings in the native CUPS library that Box64 tries to load.
+                listOf("libdbus-1-3:arm64", "libgstreamer-plugins-base1.0-0:arm64", "libgtk-3-0t64:arm64")
+            }
+            firebaseQa && HardwareGpuPolicy.qaAdrenoChip(
+                Build.VERSION.SDK_INT, Build.MANUFACTURER, Build.DEVICE, Build.MODEL, interactiveAdb = false,
+            ) == 730 -> listOf("x11-apps:arm64")
+            else -> emptyList()
+        }
         val steps = listOf(
             listOf("apt-get", "install", "-y", "-f") to "Reparando posibles dependencias rotas...",
             // El Wine de apt (si se instaló antes) deja libs en
@@ -1136,7 +1142,7 @@ class WineManager(
                 // ("unable to make backup link ... Operation not permitted").
                 // PERO sí sus dependencias: el Xvfb nativo enlaza con
                 // libunwind.so.8 (libunwind8) y usa libxfont2/libfontenc1/libpixman.
-                "xserver-common", "libunwind8", "libxfont2", "libfontenc1", "libpixman-1-0") + firebaseWineLibs)
+                "xserver-common", "libunwind8", "libxfont2", "libfontenc1", "libpixman-1-0") + firebasePackages)
                 to "Instalando librerías gráficas (x86_64 y arm64), Vulkan/Mesa, servidor X y utilidades..."
         )
 
@@ -1569,6 +1575,7 @@ class WineManager(
         val (code, output) = probePanvkX11(
             env, dependencyDir, tools, log, gpu.deviceName,
             disableVsync = disableVsync, firebasePixel = firebasePixel,
+            inspectColors = disableVsync && HardwareGpuPolicy.matchesQaTurnipChip(gpu, 730),
         )
         val bootFailure = output.lineSequence().firstOrNull { it.startsWith("PANVK_D3D11_WINEBOOT_FAILED ") }
         if (code == 24 && bootFailure != null) {
@@ -1603,6 +1610,9 @@ class WineManager(
         val window = output.lineSequence().filter { it.startsWith("D3D11_X11_WINDOW ") }
             .take(6).joinToString(" | ") { it.removePrefix("D3D11_X11_WINDOW ").trim() }
         if (window.isNotEmpty()) log("$logTag Ventana X11: $window")
+        output.lineSequence().filter { it.startsWith("D3D11_X11_CAPTURE ") }.take(3).forEach {
+            log("$logTag Captura X11: ${it.removePrefix("D3D11_X11_CAPTURE ")}")
+        }
         if (code != 0 || version == null || adapter == null ||
             !evidence.containsAll(listOf("D3D11_READBACK rgb=#00ff00", "D3D11_READBACK rgb=#ff00ff",
                 "D3D11_PRESENT_OK frames=16", "PANVK_D3D11_PIXELS_OK"))
@@ -1711,12 +1721,14 @@ class WineManager(
         deviceName: String = "",
         disableVsync: Boolean = false,
         firebasePixel: Boolean = false,
+        inspectColors: Boolean = false,
     ): Pair<Int, String> {
         val tmp = File(resolver.runtimeDir, "tmp").apply { mkdirs() }
         val scratch = java.nio.file.Files.createTempDirectory(tmp.toPath(), "panvk-x11-").toFile()
         val wineBootSeconds = if (firebasePixel) 300 else 175
-        // Keep time for Xvfb startup, the 31 s DXVK executable and cleanup.
-        val dxvkTimeoutSeconds = wineBootSeconds + 39
+        // Reserve time for the two color holds without shortening the executable's startup budget.
+        val dxvkRunSeconds = if (inspectColors) 41 else 31
+        val dxvkTimeoutSeconds = wineBootSeconds + dxvkRunSeconds + 8
         val script = """
             set -eu
             work="${'$'}1"
@@ -1780,14 +1792,32 @@ class WineManager(
                 export DXVK_CONFIG_FILE="${'$'}win_work\\probe-dxvk.conf"
                 export ANDROIDPC_D3D11_REPORT="${'$'}win_work\\present.txt"
                 export DXVK_FILTER_DEVICE_NAME="${'$'}ANDROIDPC_DXVK_DEVICE"
-                /usr/bin/timeout -k 2 31 "${'$'}3" "${'$'}4" explorer /desktop=shell,512x512 \
+                /usr/bin/timeout -k 2 $dxvkRunSeconds "${'$'}3" "${'$'}4" explorer /desktop=shell,512x512 \
                     "${'$'}win_work\\androidpc-dxvk-smoke.exe" >"${'$'}work/explorer.log" 2>&1 &
                 launcher=${'$'}!
                 report="${'$'}work/present.txt"
                 attempts=0
                 window_checked=no
                 if test "${'$'}{ANDROIDPC_X11_WINDOW_TRACE:-0}" != 1; then window_checked=yes; fi
-                while test "${'$'}attempts" -lt 150; do
+                capture_colors="${'$'}{ANDROIDPC_D3D11_INSPECT_COLORS:-0}"
+                if test "${'$'}capture_colors" = 1 && ! test -x /usr/bin/xwd; then
+                    echo 'D3D11_X11_CAPTURE xwd no disponible'
+                    capture_colors=0
+                fi
+                while test "${'$'}attempts" -lt ${(dxvkRunSeconds - 1) * 5}; do
+                    if test "${'$'}capture_colors" = 1 && test -s "${'$'}report"; then
+                        for color in 00ff00 ff00ff; do
+                            if ! test -e "${'$'}work/captured-${'$'}color" &&
+                                grep -q "^D3D11_COLOR_HOLD rgb=#${'$'}color" "${'$'}report"; then
+                                touch "${'$'}work/captured-${'$'}color"
+                                sleep 0.35
+                                /usr/bin/timeout -k 1 1 /usr/bin/xwd -silent -root \
+                                    -out "${'$'}work/root-${'$'}color.xwd" 2>/dev/null || true
+                                /usr/bin/timeout -k 1 1 /usr/bin/xwd -silent -nobdrs -name 'AndroidPC DXVK QA' \
+                                    -out "${'$'}work/window-${'$'}color.xwd" 2>/dev/null || true
+                            fi
+                        done
+                    fi
                     if test "${'$'}window_checked" = no && test -s "${'$'}report" &&
                         grep -q '^D3D11_PRESENT_RETURN ' "${'$'}report"; then
                         window_checked=yes
@@ -1847,6 +1877,7 @@ class WineManager(
                 probeEnv.keys.removeAll { it.startsWith("DXVK_") }
                 probeEnv["ANDROIDPC_DXVK_DEVICE"] = deviceName
                 if (disableVsync) probeEnv["ANDROIDPC_X11_WINDOW_TRACE"] = "1"
+                if (inspectColors) probeEnv["ANDROIDPC_D3D11_INSPECT_COLORS"] = "1"
                 if (firebasePixel) probeEnv["ANDROIDPC_WINEBOOT_DEBUG"] = "-all,err+all,trace+wineboot,warn+service"
                 args.addAll(listOf("dxvk", dxvk.box64, dxvk.wine, dxvk.wineserver))
             }
@@ -1884,13 +1915,19 @@ class WineManager(
                     } finally {
                         sampler.cancelAndJoin()
                     }
-                    if (code != 0) return@coroutineScope code to output
+                    val captures = if (inspectColors) wanted.joinToString(separator = "\n", prefix = "\n") { color ->
+                        val hex = "%06x".format(color)
+                        val window = describeDxvkCapture(File(scratch, "window-$hex.xwd"), config, color)
+                        val root = describeDxvkCapture(File(scratch, "root-$hex.xwd"), config, color)
+                        "D3D11_X11_CAPTURE esperado=#$hex ventana=$window raíz=$root"
+                    } else ""
+                    if (code != 0) return@coroutineScope code to (output + captures)
                     if (confirmed.containsAll(wanted)) {
-                        0 to "$output\nPANVK_D3D11_PIXELS_OK\n"
+                        0 to "$output$captures\nPANVK_D3D11_PIXELS_OK\n"
                     } else {
                         val seen = observed.joinToString(",") { "#%06x".format(it) }.ifEmpty { "none" }
                         val matched = confirmed.joinToString(",") { "#%06x".format(it) }.ifEmpty { "none" }
-                        25 to "$output\nPANVK_D3D11_PIXEL_MISMATCH observed=$seen confirmed=$matched\n"
+                        25 to "$output$captures\nPANVK_D3D11_PIXEL_MISMATCH observed=$seen confirmed=$matched\n"
                     }
                 }
             }
@@ -1899,11 +1936,28 @@ class WineManager(
         }
     }
 
+    private fun describeDxvkCapture(file: File, config: DisplayConfig, color: Int): String {
+        val pixels = readDxvkProbePixels(file, config, checkXwdHeader = true)
+        val center = pixels.getOrNull(pixels.size / 2) ?: return "sin captura válida"
+        return "${pixels.count { it == color }}/${pixels.size} (centro=#${"%06x".format(center)})"
+    }
+
     /** Read a 5x5 grid of BGRX pixels from the XWD framebuffer, including its center. */
-    private fun readDxvkProbePixels(frame: File, config: DisplayConfig): List<Int> = try {
+    private fun readDxvkProbePixels(frame: File, config: DisplayConfig, checkXwdHeader: Boolean = false): List<Int> = try {
         RandomAccessFile(frame, "r").use { input ->
             val start = input.length() - config.frameBytes
             if (start < 0) return@use emptyList()
+            if (checkXwdHeader) {
+                // XWD v7 stores a big-endian header, a name and 12 bytes per colormap entry.
+                val header = IntArray(20) { input.readInt() }
+                val imageOffset = header[0] + 12L * header[19]
+                if (header[0] < 100 || header[19] < 0 || imageOffset != start ||
+                    header[1] != 7 || header[2] != 2 || header[3] != 24 ||
+                    header[4] != config.width || header[5] != config.height || header[6] != 0 ||
+                    header[7] != 0 || header[11] != 32 || header[12] != config.strideBytes ||
+                    header[14] != 0x00ff0000 || header[15] != 0x0000ff00 || header[16] != 0x000000ff
+                ) return@use emptyList()
+            }
             buildList {
                 for (row in 1..5) {
                     val y = config.height * row / 6

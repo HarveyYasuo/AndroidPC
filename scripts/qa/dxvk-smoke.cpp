@@ -13,6 +13,14 @@ static int fail(const char *step, HRESULT hr) {
     return 1;
 }
 
+static void pumpMessages() {
+    MSG msg;
+    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+}
+
 int main() {
     if (const wchar_t *report = _wgetenv(L"ANDROIDPC_D3D11_REPORT")) {
         FILE *stream = nullptr;
@@ -85,14 +93,15 @@ int main() {
         {0.f, 1.f, 0.f, 1.f},
         {1.f, 0.f, 1.f, 1.f},
     };
+    const unsigned expectedColors[] = {0x00ff00, 0xff00ff};
+    wchar_t inspectFlag[2]{};
+    const bool inspectColors =
+        GetEnvironmentVariableW(L"ANDROIDPC_D3D11_INSPECT_COLORS", inspectFlag, ARRAYSIZE(inspectFlag)) == 1
+        && inspectFlag[0] == L'1';
     for (int colorIndex = 0; colorIndex < 2; ++colorIndex) {
         const auto &color = colors[colorIndex];
         for (int frame = 0; frame < 8; ++frame) {
-            MSG msg;
-            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
+            pumpMessages();
             context->ClearRenderTargetView(view.Get(), color);
             if (frame == 0) {
                 context->CopyResource(staging.Get(), backBuffer.Get());
@@ -104,14 +113,21 @@ int main() {
                 const unsigned rgb = (pixel[2] << 16) | (pixel[1] << 8) | pixel[0];
                 context->Unmap(staging.Get(), 0);
                 std::printf("D3D11_READBACK rgb=#%06x\n", rgb);
-                const unsigned expected = colorIndex == 0 ? 0x00ff00 : 0xff00ff;
-                if (rgb != expected) return fail("backbuffer pixel", E_FAIL);
+                if (rgb != expectedColors[colorIndex]) return fail("backbuffer pixel", E_FAIL);
             }
             const int frameNumber = colorIndex * 8 + frame + 1;
             std::printf("D3D11_PRESENT_BEGIN frame=%d\n", frameNumber);
             if ((hr = swapchain->Present(1, 0)) != S_OK) return fail("Present", hr);
             std::printf("D3D11_PRESENT_RETURN frame=%d\n", frameNumber);
             Sleep(150);
+        }
+        if (inspectColors) {
+            std::printf("D3D11_COLOR_HOLD rgb=#%06x\n", expectedColors[colorIndex]);
+            // Keep the drawable alive while the X11 client reads the window and the root.
+            for (int sample = 0; sample < 40; ++sample) {
+                pumpMessages();
+                Sleep(100);
+            }
         }
     }
     std::puts("D3D11_PRESENT_OK frames=16");
