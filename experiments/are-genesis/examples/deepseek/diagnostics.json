@@ -1,0 +1,137 @@
+{
+  "environment": {
+    "adapter": "local",
+    "architecture": "x86_64",
+    "cpu": "AMD Ryzen 5 7520U with Radeon Graphics         ",
+    "cpu_features": [
+      "sse2",
+      "sse4.2",
+      "avx",
+      "avx2"
+    ],
+    "graphics": [
+      {
+        "api": "DXGI (inventario)",
+        "name": "AMD Radeon(TM) Graphics"
+      }
+    ],
+    "logical_cpus": 8,
+    "memory_available_bytes": 5752029184,
+    "memory_total_bytes": 16362815488,
+    "os": "Windows",
+    "os_version": "11 (26300)"
+  },
+  "experiments": [
+    {
+      "activation_ms": 19,
+      "after": {
+        "accumulated_cpu_ms": 250,
+        "rss_bytes": 31174656
+      },
+      "baseline": "baseline",
+      "before": {
+        "accumulated_cpu_ms": 109,
+        "rss_bytes": 26968064
+      },
+      "benchmark": {
+        "baseline_fuel": 114680,
+        "baseline_median_ns": 13012,
+        "baseline_ns": [
+          13675,
+          13000,
+          15362,
+          13012,
+          13037,
+          12987,
+          13200,
+          12912,
+          12912
+        ],
+        "bytes": 8191,
+        "candidate_fuel": 67605,
+        "candidate_median_ns": 5475,
+        "candidate_ns": [
+          6237,
+          5475,
+          5475,
+          5475,
+          6250,
+          5462,
+          5425,
+          5412,
+          5400
+        ],
+        "gain": 0.5792345527205656,
+        "paired_wins": 9,
+        "qualifies": true
+      },
+      "candidate_hash": "7ad842f42f886d38f30cae0e5ba9cb70e680eb899b09bbce2431ff1a6a17cfb5",
+      "checkpoint_revision": 1,
+      "correctness_cases": 98,
+      "duration_ms": 3895,
+      "id": 1,
+      "model": "deepseek-flash",
+      "model_calls": [
+        {
+          "latency_ms": 1168,
+          "outcome": "ok",
+          "stage": "plan",
+          "total_tokens": 219
+        },
+        {
+          "latency_ms": 1604,
+          "outcome": "ok",
+          "stage": "propose",
+          "total_tokens": 913
+        },
+        {
+          "latency_ms": 979,
+          "outcome": "ok",
+          "stage": "review",
+          "total_tokens": 378
+        }
+      ],
+      "profile": "f2c53e9648cd44b7b3d39a5b98321d8139331623c2904403c842921651f5f74e",
+      "provider": "chat_remote",
+      "reason": "La salida fue exacta. Se alcanzó el umbral de latencia y de combustible.",
+      "resumed_from": null,
+      "status": "accepted",
+      "workload": "medium"
+    }
+  ],
+  "process": {
+    "accumulated_cpu_ms": 125,
+    "rss_bytes": 27574272
+  },
+  "recent_aggregates": {
+    "accepted": 1,
+    "accepted_experiment_ms": 3895,
+    "calls": 3,
+    "calls_missing_usage": 0,
+    "evals": 1,
+    "experiment_ms": 3895,
+    "experiments_in_sample": 1,
+    "hypotheses": 1,
+    "model_latency_ms": 3751,
+    "reported_tokens": 1510
+  },
+  "recoveries_and_rollbacks": [],
+  "schema": 1,
+  "status": {
+    "checkpoint": {
+      "active": "7ad842f42f886d38f30cae0e5ba9cb70e680eb899b09bbce2431ff1a6a17cfb5",
+      "previous": null,
+      "revision": 1
+    },
+    "core_version": "0.1.0",
+    "effective_module": "7ad842f42f886d38f30cae0e5ba9cb70e680eb899b09bbce2431ff1a6a17cfb5",
+    "interrupted_recovered": 0,
+    "module_runtime": "Wasmtime 51.0.0",
+    "process_id": 18972,
+    "profile": "f2c53e9648cd44b7b3d39a5b98321d8139331623c2904403c842921651f5f74e",
+    "startup_ms": 52
+  },
+  "totals": {
+    "accepted": 1
+  }
+}

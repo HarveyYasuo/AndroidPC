@@ -1,0 +1,134 @@
+{
+  "environment": {
+    "adapter": "simulated",
+    "architecture": "aarch64",
+    "cpu": "ARM de prueba",
+    "cpu_features": [
+      "neon"
+    ],
+    "graphics": [
+      {
+        "api": "Vulkan simulado",
+        "name": "GPU sintética"
+      }
+    ],
+    "logical_cpus": 8,
+    "memory_available_bytes": 3221225472,
+    "memory_total_bytes": 8589934592,
+    "os": "Android (simulado)",
+    "os_version": "14"
+  },
+  "experiments": [
+    {
+      "activation_ms": 15,
+      "after": {
+        "accumulated_cpu_ms": 218,
+        "rss_bytes": 24653824
+      },
+      "baseline": "baseline",
+      "before": {
+        "accumulated_cpu_ms": 93,
+        "rss_bytes": 23842816
+      },
+      "benchmark": {
+        "baseline_fuel": 458744,
+        "baseline_median_ns": 42687,
+        "baseline_ns": [
+          42687,
+          43150,
+          42650,
+          43362,
+          42700,
+          42612,
+          42637,
+          43362,
+          42650
+        ],
+        "bytes": 32767,
+        "candidate_fuel": 253975,
+        "candidate_median_ns": 13812,
+        "candidate_ns": [
+          13787,
+          13787,
+          13812,
+          13775,
+          13850,
+          13787,
+          13812,
+          16750,
+          13862
+        ],
+        "gain": 0.6764354487314639,
+        "paired_wins": 9,
+        "qualifies": true
+      },
+      "candidate_hash": "f7ca67bca70b9e458a5d34b3c83146bd371908a07457bd91ba5f247c5441ee26",
+      "checkpoint_revision": 1,
+      "correctness_cases": 98,
+      "duration_ms": 116,
+      "id": 1,
+      "model": "fixture-unroll",
+      "model_calls": [
+        {
+          "latency_ms": 0,
+          "outcome": "ok",
+          "stage": "plan",
+          "total_tokens": null
+        },
+        {
+          "latency_ms": 0,
+          "outcome": "ok",
+          "stage": "propose",
+          "total_tokens": null
+        },
+        {
+          "latency_ms": 0,
+          "outcome": "ok",
+          "stage": "review",
+          "total_tokens": null
+        }
+      ],
+      "profile": "d972faecdb45d85a6d249152f9c8019d6173ff0b0522632ebbdb8df9b3f67883",
+      "provider": "mock",
+      "reason": "La salida fue exacta. Se alcanzó el umbral de latencia y de combustible.",
+      "resumed_from": null,
+      "status": "accepted",
+      "workload": "large"
+    }
+  ],
+  "process": {
+    "accumulated_cpu_ms": 78,
+    "rss_bytes": 24039424
+  },
+  "recent_aggregates": {
+    "accepted": 1,
+    "accepted_experiment_ms": 116,
+    "calls": 3,
+    "calls_missing_usage": 3,
+    "evals": 1,
+    "experiment_ms": 116,
+    "experiments_in_sample": 1,
+    "hypotheses": 1,
+    "model_latency_ms": 0,
+    "reported_tokens": 0
+  },
+  "recoveries_and_rollbacks": [],
+  "schema": 1,
+  "status": {
+    "checkpoint": {
+      "active": "f7ca67bca70b9e458a5d34b3c83146bd371908a07457bd91ba5f247c5441ee26",
+      "previous": null,
+      "revision": 1
+    },
+    "core_version": "0.1.0",
+    "effective_module": "f7ca67bca70b9e458a5d34b3c83146bd371908a07457bd91ba5f247c5441ee26",
+    "interrupted_recovered": 0,
+    "module_runtime": "Wasmtime 51.0.0",
+    "process_id": 6372,
+    "profile": "d972faecdb45d85a6d249152f9c8019d6173ff0b0522632ebbdb8df9b3f67883",
+    "startup_ms": 44
+  },
+  "totals": {
+    "accepted": 1
+  }
+}
