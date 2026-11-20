@@ -1089,6 +1089,9 @@ class WineManager(
                 addAll(args.drop(1))
             } else addAll(args)
         }
+        val firebaseWineLibs = if (firebaseQa && Build.MODEL == "Pixel 8") {
+            listOf("libdbus-1-3:arm64", "libgstreamer-plugins-base1.0-0:arm64")
+        } else emptyList()
         val steps = listOf(
             listOf("apt-get", "install", "-y", "-f") to "Reparando posibles dependencias rotas...",
             // El Wine de apt (si se instaló antes) deja libs en
@@ -1105,7 +1108,7 @@ class WineManager(
             listOf("dpkg", "--add-architecture", "amd64") to "Habilitando soporte para aplicaciones x86_64...",
             update to "Actualizando catálogos de software (Ubuntu)...",
             // SALTADO: apt-get upgrade (causa Permission denied en enlaces duros de paquetes core en PRoot)
-            listOf("apt-get", "install", "-y", "--no-install-recommends", 
+            (listOf("apt-get", "install", "-y", "--no-install-recommends",
                 "-o", "Dpkg::Options::=--force-confold", "-o", "Dpkg::Options::=--force-confdef",
                 "libc6:amd64", "libvulkan1:amd64",
                 "libx11-6:amd64", "libxext6:amd64", "libxinerama1:amd64", "libxcursor1:amd64",
@@ -1132,7 +1135,7 @@ class WineManager(
                 // ("unable to make backup link ... Operation not permitted").
                 // PERO sí sus dependencias: el Xvfb nativo enlaza con
                 // libunwind.so.8 (libunwind8) y usa libxfont2/libfontenc1/libpixman.
-                "xserver-common", "libunwind8", "libxfont2", "libfontenc1", "libpixman-1-0")
+                "xserver-common", "libunwind8", "libxfont2", "libfontenc1", "libpixman-1-0") + firebaseWineLibs)
                 to "Instalando librerías gráficas (x86_64 y arm64), Vulkan/Mesa, servidor X y utilidades..."
         )
 
@@ -1477,7 +1480,8 @@ class WineManager(
                 )
             log("[GPU-DIAG] $name: ${gpu.deviceName} verificada en PRoot.")
             return verifyDxvkPresentation(
-                gpu, env, dependencies, tools, log, logTag = "[GPU-DIAG]", disableVsync = turnip,
+                gpu, env, dependencies, tools, log, logTag = "[GPU-DIAG]",
+                disableVsync = turnip, traceWineBoot = panvk,
             )
         } finally {
             scratch.deleteRecursively()
@@ -1492,9 +1496,23 @@ class WineManager(
         log: (String) -> Unit,
         logTag: String = "[PANVK]",
         disableVsync: Boolean = false,
+        traceWineBoot: Boolean = false,
     ): Boolean {
         if (disableVsync) log("$logTag Prueba Xvfb con dxgi.syncInterval = 0.")
-        val (code, output) = probePanvkX11(env, dependencyDir, tools, log, gpu.deviceName, disableVsync)
+        val (code, output) = probePanvkX11(
+            env, dependencyDir, tools, log, gpu.deviceName,
+            disableVsync = disableVsync, traceWineBoot = traceWineBoot,
+        )
+        val bootFailure = output.lineSequence().firstOrNull { it.startsWith("PANVK_D3D11_WINEBOOT_FAILED ") }
+        if (code == 24 && bootFailure != null) {
+            val colors = Regex("\u001B\\[[0-9;]*m")
+            val bootTail = output.substringAfter(bootFailure).lineSequence()
+                .filter { it.isNotBlank() }.toList().takeLast(8)
+                .joinToString(" | ") { RuntimeLog.sanitize(colors.replace(it, "")).take(110) }
+            log("$logTag Falló la inicialización del prefijo Wine: $bootFailure")
+            if (bootTail.isNotEmpty()) log("$logTag Wineboot: $bootTail")
+            return false
+        }
         val adapter = output.lineSequence().firstOrNull {
             it.startsWith("D3D11_ADAPTER name=") &&
                 it.substringAfter("name=").substringBefore(" vendor=").equals(gpu.deviceName, ignoreCase = true)
@@ -1606,6 +1624,7 @@ class WineManager(
         log: (String) -> Unit,
         deviceName: String = "",
         disableVsync: Boolean = false,
+        traceWineBoot: Boolean = false,
     ): Pair<Int, String> {
         val tmp = File(resolver.runtimeDir, "tmp").apply { mkdirs() }
         val scratch = java.nio.file.Files.createTempDirectory(tmp.toPath(), "panvk-x11-").toFile()
@@ -1647,7 +1666,7 @@ class WineManager(
                 test_prefix=yes
                 export XDG_RUNTIME_DIR="${'$'}work"
                 export BOX64_CACHE="${'$'}work/box64" BOX64_TEMP_CACHE="${'$'}work/box64"
-                export WINEDEBUG=-all
+                export WINEDEBUG="${'$'}{ANDROIDPC_WINEBOOT_DEBUG:--all}"
                 export WINEDLLOVERRIDES="mscoree,mshtml,winemenubuilder.exe="
                 boot_code=0
                 /usr/bin/timeout -k 2 175 "${'$'}3" "${'$'}4" wineboot -i >"${'$'}work/boot.log" 2>&1 || boot_code=${'$'}?
@@ -1657,6 +1676,7 @@ class WineManager(
                     exit 24
                 fi
                 echo PANVK_D3D11_WINEBOOT_OK
+                export WINEDEBUG=-all
                 ln -sfn / "${'$'}WINEPREFIX/dosdevices/z:"
                 win_work=${'$'}(printf 'Z:\\tmp\\%s' "${'$'}{work##*/}")
                 export WINEDLLOVERRIDES="dxgi,d3d11=n;mscoree,mshtml="
@@ -1717,6 +1737,7 @@ class WineManager(
                 File(scratch, "probe-dxvk.conf").writeText(if (disableVsync) "dxgi.syncInterval = 0\n" else "")
                 probeEnv.keys.removeAll { it.startsWith("DXVK_") }
                 probeEnv["ANDROIDPC_DXVK_DEVICE"] = deviceName
+                if (traceWineBoot) probeEnv["ANDROIDPC_WINEBOOT_DEBUG"] = "-all,err+all,trace+wineboot,warn+service"
                 args.addAll(listOf("dxvk", dxvk.box64, dxvk.wine, dxvk.wineserver))
             }
             if (dxvk == null) {

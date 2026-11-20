@@ -451,6 +451,15 @@ y tiene un límite en PRoot de 5 minutos para refrescar índices o 15
 para instalar. Los límites deben comprobarse con la siguiente ejecución
 en dispositivo. [Códigos de GNU timeout](https://manpages.ubuntu.com/manpages/noble/man1/timeout.1.html)
 
+El Pixel 8 completó el runtime y enumeró Mali-G715 MC7 por PanVK-kbase
+en PRoot. La inicialización del prefijo temporal agotó los 175 segundos
+de `wineboot -i`, con avisos de Box64 sobre bibliotecas nativas de D-Bus
+y GStreamer. La preparación QA de ese modelo instala
+`libdbus-1-3:arm64` y `libgstreamer-plugins-base1.0-0:arm64`.
+El informe separa la inicialización de Wine de las comprobaciones de
+presentación y conserva un extracto de `wineboot`. Queda pendiente
+confirmar si estas dependencias permiten pasar a DXVK.
+
 ## Criterios de aceptación
 
 - [x] La build QA compila Kotlin + C/NDK en Windows sin errores.
