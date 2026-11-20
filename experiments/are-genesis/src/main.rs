@@ -1,3 +1,4 @@
+mod androidpc;
 mod core;
 mod environment;
 mod experiment;
@@ -44,6 +45,11 @@ enum Adapter {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Analiza resultados de instrumentación de AndroidPC.
+    Androidpc {
+        #[command(subcommand)]
+        command: androidpc::Command,
+    },
     /// Consulta local de capacidades.
     Discover,
     /// Verifica y muestra el checkpoint activo.
@@ -134,6 +140,10 @@ fn main() {
 }
 
 fn execute(cli: Cli) -> Result<Value> {
+    if let Action::Androidpc { command } = cli.command {
+        let state = cli.state.map_or_else(default_state, Ok)?;
+        return androidpc::execute(command, &state);
+    }
     let environment = match cli.adapter {
         Adapter::Local => LocalEnvironment.discover(),
         Adapter::Simulated => SimulatedEnvironment.discover(),
@@ -150,7 +160,7 @@ fn execute(cli: Cli) -> Result<Value> {
     let state = cli.state.map_or_else(default_state, Ok)?;
     let mut core = Core::open(&state, environment, cancelled)?;
     match cli.command {
-        Action::Discover => unreachable!(),
+        Action::Discover | Action::Androidpc { .. } => unreachable!(),
         Action::Status => Ok(core.status()),
         Action::Adapt { goal, options } => {
             core.adapt(&goal, &mut options.connect()?, options.attempts, None)

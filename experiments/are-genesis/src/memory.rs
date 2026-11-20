@@ -112,8 +112,59 @@ impl Memory {
                 id INTEGER PRIMARY KEY, profile TEXT NOT NULL, report TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS experiments_by_profile ON experiments(profile, id DESC);
+            CREATE TABLE IF NOT EXISTS androidpc_runs (
+                id TEXT PRIMARY KEY NOT NULL, hardware_profile TEXT, qa_build TEXT,
+                reference_eligible INTEGER NOT NULL, imported_ms INTEGER NOT NULL,
+                report TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS androidpc_references
+                ON androidpc_runs(hardware_profile, qa_build, imported_ms DESC)
+                WHERE reference_eligible = 1;
         ")?;
         Ok(Self { db, _lock: lock })
+    }
+
+    pub fn record_androidpc(
+        &self,
+        id: &str,
+        profile: Option<&str>,
+        qa_build: Option<&str>,
+        reference_eligible: bool,
+        imported_ms: u64,
+        report: &impl Serialize,
+    ) -> Result<bool> {
+        let rows = self.db.execute(
+            "INSERT INTO androidpc_runs(id, hardware_profile, qa_build, reference_eligible, imported_ms, report)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(id) DO NOTHING",
+            params![id, profile, qa_build, reference_eligible, i64::try_from(imported_ms)?, serde_json::to_string(report)?],
+        )?;
+        Ok(rows == 1)
+    }
+
+    pub fn androidpc_history(&self, limit: u16) -> Result<Vec<serde_json::Value>> {
+        let mut query = self
+            .db
+            .prepare("SELECT report FROM androidpc_runs ORDER BY imported_ms DESC, id LIMIT ?1")?;
+        query
+            .query_map([limit], |row| row.get::<_, String>(0))?
+            .map(|report| Ok(serde_json::from_str(&report?)?))
+            .collect()
+    }
+
+    pub fn androidpc_reference_payloads(
+        &self,
+        profile: &str,
+        build: &str,
+        exclude: &str,
+    ) -> Result<Vec<String>> {
+        let mut query = self.db.prepare(
+            "SELECT report FROM androidpc_runs
+             WHERE hardware_profile = ?1 AND qa_build = ?2 AND id != ?3 AND reference_eligible = 1
+             ORDER BY imported_ms DESC, id LIMIT 50",
+        )?;
+        Ok(query
+            .query_map([profile, build, exclude], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     pub fn checkpoint(&self, profile: &str) -> Result<Checkpoint> {

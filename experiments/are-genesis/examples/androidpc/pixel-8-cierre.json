@@ -1,0 +1,38 @@
+{
+  "new_record": true,
+  "next": {
+    "action": "collect_full_run_log",
+    "stage": "android_vulkan",
+    "try_reference_driver_first": null
+  },
+  "prior_device_references": [],
+  "record_requested": true,
+  "report": {
+    "android_api": null,
+    "android_gpu": null,
+    "captures": [],
+    "d3d_adapter_matches_guest": false,
+    "dxvk": "3.0.2",
+    "framebuffer_pass_marker": false,
+    "guest_gpu": null,
+    "hardware_profile": null,
+    "id": "8f6f91800420735c518727ecb890fb35fa12273ea377189fb4118a9e503d8aeb",
+    "model": null,
+    "native_vulkan_control_changed": false,
+    "qa_build": null,
+    "reference_eligible": false,
+    "smoke_pass_marker": true,
+    "source": "excerpt",
+    "stages": {
+      "android_vulkan": "unobserved",
+      "d3d11_present_calls": "unobserved",
+      "d3d11_readback": "unobserved",
+      "proot_vulkan": "unobserved",
+      "runtime_setup": "unobserved",
+      "wine_prefix": "unobserved",
+      "xvfb_presentation": "passed"
+    },
+    "tagged_session": false
+  },
+  "schema": 1
+}

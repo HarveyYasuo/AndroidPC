@@ -1,0 +1,712 @@
+//! AndroidPC QA evidence adapter. It reads existing observations and never starts a test or installs a driver.
+use crate::memory::{Memory, hash, now_ms};
+use anyhow::{Context, Result, ensure};
+use clap::{Subcommand, ValueEnum};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs::File,
+    io::{self, Read},
+    path::{Path, PathBuf},
+};
+
+const TAG: &str = "AndroidPC-TestLab:";
+const MAX_LOG: u64 = 8 * 1024 * 1024;
+const GREEN: &str = "#00ff00";
+const MAGENTA: &str = "#ff00ff";
+
+#[derive(Subcommand)]
+pub enum Command {
+    /// Lee una ejecución del log y elige qué comprobar a continuación.
+    Assess {
+        /// Logcat de instrumentación con -v threadtime, o - para stdin.
+        log: PathBuf,
+        #[arg(long, value_enum, default_value_t = Origin::Excerpt)]
+        source: Origin,
+        /// Identificador Git o SHA-256 del par de APK de QA, declarado por el operador.
+        #[arg(long)]
+        build: Option<String>,
+        /// Guarda solo el informe, con deduplicación por ejecución.
+        #[arg(long)]
+        record: bool,
+    },
+    /// Muestra los informes locales registrados.
+    History {
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u16).range(1..=100))]
+        limit: u16,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    Firebase,
+    Adb,
+    Excerpt,
+    Simulated,
+}
+
+impl Origin {
+    fn declared_physical(self) -> bool {
+        matches!(self, Self::Firebase | Self::Adb)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    #[default]
+    Unobserved,
+    Passed,
+    Failed,
+    Conflicting,
+}
+
+impl State {
+    fn observe(&mut self, passed: bool) {
+        *self = match (*self, passed) {
+            (Self::Unobserved | Self::Passed, true) => Self::Passed,
+            (Self::Unobserved | Self::Failed, false) => Self::Failed,
+            _ => Self::Conflicting,
+        };
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Stages {
+    android_vulkan: State,
+    runtime_setup: State,
+    proot_vulkan: State,
+    wine_prefix: State,
+    d3d11_readback: State,
+    d3d11_present_calls: State,
+    xvfb_presentation: State,
+}
+
+impl Stages {
+    fn ordered(&self) -> [(&'static str, State); 7] {
+        [
+            ("android_vulkan", self.android_vulkan),
+            ("runtime_setup", self.runtime_setup),
+            ("proot_vulkan", self.proot_vulkan),
+            ("wine_prefix", self.wine_prefix),
+            ("d3d11_readback", self.d3d11_readback),
+            ("d3d11_present_calls", self.d3d11_present_calls),
+            ("xvfb_presentation", self.xvfb_presentation),
+        ]
+    }
+
+    fn complete(&self) -> bool {
+        self.ordered()
+            .iter()
+            .all(|(_, state)| *state == State::Passed)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct AndroidGpu {
+    name: String,
+    vendor_id: u32,
+    device_id: u32,
+    vulkan_api: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct GuestGpu {
+    renderer: String,
+    driver: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Capture {
+    color: String,
+    window_exact: bool,
+    root_exact: bool,
+}
+
+#[derive(PartialEq, Eq)]
+struct D3dAdapter {
+    name: String,
+    vendor: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Report {
+    id: String,
+    source: Origin,
+    qa_build: Option<String>,
+    model: Option<String>,
+    android_api: Option<u16>,
+    hardware_profile: Option<String>,
+    tagged_session: bool,
+    android_gpu: Option<AndroidGpu>,
+    guest_gpu: Option<GuestGpu>,
+    dxvk: Option<String>,
+    d3d_adapter_matches_guest: bool,
+    stages: Stages,
+    captures: Vec<Capture>,
+    native_vulkan_control_changed: bool,
+    smoke_pass_marker: bool,
+    framebuffer_pass_marker: bool,
+    reference_eligible: bool,
+}
+
+pub fn execute(command: Command, directory: &Path) -> Result<Value> {
+    match command {
+        Command::Assess {
+            log,
+            source,
+            build,
+            record,
+        } => {
+            let build = validate_build(build)?;
+            let report = parse(&read_log(&log)?, source, build)?;
+            let memory = Memory::open(directory)?;
+            let references = known_references(&memory, &report)?;
+            let action = next_action(&report, &references);
+            let recorded = if record {
+                memory.record_androidpc(
+                    &report.id,
+                    report.hardware_profile.as_deref(),
+                    report.qa_build.as_deref(),
+                    report.reference_eligible,
+                    now_ms(),
+                    &report,
+                )?
+            } else {
+                false
+            };
+            Ok(json!({
+                "schema": 1, "report": report, "record_requested": record, "new_record": recorded,
+                "next": action, "prior_device_references": references,
+            }))
+        }
+        Command::History { limit } => {
+            let memory = Memory::open(directory)?;
+            Ok(serde_json::to_value(memory.androidpc_history(limit)?)?)
+        }
+    }
+}
+
+fn validate_build(value: Option<String>) -> Result<Option<String>> {
+    if let Some(value) = value {
+        ensure!(
+            (7..=64).contains(&value.len()) && value.bytes().all(|ch| ch.is_ascii_hexdigit()),
+            "el identificador de build debe tener entre 7 y 64 caracteres hexadecimales"
+        );
+        Ok(Some(value.to_ascii_lowercase()))
+    } else {
+        Ok(None)
+    }
+}
+
+fn read_log(path: &Path) -> Result<String> {
+    let reader: Box<dyn Read> = if path == Path::new("-") {
+        Box::new(io::stdin().lock())
+    } else {
+        Box::new(File::open(path).context("no se pudo abrir el log AndroidPC")?)
+    };
+    let mut bytes = Vec::new();
+    reader.take(MAX_LOG + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_LOG,
+        "el log supera 8 MiB; exporta solo AndroidPC-TestLab"
+    );
+    // Logcat is UTF-8. Lossy decoding leaves typed markers intact if an unrelated line is damaged.
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[derive(Clone, Copy)]
+struct Message<'a> {
+    pid: Option<u32>,
+    raw: &'a str,
+    body: &'a str,
+}
+
+fn tagged(line: &str) -> Option<Message<'_>> {
+    let (prefix, body) = line.split_once(TAG)?;
+    let mut fields = prefix.split_whitespace().rev();
+    // threadtime closes its prefix with PID TID PRIORITY before the tag.
+    if !matches!(fields.next()?, "V" | "D" | "I" | "W" | "E" | "F") {
+        return None;
+    }
+    fields.next()?.parse::<u32>().ok()?;
+    let pid = fields.next()?.parse().ok()?;
+    Some(Message {
+        pid: Some(pid),
+        raw: line,
+        body: body.trim(),
+    })
+}
+
+fn start(message: &str) -> Option<(String, u16)> {
+    let (model, api) = message
+        .strip_prefix("Dispositivo ")?
+        .rsplit_once(", API ")?;
+    let api = api.parse::<u16>().ok().filter(|api| *api > 0)?;
+    Some((technical_text(model)?, api))
+}
+
+fn messages(text: &str, source: Origin) -> Result<(Vec<Message<'_>>, bool)> {
+    let mut entries: Vec<_> = text.lines().filter_map(tagged).collect();
+    if entries.is_empty() && !source.declared_physical() {
+        entries = text
+            .lines()
+            .map(|line| Message {
+                pid: None,
+                raw: line,
+                body: line.trim(),
+            })
+            .collect();
+    }
+    ensure!(
+        !entries.is_empty(),
+        "faltan líneas del tag AndroidPC-TestLab en formato threadtime; usa --source excerpt para extractos planos"
+    );
+    if let Some(index) = entries
+        .iter()
+        .rposition(|entry| start(entry.body).is_some())
+    {
+        let pid = entries[index].pid;
+        return Ok((
+            entries[index..]
+                .iter()
+                .copied()
+                .filter(|entry| entry.pid == pid)
+                .collect(),
+            pid.is_some(),
+        ));
+    }
+    let pid = entries[0].pid;
+    ensure!(
+        entries.iter().all(|entry| entry.pid == pid),
+        "el log no tiene encabezado de ejecución y mezcla varios PID"
+    );
+    Ok((entries, false))
+}
+
+fn parse(text: &str, source: Origin, build: Option<String>) -> Result<Report> {
+    let (messages, tagged_session) = messages(text, source)?;
+    let (model, api) = start(messages[0].body).unzip();
+    let header = format!("{source:?}|{}", build.as_deref().unwrap_or_default());
+    let mut digest_input = header;
+    for message in &messages {
+        digest_input.push('\n');
+        digest_input.push_str(message.raw);
+    }
+    let mut report = Report {
+        id: hash(&digest_input),
+        source,
+        qa_build: build,
+        model,
+        android_api: api,
+        hardware_profile: None,
+        tagged_session,
+        android_gpu: None,
+        guest_gpu: None,
+        dxvk: None,
+        d3d_adapter_matches_guest: false,
+        stages: Stages::default(),
+        captures: Vec::new(),
+        native_vulkan_control_changed: false,
+        smoke_pass_marker: false,
+        framebuffer_pass_marker: false,
+        reference_eligible: false,
+    };
+    let mut adapter = None;
+    let mut green = false;
+    let mut magenta = false;
+    let mut saw_marker = false;
+    for entry in messages {
+        let message = entry.body;
+        if let Some(raw) = host_line(message) {
+            saw_marker = true;
+            if let Some(gpu) = host_gpu(raw) {
+                report.stages.android_vulkan.observe(true);
+                if report
+                    .android_gpu
+                    .as_ref()
+                    .is_some_and(|current| *current != gpu)
+                {
+                    report.stages.android_vulkan = State::Conflicting;
+                }
+                report.android_gpu = Some(gpu);
+            } else {
+                report.stages.android_vulkan.observe(false);
+            }
+            continue;
+        }
+        if message == "3/4 Runtime preparado con el instalador de AndroidPC" {
+            report.stages.runtime_setup.observe(true);
+            saw_marker = true;
+        } else if message.starts_with("[RUNTIME-SETUP] Runtime incompleto.") {
+            report.stages.runtime_setup.observe(false);
+            saw_marker = true;
+        }
+
+        let diagnostic = message
+            .strip_prefix("[GPU-DIAG] ")
+            .or_else(|| message.strip_prefix("[PANVK] "));
+        if let Some(body) = diagnostic {
+            saw_marker = true;
+            if let Some(gpu) = proot_gpu(body) {
+                report.stages.proot_vulkan.observe(true);
+                if report
+                    .guest_gpu
+                    .as_ref()
+                    .is_some_and(|current| *current != gpu)
+                {
+                    report.stages.proot_vulkan = State::Conflicting;
+                }
+                report.guest_gpu = Some(gpu);
+            } else if body.ends_with(" verificada en PRoot.") || proot_probe_failed(body) {
+                report.stages.proot_vulkan.observe(false);
+            }
+            if let Some(result) = dxvk_version(body) {
+                if report
+                    .dxvk
+                    .as_ref()
+                    .is_some_and(|current| *current != result)
+                {
+                    report.stages.d3d11_readback = State::Conflicting;
+                }
+                report.dxvk = Some(result);
+            }
+            match body {
+                "PANVK_D3D11_WINEBOOT_OK" => report.stages.wine_prefix.observe(true),
+                "D3D11_READBACK rgb=#00ff00" => green = true,
+                "D3D11_READBACK rgb=#ff00ff" => magenta = true,
+                "D3D11_PRESENT_OK frames=16" => report.stages.d3d11_present_calls.observe(true),
+                "PANVK_D3D11_PIXELS_OK" => report.framebuffer_pass_marker = true,
+                _ => {
+                    if body.starts_with("Falló la inicialización del prefijo Wine: ") {
+                        report.stages.wine_prefix.observe(false);
+                    }
+                    if body.starts_with("RECHAZADO: Direct3D 11/DXVK (exit=25).")
+                        && body.contains("PANVK_D3D11_PIXEL_MISMATCH")
+                    {
+                        report.stages.xvfb_presentation.observe(false);
+                    }
+                    if body.starts_with("RECHAZADO: Direct3D 11/DXVK (exit=26).") {
+                        report.stages.d3d11_present_calls.observe(false);
+                    }
+                    if let Some(raw) = body.strip_prefix("D3D11_ADAPTER name=") {
+                        if let Some(observed) = d3d_adapter(raw) {
+                            if adapter.as_ref().is_some_and(|current| *current != observed) {
+                                report.stages.d3d11_readback = State::Conflicting;
+                            }
+                            adapter = Some(observed);
+                        } else {
+                            report.stages.d3d11_readback.observe(false);
+                        }
+                    }
+                }
+            }
+            if report.captures.len() < 8
+                && let Some(capture) = read_capture(body)
+            {
+                report.captures.push(capture);
+            }
+            if body.starts_with("vkcube (mismo ICD, modo inmediato, Xvfb separado): exit=0.")
+                && body.contains("PANVK_X11_FRAME_CHANGED")
+            {
+                report.native_vulkan_control_changed = true;
+            }
+        }
+        if message == "4/4 DXVK presentó 16 frames y Xvfb confirmó los dos colores" {
+            saw_marker = true;
+            report.smoke_pass_marker = true;
+            report.stages.xvfb_presentation.observe(true);
+        }
+    }
+    ensure!(
+        saw_marker,
+        "no se encontraron resultados gráficos de AndroidPC en la ejecución seleccionada"
+    );
+
+    if green && magenta {
+        report.stages.d3d11_readback.observe(true);
+    }
+    if report.framebuffer_pass_marker {
+        report.stages.xvfb_presentation.observe(true);
+    }
+
+    report.d3d_adapter_matches_guest =
+        report
+            .guest_gpu
+            .as_ref()
+            .zip(adapter.as_ref())
+            .is_some_and(|(guest, adapter)| {
+                guest.renderer.eq_ignore_ascii_case(&adapter.name)
+                    && report
+                        .android_gpu
+                        .as_ref()
+                        .is_none_or(|gpu| gpu.vendor_id == adapter.vendor)
+            });
+    if report.d3d_adapter_matches_guest && report.stages.d3d11_present_calls == State::Passed {
+        // The AndroidPC smoke script runs wineboot before launching the D3D11 executable.
+        report.stages.wine_prefix.observe(true);
+    }
+    if report.stages.android_vulkan == State::Passed
+        && let Some((gpu, sdk)) = report.android_gpu.as_ref().zip(api)
+    {
+        report.hardware_profile = Some(format!(
+            "{:08x}:{:08x}:{}:{}",
+            gpu.vendor_id, gpu.device_id, sdk, gpu.vulkan_api
+        ));
+    }
+
+    report.reference_eligible = report.source.declared_physical()
+        && report.tagged_session
+        && report.hardware_profile.is_some()
+        && report.qa_build.is_some()
+        && report.dxvk.is_some()
+        && report.d3d_adapter_matches_guest
+        && report.smoke_pass_marker
+        && report.framebuffer_pass_marker
+        && report.stages.complete();
+    Ok(report)
+}
+
+fn host_line(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("2/4 ")?;
+    let rest = rest.strip_prefix("Anuncios bloqueados. ").unwrap_or(rest);
+    rest.strip_prefix("Vulkan Android: ")
+}
+
+fn host_gpu(raw: &str) -> Option<AndroidGpu> {
+    let values = raw.strip_prefix("HARDWARE|")?.split('|');
+    let mut kind = None;
+    let mut name = None;
+    let mut vendor = None;
+    let mut device = None;
+    let mut api = None;
+    for (key, value) in values.filter_map(|item| item.split_once('=')) {
+        match key {
+            "type" => kind = Some(value),
+            "name" => name = technical_text(value),
+            "vendor" => vendor = integer(value),
+            "device" => device = integer(value),
+            "api" => api = version(value),
+            _ => {}
+        }
+    }
+    let name = name?;
+    if !matches!(kind, Some("1" | "2")) || software(&name) {
+        return None;
+    }
+    Some(AndroidGpu {
+        name,
+        vendor_id: vendor.filter(|id| *id > 0)?,
+        device_id: device.filter(|id| *id > 0)?,
+        vulkan_api: api?,
+    })
+}
+
+fn proot_gpu(raw: &str) -> Option<GuestGpu> {
+    let (driver, renderer) = raw
+        .strip_suffix(" verificada en PRoot.")?
+        .split_once(": ")?;
+    let driver = technical_text(driver)?;
+    let renderer = technical_text(renderer)?;
+    if software(&driver) || software(&renderer) {
+        return None;
+    }
+    Some(GuestGpu { driver, renderer })
+}
+
+fn proot_probe_failed(body: &str) -> bool {
+    body.strip_prefix("vulkaninfo (ICD predeterminado): exit=")
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|code| code.parse::<i32>().ok())
+        .is_some_and(|code| code != 0)
+}
+
+fn d3d_adapter(raw: &str) -> Option<D3dAdapter> {
+    let (name, data) = raw.split_once(" vendor=")?;
+    let (vendor, flags) = data.split_once(" flags=")?;
+    let (flags, _) = flags.split_once(" feature=")?;
+    let name = technical_text(name)?;
+    let vendor = integer(vendor)?;
+    if vendor == 0 || integer(flags)? & 2 != 0 || software(&name) {
+        return None;
+    }
+    Some(D3dAdapter { name, vendor })
+}
+
+fn dxvk_version(raw: &str) -> Option<String> {
+    if let Some(value) = raw
+        .strip_prefix("DXVK x64 activo (")
+        .and_then(|value| value.strip_suffix(")."))
+    {
+        return version(value);
+    }
+    let value = raw
+        .strip_prefix("info:")
+        .unwrap_or(raw)
+        .trim_start()
+        .strip_prefix("DXVK: ")?
+        .trim();
+    version(value.strip_prefix('v').unwrap_or(value))
+}
+
+fn read_capture(raw: &str) -> Option<Capture> {
+    let (color, rest) = raw
+        .strip_prefix("Captura X11: esperado=")?
+        .split_once(" ventana=")?;
+    let (window, root) = rest.split_once(" raíz=")?;
+    if !matches!(color, GREEN | MAGENTA) {
+        return None;
+    }
+    let exact = format!("25/25 (centro={color})");
+    Some(Capture {
+        color: color.into(),
+        window_exact: window == exact,
+        root_exact: root == exact,
+    })
+}
+
+fn technical_text(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()
+        && value.len() <= 100
+        && value.chars().all(|ch| {
+            ch.is_alphanumeric()
+                || matches!(
+                    ch,
+                    ' ' | '-' | '_' | '.' | '+' | '(' | ')' | '/' | '[' | ']'
+                )
+        }))
+    .then(|| value.to_owned())
+}
+
+fn software(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    [
+        "llvmpipe",
+        "lavapipe",
+        "swiftshader",
+        "softpipe",
+        "swrast",
+        "software",
+        "mesa cpu",
+    ]
+    .iter()
+    .any(|name| lower.contains(name))
+        || lower
+            .split(|ch: char| !ch.is_ascii_alphanumeric())
+            .any(|part| matches!(part, "warp" | "lvp"))
+}
+
+fn integer(value: &str) -> Option<u32> {
+    if let Some(hex) = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    {
+        u32::from_str_radix(hex, 16).ok()
+    } else {
+        value.parse().ok()
+    }
+}
+
+fn version(value: &str) -> Option<String> {
+    if value.len() > 32 {
+        return None;
+    }
+    let parts: Vec<_> = value.split('.').collect();
+    (parts.len() == 3 && parts.iter().all(|part| part.parse::<u16>().is_ok()))
+        .then(|| value.to_owned())
+}
+
+fn known_references(memory: &Memory, report: &Report) -> Result<Vec<Value>> {
+    let (Some(profile), Some(build)) = (&report.hardware_profile, &report.qa_build) else {
+        return Ok(Vec::new());
+    };
+    if !report.source.declared_physical() {
+        return Ok(Vec::new());
+    }
+    let mut references = Vec::new();
+    for payload in memory.androidpc_reference_payloads(profile, build, &report.id)? {
+        let prior: Report = serde_json::from_str(&payload)?;
+        if !prior.reference_eligible
+            || report
+                .guest_gpu
+                .as_ref()
+                .is_some_and(|guest| prior.guest_gpu.as_ref() != Some(guest))
+            || report
+                .dxvk
+                .as_ref()
+                .is_some_and(|version| prior.dxvk.as_ref() != Some(version))
+        {
+            continue;
+        }
+        references.push(json!({
+            "id": prior.id, "source": prior.source, "model": prior.model,
+            "driver": prior.guest_gpu.map(|gpu| gpu.driver), "dxvk": prior.dxvk,
+            "scope": "referencia para priorizar pruebas; valida la presentación en el teléfono evaluado",
+        }));
+        if references.len() == 5 {
+            break;
+        }
+    }
+    Ok(references)
+}
+
+fn next_action(report: &Report, references: &[Value]) -> Value {
+    let order = report.stages.ordered();
+    let unresolved = order
+        .iter()
+        .find(|(_, state)| *state == State::Conflicting)
+        .or_else(|| order.iter().find(|(_, state)| *state == State::Failed))
+        .or_else(|| order.iter().find(|(_, state)| *state == State::Unobserved));
+    let (stage, action) = match unresolved {
+        Some((stage, State::Conflicting)) => (*stage, "separate_conflicting_observations"),
+        Some((stage, State::Unobserved))
+            if report.smoke_pass_marker
+                || (!report.tagged_session && !report.captures.is_empty()) =>
+        {
+            (*stage, "collect_full_run_log")
+        }
+        Some((stage, State::Unobserved | State::Failed)) => (
+            *stage,
+            match *stage {
+                "android_vulkan" => "verify_android_hardware_vulkan",
+                "runtime_setup" => "verify_runtime_setup",
+                "proot_vulkan" => "verify_guest_hardware_vulkan",
+                "wine_prefix" => "verify_isolated_wineboot",
+                "d3d11_readback" | "d3d11_present_calls" => "run_d3d11_smoke",
+                _ => "inspect_xvfb_presentation",
+            },
+        ),
+        _ if report.reference_eligible => ("xvfb_presentation", "retain_verified_qa_result"),
+        _ if !report.d3d_adapter_matches_guest => {
+            ("d3d11_readback", "verify_dxvk_adapter_identity")
+        }
+        _ if report.dxvk.is_none() => ("d3d11_readback", "identify_dxvk_version"),
+        _ if !report.smoke_pass_marker => {
+            ("xvfb_presentation", "collect_instrumentation_completion")
+        }
+        _ if !report.framebuffer_pass_marker => ("xvfb_presentation", "collect_framebuffer_result"),
+        _ if !report.source.declared_physical() || !report.tagged_session => {
+            ("provenance", "collect_tagged_physical_run")
+        }
+        _ => ("provenance", "identify_qa_build"),
+    };
+    let candidate = references
+        .first()
+        .and_then(|row| row["driver"].as_str())
+        .filter(|driver| {
+            references
+                .iter()
+                .all(|row| row["driver"].as_str() == Some(*driver))
+        });
+    let priority_driver = if matches!(
+        action,
+        "verify_runtime_setup" | "verify_guest_hardware_vulkan"
+    ) {
+        candidate
+    } else {
+        None
+    };
+    json!({"stage": stage, "action": action, "try_reference_driver_first": priority_driver})
+}

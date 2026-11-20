@@ -1,0 +1,4 @@
+11-19 18:14:37.696 18792 18816 I AndroidPC-TestLab: [PANVK] DXVK x64 activo (3.0.2).
+11-19 18:18:28.013 18792 18819 I AndroidPC-TestLab: [GPU-DIAG] info: DXVK: v3.0.2
+11-19 18:18:28.014 18792 18819 I AndroidPC-TestLab: [GPU-DIAG] DXVK presentó 16 frames Direct3D 11 y Xvfb observó ambos colores.
+11-19 18:18:28.016 18792 18823 I AndroidPC-TestLab: 4/4 DXVK presentó 16 frames y Xvfb confirmó los dos colores

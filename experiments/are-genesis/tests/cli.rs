@@ -1,7 +1,7 @@
 use serde_json::Value;
 use std::{
     fs,
-    io::Read,
+    io::{Read, Write},
     net::TcpListener,
     path::Path,
     process::{Command, Stdio},
@@ -120,4 +120,318 @@ fn simulated_profile_has_separate_state() {
     let status = cli(dir.path(), &["--adapter", "simulated", "status"]);
     assert_eq!(status["profile"], fake["profile"]);
     assert_eq!(status["effective_module"], "baseline");
+}
+
+const QA_BUILD: &str = "abb01f1";
+const HOST: &str = "2/4 Anuncios bloqueados. Vulkan Android: HARDWARE|name=Adreno (TM) 730|type=1|api=1.1.128|vendor=20803|device=117637122|queue=0";
+const GUEST: &str =
+    "[GPU-DIAG] DD-Turnip Linux v0.8.0: Turnip Adreno (TM) 725 verificada en PRoot.";
+const D3D: &str =
+    "[GPU-DIAG] D3D11_ADAPTER name=Turnip Adreno (TM) 725 vendor=0x5143 flags=0x0 feature=0xb000";
+const COMPLETE: &str = "4/4 DXVK presentó 16 frames y Xvfb confirmó los dos colores";
+const ROOT_PIXELS: &str = "[GPU-DIAG] PANVK_D3D11_PIXELS_OK";
+const PRESENT: &str = "[GPU-DIAG] D3D11_PRESENT_OK frames=16";
+const MISMATCH: &str = "[GPU-DIAG] RECHAZADO: Direct3D 11/DXVK (exit=25). PANVK_D3D11_PIXEL_MISMATCH observed=#000000 confirmed=none";
+const NATIVE_CONTROL: &str =
+    "[GPU-DIAG] vkcube (mismo ICD, modo inmediato, Xvfb separado): exit=0. PANVK_X11_FRAME_CHANGED";
+
+fn threadtime(pid: u32, messages: &[&str]) -> String {
+    messages
+        .iter()
+        .enumerate()
+        .map(|(index, message)| {
+            format!(
+                "11-20 13:20:00.{:03} {pid} 331 I AndroidPC-TestLab: {message}\n",
+                index
+            )
+        })
+        .collect()
+}
+
+fn tagged_success(pid: u32) -> String {
+    // Synthetic, including the explicit QA markers emitted by the AndroidPC runner.
+    threadtime(
+        pid,
+        &[
+            "Dispositivo CPH2415, API 34",
+            HOST,
+            "3/4 Runtime preparado con el instalador de AndroidPC",
+            GUEST,
+            "[GPU-DIAG] info: DXVK: v3.0.2",
+            D3D,
+            "[GPU-DIAG] D3D11_READBACK rgb=#00ff00",
+            "[GPU-DIAG] D3D11_READBACK rgb=#ff00ff",
+            PRESENT,
+            ROOT_PIXELS,
+            COMPLETE,
+        ],
+    )
+}
+
+fn assessment(dir: &Path, file: &Path, source: &str, build: &str, record: bool) -> Value {
+    let mut args = vec![
+        "androidpc",
+        "assess",
+        file.to_str().unwrap(),
+        "--source",
+        source,
+        "--build",
+        build,
+    ];
+    if record {
+        args.push("--record");
+    }
+    cli(dir, &args)
+}
+
+#[test]
+fn androidpc_reuses_an_exact_physical_reference_as_guidance_only() {
+    let dir = tempdir().unwrap();
+    let log = dir.path().join("qa.log");
+    fs::write(&log, tagged_success(100)).unwrap();
+    let first = assessment(dir.path(), &log, "firebase", QA_BUILD, true);
+    assert_eq!(first["report"]["reference_eligible"], true);
+    assert_eq!(first["report"]["d3d_adapter_matches_guest"], true);
+    assert_eq!(
+        first["report"]["hardware_profile"],
+        "00005143:07030002:34:1.1.128"
+    );
+    assert_eq!(first["new_record"], true);
+    assert_eq!(
+        assessment(dir.path(), &log, "firebase", QA_BUILD, true)["new_record"],
+        false
+    );
+
+    // The display name is different. Only the numeric device ID and runtime metadata drive comparison.
+    fs::write(
+        &log,
+        threadtime(
+            101,
+            &[
+                "Dispositivo Nuevo 10T, API 34",
+                &HOST.replace("Adreno (TM) 730", "GPU del equipo"),
+            ],
+        ),
+    )
+    .unwrap();
+    let current = assessment(dir.path(), &log, "adb", QA_BUILD, false);
+    assert_eq!(current["report"]["reference_eligible"], false);
+    assert_eq!(current["next"]["action"], "verify_runtime_setup");
+    assert_eq!(
+        current["next"]["try_reference_driver_first"],
+        "DD-Turnip Linux v0.8.0"
+    );
+    assert_eq!(
+        current["prior_device_references"][0]["id"],
+        first["report"]["id"]
+    );
+
+    let other_build = assessment(dir.path(), &log, "adb", "abcdef0", false);
+    assert_eq!(
+        other_build["prior_device_references"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    for host in [
+        HOST.replace("117637122", "117637123"),
+        HOST.replace("1.1.128", "1.1.129"),
+    ] {
+        fs::write(
+            &log,
+            threadtime(102, &["Dispositivo CPH2415, API 34", &host]),
+        )
+        .unwrap();
+        let mismatch = assessment(dir.path(), &log, "firebase", QA_BUILD, false);
+        assert!(
+            mismatch["prior_device_references"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+    fs::write(
+        &log,
+        threadtime(
+            101,
+            &[
+                "Dispositivo Nuevo 10T, API 34",
+                HOST,
+                "[GPU-DIAG] Otra versión: Turnip Adreno (TM) 725 verificada en PRoot.",
+            ],
+        ),
+    )
+    .unwrap();
+    assert!(
+        assessment(dir.path(), &log, "adb", QA_BUILD, false)["prior_device_references"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        cli(dir.path(), &["androidpc", "history"])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn androidpc_scopes_an_interleaved_log_to_the_latest_instrumentation_run() {
+    let dir = tempdir().unwrap();
+    let log = dir.path().join("interleaved.log");
+    let mut input = tagged_success(300);
+    input.push_str(&threadtime(
+        301,
+        &[
+            "Dispositivo CPH2449, API 34",
+            PRESENT,
+            MISMATCH,
+            NATIVE_CONTROL,
+        ],
+    ));
+    input.push_str(&threadtime(300, &[ROOT_PIXELS, COMPLETE]));
+    fs::write(&log, input).unwrap();
+    let output = assessment(dir.path(), &log, "firebase", QA_BUILD, false);
+    assert_eq!(output["report"]["model"], "CPH2449");
+    assert_eq!(output["report"]["stages"]["android_vulkan"], "unobserved");
+    assert_eq!(output["report"]["stages"]["xvfb_presentation"], "failed");
+    assert_eq!(output["report"]["native_vulkan_control_changed"], true);
+    assert_eq!(output["report"]["reference_eligible"], false);
+    assert_eq!(output["next"]["action"], "inspect_xvfb_presentation");
+}
+
+#[test]
+fn androidpc_captures_are_auxiliary_and_simulation_is_never_a_physical_reference() {
+    let dir = tempdir().unwrap();
+    let log = dir.path().join("excerpt.log");
+    fs::write(&log, "[GPU-DIAG] Captura X11: esperado=#00ff00 ventana=25/25 (centro=#00ff00) raíz=25/25 (centro=#00ff00)\n[GPU-DIAG] Captura X11: esperado=#ff00ff ventana=25/25 (centro=#ff00ff) raíz=25/25 (centro=#ff00ff)\n").unwrap();
+    let excerpt = assessment(dir.path(), &log, "excerpt", QA_BUILD, true);
+    assert_eq!(excerpt["report"]["captures"][1]["root_exact"], true);
+    assert_eq!(
+        excerpt["report"]["stages"]["xvfb_presentation"],
+        "unobserved"
+    );
+    assert_eq!(excerpt["report"]["reference_eligible"], false);
+    assert_eq!(excerpt["next"]["action"], "collect_full_run_log");
+    fs::write(&log, tagged_success(300)).unwrap();
+    let simulated = assessment(dir.path(), &log, "simulated", QA_BUILD, true);
+    assert_eq!(simulated["report"]["stages"]["xvfb_presentation"], "passed");
+    assert_eq!(simulated["report"]["reference_eligible"], false);
+    fs::write(
+        &log,
+        threadtime(201, &["Dispositivo CPH2415, API 34", HOST]),
+    )
+    .unwrap();
+    assert!(
+        assessment(dir.path(), &log, "firebase", QA_BUILD, false)["prior_device_references"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn androidpc_blocks_conflicting_evidence_and_device_vendor_mismatch() {
+    let dir = tempdir().unwrap();
+    let log = dir.path().join("bad-evidence.log");
+    let wrong_vendor = tagged_success(100).replace("vendor=0x5143 flags=", "vendor=0x13b5 flags=");
+    fs::write(&log, wrong_vendor).unwrap();
+    let output = assessment(dir.path(), &log, "firebase", QA_BUILD, false);
+    assert_eq!(output["report"]["d3d_adapter_matches_guest"], false);
+    assert_eq!(output["report"]["reference_eligible"], false);
+    let conflict = tagged_success(100) + &threadtime(100, &[MISMATCH]);
+    fs::write(&log, conflict).unwrap();
+    let output = assessment(dir.path(), &log, "firebase", QA_BUILD, false);
+    assert_eq!(
+        output["report"]["stages"]["xvfb_presentation"],
+        "conflicting"
+    );
+    assert_eq!(
+        output["next"]["action"],
+        "separate_conflicting_observations"
+    );
+    let software = tagged_success(100).replace("name=Adreno (TM) 730", "name=SwiftShader");
+    fs::write(&log, software).unwrap();
+    let output = assessment(dir.path(), &log, "firebase", QA_BUILD, false);
+    assert_eq!(output["report"]["stages"]["android_vulkan"], "failed");
+    assert_eq!(output["report"]["reference_eligible"], false);
+}
+
+#[test]
+fn androidpc_requires_session_provenance_and_exact_framebuffer_marker() {
+    let dir = tempdir().unwrap();
+    let log = dir.path().join("incomplete.log");
+    fs::write(
+        &log,
+        tagged_success(100)
+            .lines()
+            .filter(|line| !line.contains(ROOT_PIXELS))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    let missing_pixels = assessment(dir.path(), &log, "firebase", QA_BUILD, false);
+    assert_eq!(
+        missing_pixels["report"]["stages"]["xvfb_presentation"],
+        "passed"
+    );
+    assert_eq!(missing_pixels["report"]["reference_eligible"], false);
+    assert_eq!(
+        missing_pixels["next"]["action"],
+        "collect_framebuffer_result"
+    );
+    fs::write(
+        &log,
+        threadtime(100, &[HOST]).to_string() + &threadtime(200, &[MISMATCH]),
+    )
+    .unwrap();
+    let rejected = Command::new(env!("CARGO_BIN_EXE_are"))
+        .arg("--state")
+        .arg(dir.path())
+        .args([
+            "androidpc",
+            "assess",
+            log.to_str().unwrap(),
+            "--source",
+            "firebase",
+        ])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("mezcla varios PID"));
+}
+
+#[test]
+fn androidpc_reads_stdin_and_discards_unrelated_logs() {
+    let dir = tempdir().unwrap();
+    let mut process = Command::new(env!("CARGO_BIN_EXE_are"))
+        .arg("--state")
+        .arg(dir.path())
+        .args(["androidpc", "assess", "-", "--source", "adb"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = "11-20 13:20:00.111 100 331 I OtherTag: private fixture data\n".to_owned()
+        + &threadtime(100, &["Dispositivo CPH2415, API 34", HOST]);
+    process
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let result = process.wait_with_output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&result.stdout).contains("private fixture data"));
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["report"]["stages"]["android_vulkan"], "passed");
+    assert_eq!(report["new_record"], false);
 }

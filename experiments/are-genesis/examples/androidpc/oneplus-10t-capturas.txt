@@ -1,0 +1,2 @@
+11-20 10:45:54.061 24671 24934 I AndroidPC-TestLab: [GPU-DIAG] Captura X11: esperado=#00ff00 ventana=25/25 (centro=#00ff00) raíz=25/25 (centro=#00ff00)
+11-20 10:45:59.357 24671 24934 I AndroidPC-TestLab: [GPU-DIAG] Captura X11: esperado=#ff00ff ventana=25/25 (centro=#ff00ff) raíz=25/25 (centro=#ff00ff)

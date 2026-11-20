@@ -1,4 +1,4 @@
-# ARE Genesis 0.1.0
+# ARE Genesis
 
 ARE es un experimento independiente. El primer componente suma intensidades de una imagen de 8 bits. El agente puede elegir qué observar, generar una implementación Wasm y revisar su evaluación. El núcleo controla las pruebas y la activación.
 
@@ -69,7 +69,7 @@ cargo test --locked -- --test-threads=1
 
 Las pruebas automatizadas usan proveedor simulado o una API HTTP de prueba en loopback. Incluyen respuestas inválidas, WAT inválido, importaciones prohibidas, un bucle sin fin, resultados incorrectos, activación, reversión y recuperación tras matar el proceso durante una petición. Los ejemplos del directorio `examples/` identifican de forma explícita el proveedor y el entorno que los generaron.
 
-## Resultados observados
+## Resultados observados en ARE 0.1.0
 
 | Informe | Proveedor y entorno | Entrada | Mediana base | Mediana candidata | Resultado |
 | --- | --- | ---: | ---: | ---: | --- |
@@ -79,9 +79,38 @@ Las pruebas automatizadas usan proveedor simulado o una API HTTP de prueba en lo
 
 La ejecución real completó tres llamadas con 1 510 tokens reportados. La variante de DeepSeek redujo la mediana un 57,9%, ganó nueve de nueve rondas y usó 67 605 unidades de combustible frente a 114 680. El checkpoint se volvió a cargar en otro proceso. Una copia de la base de la sesión real también conservó la reversión al reiniciar. Cada fila se compara con su propia línea base, bajo su carga y su perfil.
 
-## Alcance para 0.2.0
+## Adaptador AndroidPC en ARE 0.2.0
 
-La prueba inicial usa solo el contrato de suma. Para extenderla, el núcleo puede recibir observaciones tipadas de adaptadores revisados por los desarrolladores.
+`androidpc assess` lee el Logcat de una instrumentación que ya se ejecutó y consulta el historial local. Identifica Vulkan de Android, preparación del runtime, Vulkan de PRoot, arranque del prefijo Wine, lectura de ambos colores en Direct3D 11, llamadas a `Present` y presentación efectiva en Xvfb. El resultado de `vkcube` y las capturas directas de X11 se registran como evidencia auxiliar.
+
+~~~powershell
+cd experiments/are-genesis
+cargo build --locked
+# Logcat completo descargado de Firebase. Usa el identificador real de los APK.
+.\target\debug\are.exe androidpc assess .\logcat.txt --source firebase --build abb01f1 --record
+.\target\debug\are.exe androidpc history
+# Analizar el log disponible de la instrumentación ya ejecutada por ADB.
+adb logcat -d -v threadtime -s 'AndroidPC-TestLab:I' '*:S' |
+  .\target\debug\are.exe androidpc assess - --source adb --build abb01f1
+~~~
+
+El adaptador usa el último encabezado `Dispositivo …, API …` y su PID. El análisis físico necesita el tag `AndroidPC-TestLab` en formato `threadtime`. Un recorte con varios PID y sin encabezado requiere separar los registros. `--source excerpt` permite analizar fragmentos, incluidos mensajes sin prefijo de Logcat. `--source simulated` identifica evidencia sintética. La procedencia física y el build son declaraciones del operador. El adaptador conserva los campos técnicos y la huella de la entrada seleccionada al usar `--record`.
+
+Una referencia exige una sesión con encabezado y resultado final del instrumento, señal explícita del framebuffer, todas las fases aprobadas y coincidencia entre el adaptador Direct3D, el dispositivo de PRoot y el proveedor Vulkan de Android. Las referencias se buscan por ID numérico de proveedor y chip, versión Vulkan de Android, nivel de API y mismo build de QA. Un ICD, nombre de GPU invitada o DXVK distinto descarta el caso anterior si la versión actual se conoce. La pantalla de un teléfono nuevo se confirma con su propia sonda. Cuando las referencias compatibles coinciden en el controlador, ARE puede sugerir probarlo primero.
+
+El siguiente paso aparece en `next`. Si hay una falla explícita, dirige la comprobación a esa fase. Si el registro disponible es un fragmento que ya contiene resultados finales o capturas, sugiere recuperar el Logcat completo de la misma prueba. El adaptador opera localmente con reglas verificables y conserva habilitado el proveedor del experimento Wasm en los comandos originales.
+
+### Validación disponible
+
+| Extracto real | Resultado del adaptador |
+| --- | --- |
+| [OnePlus 10T](examples/androidpc/oneplus-10t-capturas.txt) | Las capturas de ambos colores coinciden. Para registrar una referencia recupera la ejecución completa. |
+| [Pixel 8](examples/androidpc/pixel-8-cierre.txt) | Se observa el cierre exitoso. Faltan los pasos iniciales en el extracto. |
+| [OnePlus 11](examples/androidpc/oneplus-11-presentacion.txt) | Se detecta el rechazo de la presentación DXVK y el control positivo de `vkcube`. La siguiente comprobación se concentra en Xvfb. |
+
+Hay pruebas con sesiones sintéticas completas para comprobar la reutilización y la separación por chip, API, versión Vulkan y build. Las pruebas también cubren datos conflictivos, renderizadores de software, dispositivos con el mismo nombre, capturas auxiliares y registros con varios PID. Los fragmentos reales anteriores se conservaron sin completar campos ausentes.
+
+## Contratos para extender la integración
 
 | Adaptador | Contrato previsto |
 | --- | --- |
@@ -90,4 +119,4 @@ La prueba inicial usa solo el contrato de suma. Para extenderla, el núcleo pued
 | AndroidPC y otros motores | Toma un perfil de prueba permitido y devuelve versiones, códigos de resultado, tiempo y evidencia de presentación. Las operaciones autorizadas las define el núcleo y se ejecutan en QA. |
 | Cámara | Enumera combinaciones admitidas de tamaño, formato y frecuencia mediante la API del sistema. Una prueba de cámara requiere permiso explícito y devuelve métricas locales. |
 
-El primer paso para AndroidPC es conectar las pruebas existentes de Vulkan, PRoot, Wine/DXVK y presentación. Las observaciones podrán orientar qué probar en un teléfono nuevo. La selección de un perfil gráfico seguirá exigiendo evidencia funcional en el teléfono. Los adaptadores de Android y Linux requieren validación física. Conviene separar la compilación en un proceso de mínimos privilegios antes de ampliar el lenguaje permitido y medir la latencia del servicio con la verificación incluida.
+El próximo paso es emitir un resultado estructurado desde la instrumentación de QA y cubrir el primer dispositivo físico con una ejecución completa archivada. Los adaptadores de Android y Linux requieren validación física. Conviene separar la compilación de Wasm en un proceso de mínimos privilegios antes de ampliar el lenguaje permitido y medir la latencia del servicio con la verificación incluida.
