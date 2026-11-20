@@ -9,6 +9,42 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class HardwareGpuPolicyTest {
+    @Test fun routesTheA14MaliProfileToAnUnverifiedPanvkCandidate() {
+        val raw = "HARDWARE|name=Mali-G57 MC2|type=1|api=1.1.177|vendor=5045|device=2425552912|queue=0"
+        fun route(value: String = raw, sdk: Int = 34, assets: Boolean = true) = HardwareGpuPolicy.firebaseQaRoute(
+            sdk, "arm64-v8a", knownModel = false, hasReferenceAssets = assets, gpu = AndroidVulkanProbe.parse(value),
+        )
+
+        val candidate = route()
+        assertEquals(FirebaseQaRoute.PANVK_G57_CANDIDATE, candidate)
+        assertEquals("candidate_probe", candidate.mode)
+        assertEquals("panvk_g57_api34", candidate.reason)
+        assertEquals(FirebaseQaRoute.PROFILE_UNKNOWN, route(sdk = 35))
+        assertEquals(FirebaseQaRoute.ASSETS_MISSING, route(assets = false))
+        assertEquals(FirebaseQaRoute.PROFILE_UNKNOWN, route(value = raw.replace("2425552912", "2425552913")))
+        assertEquals(FirebaseQaRoute.PROFILE_UNKNOWN, route(value = raw.replace("1.1.177", "1.1.178")))
+    }
+
+    @Test fun requiresTheExactMaliG57AndPanvkInTheGuestBeforeRunningDxvk() {
+        val guest = """
+            GPU0:
+                vendorID = 0x13b5
+                deviceID = 0x90930010
+                deviceType = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+                deviceName = Mali-G57 MC2
+                driverID = DRIVER_ID_MESA_PANVK
+                driverName = panvk
+        """.trimIndent()
+        fun matches(raw: String, exit: Int = 0): Boolean = HardwareGpuPolicy.vulkan(raw, exit, requirePanvk = true)
+            ?.let(HardwareGpuPolicy::matchesFirebasePanvkG57Guest) == true
+
+        assertEquals(true, matches(guest))
+        assertEquals(false, matches(guest, exit = 1))
+        assertEquals(false, matches(guest.replace("0x90930010", "0x90930011")))
+        assertEquals(false, matches(guest.replace("DRIVER_ID_MESA_PANVK", "DRIVER_ID_ARM_PROPRIETARY")))
+        assertEquals(false, matches(guest.replace("Mali-G57 MC2", "llvmpipe")))
+    }
+
     @Test fun routesUnknownFirebaseHardwareWithoutRelyingOnItsModelName() {
         val probe = AndroidVulkanProbe.parse(
             "HARDWARE|name=Adreno (TM) 730|type=1|api=1.1.128|vendor=20803|device=117637122|queue=0",

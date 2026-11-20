@@ -136,6 +136,7 @@ struct D3dAdapter {
 enum QaMode {
     KnownModel,
     MatchingReference,
+    CandidateProbe,
     Discovery,
 }
 
@@ -145,6 +146,8 @@ enum QaReason {
     ApprovedModel,
     #[serde(rename = "turnip_730_api34")]
     Turnip730Api34,
+    #[serde(rename = "panvk_g57_api34")]
+    PanvkG57Api34,
     AbiUnsupported,
     AndroidVulkanUnconfirmed,
     NoMatchingReference,
@@ -167,12 +170,20 @@ struct QaRoute {
 
 impl QaRoute {
     fn matches_turnip_reference(&self) -> bool {
+        self.matches_vulkan_gpu(0x5143, 0x07030002, "1.1.128")
+    }
+
+    fn matches_panvk_candidate(&self) -> bool {
+        self.matches_vulkan_gpu(0x13b5, 0x90930010, "1.1.177")
+    }
+
+    fn matches_vulkan_gpu(&self, vendor: u32, device: u32, vulkan_api: &str) -> bool {
         self.abi.as_deref() == Some("arm64-v8a")
             && self.android_api == 34
             && self.hardware_vulkan
-            && self.vendor_id == Some(0x5143)
-            && self.device_id == Some(0x07030002)
-            && self.vulkan_api.as_deref() == Some("1.1.128")
+            && self.vendor_id == Some(vendor)
+            && self.device_id == Some(device)
+            && self.vulkan_api.as_deref() == Some(vulkan_api)
     }
 
     fn consistent_with(&self, report: &Report) -> bool {
@@ -212,6 +223,21 @@ impl QaRoute {
                         .as_deref()
                         .is_none_or(|version| version == "3.0.2")
             }
+            (QaMode::CandidateProbe, QaReason::PanvkG57Api34) => {
+                self.matches_panvk_candidate()
+                    && report
+                        .android_gpu
+                        .as_ref()
+                        .is_none_or(|gpu| gpu.name.eq_ignore_ascii_case("Mali-G57 MC2"))
+                    && report.guest_gpu.as_ref().is_none_or(|gpu| {
+                        gpu.driver == "PanVK-kbase del APK"
+                            && gpu.renderer.eq_ignore_ascii_case("Mali-G57 MC2")
+                    })
+                    && report
+                        .dxvk
+                        .as_deref()
+                        .is_none_or(|version| version == "3.0.2")
+            }
             (QaMode::Discovery, reason)
                 if !report.smoke_pass_marker
                     && !report.framebuffer_pass_marker
@@ -225,7 +251,9 @@ impl QaRoute {
                     QaReason::NoMatchingReference => {
                         native && self.hardware_vulkan && !self.matches_turnip_reference()
                     }
-                    QaReason::ReferenceAssetsMissing => self.matches_turnip_reference(),
+                    QaReason::ReferenceAssetsMissing => {
+                        self.matches_turnip_reference() || self.matches_panvk_candidate()
+                    }
                     _ => false,
                 }
             }
@@ -671,10 +699,12 @@ fn proot_gpu(raw: &str) -> Option<GuestGpu> {
 }
 
 fn proot_probe_failed(body: &str) -> bool {
-    body.strip_prefix("vulkaninfo (ICD predeterminado): exit=")
-        .and_then(|rest| rest.split_whitespace().next())
-        .and_then(|code| code.parse::<i32>().ok())
-        .is_some_and(|code| code != 0)
+    body.starts_with("PanVK G57 en PRoot rechazado: ")
+        || body
+            .strip_prefix("vulkaninfo (ICD predeterminado): exit=")
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|code| code.parse::<i32>().ok())
+            .is_some_and(|code| code != 0)
 }
 
 fn d3d_adapter(raw: &str) -> Option<D3dAdapter> {

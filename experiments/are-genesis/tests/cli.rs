@@ -528,3 +528,70 @@ fn androidpc_discovery_cannot_be_combined_with_a_smoke_pass() {
     assert_eq!(output["report"]["qa_route_invalid"], true);
     assert_eq!(output["report"]["reference_eligible"], false);
 }
+
+#[test]
+fn androidpc_distinguishes_an_a14_candidate_and_its_guest_vulkan_failure() {
+    let dir = tempdir().unwrap();
+    let log = dir.path().join("a14.log");
+    let route = format!(
+        "ARE_ANDROIDPC_ROUTE {}",
+        serde_json::json!({
+            "schema": 1, "mode": "candidate_probe", "reason": "panvk_g57_api34",
+            "abi": "arm64-v8a", "android_api": 34, "hardware_vulkan": true,
+            "vendor_id": 5045, "device_id": 2425552912_u32, "vulkan_api": "1.1.177",
+        })
+    );
+    let host = "2/4 Anuncios bloqueados. Vulkan Android: HARDWARE|name=Mali-G57 MC2|type=1|api=1.1.177|vendor=5045|device=2425552912|queue=0";
+    let base = threadtime(100, &["Dispositivo Galaxy A14 5G, API 34", host, &route]);
+    fs::write(&log, &base).unwrap();
+    let selected = assessment(dir.path(), &log, "firebase", QA_BUILD, false);
+    assert_eq!(selected["report"]["qa_route"]["mode"], "candidate_probe");
+    assert_eq!(selected["report"]["qa_route_invalid"], false);
+    assert_eq!(selected["report"]["reference_eligible"], false);
+
+    let rejected = base.clone()
+        + &threadtime(
+            100,
+            &[
+                "3/4 Runtime preparado con el instalador de AndroidPC",
+                "[GPU-DIAG] PanVK G57 en PRoot rechazado: vulkaninfo, exit=1",
+            ],
+        );
+    fs::write(&log, rejected).unwrap();
+    let result = assessment(dir.path(), &log, "firebase", QA_BUILD, false);
+    assert_eq!(result["report"]["stages"]["proot_vulkan"], "failed");
+    assert_eq!(
+        result["report"]["stages"]["xvfb_presentation"],
+        "unobserved"
+    );
+    assert_eq!(result["next"]["action"], "verify_guest_hardware_vulkan");
+
+    let complete = base
+        + &threadtime(
+            100,
+            &[
+                "3/4 Runtime preparado con el instalador de AndroidPC",
+                "[GPU-DIAG] PanVK-kbase del APK: Mali-G57 MC2 verificada en PRoot.",
+                "[GPU-DIAG] info: DXVK: v3.0.2",
+                "[GPU-DIAG] D3D11_ADAPTER name=Mali-G57 MC2 vendor=0x13b5 flags=0x0 feature=0xb000",
+                "[GPU-DIAG] D3D11_READBACK rgb=#00ff00",
+                "[GPU-DIAG] D3D11_READBACK rgb=#ff00ff",
+                PRESENT,
+                ROOT_PIXELS,
+                COMPLETE,
+            ],
+        );
+    fs::write(&log, &complete).unwrap();
+    assert_eq!(
+        assessment(dir.path(), &log, "firebase", QA_BUILD, false)["report"]["reference_eligible"],
+        true
+    );
+    fs::write(
+        &log,
+        complete.replace("\"device_id\":2425552912", "\"device_id\":2425552913"),
+    )
+    .unwrap();
+    let inconsistent = assessment(dir.path(), &log, "firebase", QA_BUILD, false);
+    assert_eq!(inconsistent["report"]["qa_route_invalid"], true);
+    assert_eq!(inconsistent["report"]["reference_eligible"], false);
+}

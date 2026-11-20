@@ -138,8 +138,10 @@ class FirebaseGraphicsTest {
                 HardwareGpuPolicy.matchesAdrenoChip(gpu.deviceName.orEmpty(), adrenoChip))
 
             val fromReference = route == FirebaseQaRoute.TURNIP_730_REFERENCE
-            val isolatedTurnip730 = useIsolatedDrivers && !interactiveAdb && (adrenoChip == 730 || fromReference)
-            if (isolatedTurnip730) assertTrue("Falta dxvk.bin en el APK de prueba.", "dxvk.bin" in firebaseAssets)
+            val panvkCandidate = route == FirebaseQaRoute.PANVK_G57_CANDIDATE
+            val pinnedDxvk = fromReference || panvkCandidate
+            val isolatedSmoke = useIsolatedDrivers && !interactiveAdb && (adrenoChip == 730 || pinnedDxvk)
+            if (isolatedSmoke) assertTrue("Falta dxvk.bin en el APK de prueba.", "dxvk.bin" in firebaseAssets)
             val container = (context.applicationContext as PCLauncherApplication).container
             if (useIsolatedDrivers) runBlocking {
                 val installer = container.runtimeKitInstaller
@@ -147,10 +149,10 @@ class FirebaseGraphicsTest {
                 if ("wine-android.bin" in firebaseAssets) {
                     cacheRuntimeAsset(installer, RuntimeSetupComponent.WINE_ANDROID, "wine-android.bin")
                 }
-                if (isolatedTurnip730) {
+                if (isolatedSmoke) {
                     val repository = container.engineRepository
                     val dxvk = checkNotNull(repository.latest(EngineKind.DXVK))
-                    if (fromReference) check(dxvk.version == "3.0.2") { "DXVK distinto al de la referencia Turnip 730" }
+                    if (pinnedDxvk) check(dxvk.version == "3.0.2") { "El sondeo aislado requiere DXVK 3.0.2" }
                     val installed = repository.observeInstalled().first()
                     if (installed.none { it.kind == dxvk.kind && it.version == dxvk.version }) {
                         cacheVerifiedArchive(
@@ -159,16 +161,16 @@ class FirebaseGraphicsTest {
                         )
                         repository.install(dxvk) { }
                     }
-                    if (fromReference) check(repository.observeInstalled().first().any {
+                    if (pinnedDxvk) check(repository.observeInstalled().first().any {
                         it.kind == dxvk.kind && it.version == dxvk.version && it.isActive
-                    }) { "DXVK de referencia no está activo" }
+                    }) { "DXVK 3.0.2 no está activo" }
                     log("[RUNTIME-SETUP] DXVK ${dxvk.version} preparado para el sondeo aislado.")
                 }
             }
             lateinit var engines: EnginesViewModel
             scenario.onActivity { activity ->
                 engines = ViewModelProvider(activity, EnginesViewModel.Factory)[EnginesViewModel::class.java]
-                if (isolatedTurnip730) engines.prepareRuntimeForIsolatedGpuProbe()
+                if (isolatedSmoke) engines.prepareRuntimeForIsolatedGpuProbe()
                 else engines.configureRuntimeAutomatically()
             }
             try {

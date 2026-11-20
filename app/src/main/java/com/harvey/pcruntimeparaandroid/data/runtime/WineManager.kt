@@ -1093,11 +1093,12 @@ class WineManager(
         val firebaseChip = if (firebaseQa) HardwareGpuPolicy.qaAdrenoChip(
             Build.VERSION.SDK_INT, Build.MANUFACTURER, Build.DEVICE, Build.MODEL, interactiveAdb = false,
         ) else null
+        val firebaseHost = if (firebaseQa && firebaseChip == null && Build.VERSION.SDK_INT == 34 &&
+            Build.MODEL != "Pixel 8") withContext(Dispatchers.IO) { AndroidVulkanProbe.probe() } else null
         val includeXwd = firebaseQa && (firebaseChip == 730 ||
-            (firebaseChip == null && Build.VERSION.SDK_INT == 34 && Build.MODEL != "Pixel 8" &&
-                withContext(Dispatchers.IO) { matchesFirebaseTurnip730Reference() }))
+            firebaseHost?.let(::matchesFirebaseTurnip730Reference) == true)
         val firebasePackages = when {
-            firebaseQa && Build.MODEL == "Pixel 8" -> {
+            firebaseQa && (Build.MODEL == "Pixel 8" || firebaseHost?.let(::matchesFirebasePanvkG57Candidate) == true) -> {
                 // GTK also brings in the native CUPS library that Box64 tries to load.
                 listOf("libdbus-1-3:arm64", "libgstreamer-plugins-base1.0-0:arm64", "libgtk-3-0t64:arm64")
             }
@@ -1400,7 +1401,7 @@ class WineManager(
             return@withContext withIsolatedQaGpu(openDriverAsset, env, interactiveAdb, onLog) { gpu, dependencies, panvk ->
                 verifyDxvkPresentation(
                     gpu, env, dependencies, tools, onLog, logTag = "[GPU-DIAG]",
-                    disableVsync = !panvk, firebasePixel = panvk,
+                    disableVsync = !panvk, firebasePanvk = panvk,
                 )
             }
         }
@@ -1425,8 +1426,12 @@ class WineManager(
             put("VK_LOADER_DRIVERS_DISABLE", "*lvp*,*lavapipe*,*swrast*")
         }
 
-    private fun matchesFirebaseTurnip730Reference(): Boolean = HardwareGpuPolicy.matchesFirebaseTurnip730Host(
-        Build.VERSION.SDK_INT, Build.SUPPORTED_ABIS.firstOrNull(), AndroidVulkanProbe.probe(),
+    private fun matchesFirebaseTurnip730Reference(gpu: AndroidVulkanResult): Boolean = HardwareGpuPolicy.matchesFirebaseTurnip730Host(
+        Build.VERSION.SDK_INT, Build.SUPPORTED_ABIS.firstOrNull(), gpu,
+    )
+
+    private fun matchesFirebasePanvkG57Candidate(gpu: AndroidVulkanResult): Boolean = HardwareGpuPolicy.matchesFirebasePanvkG57Host(
+        Build.VERSION.SDK_INT, Build.SUPPORTED_ABIS.firstOrNull(), gpu,
     )
 
     private suspend fun <T> withIsolatedQaGpu(
@@ -1445,9 +1450,11 @@ class WineManager(
             Build.VERSION.SDK_INT, Build.MANUFACTURER, Build.DEVICE, Build.MODEL, interactiveAdb,
         )
         val renderer = DeviceDetector(resolver.context).detect().gpu?.renderer.orEmpty()
-        val panvk = !interactiveAdb && Build.MODEL == "Pixel 8" && renderer.contains("Mali-G715", ignoreCase = true)
-        val useTurnipReference = !interactiveAdb && modelChip == null && Build.MODEL != "Pixel 8" &&
-            matchesFirebaseTurnip730Reference()
+        val firebaseHost = if (!interactiveAdb && modelChip == null && Build.MODEL != "Pixel 8")
+            AndroidVulkanProbe.probe() else null
+        val panvkG57 = firebaseHost?.let(::matchesFirebasePanvkG57Candidate) == true
+        val panvk = panvkG57 || (!interactiveAdb && Build.MODEL == "Pixel 8" && renderer.contains("Mali-G715", ignoreCase = true))
+        val useTurnipReference = firebaseHost?.let(::matchesFirebaseTurnip730Reference) == true
         val adrenoChip = modelChip ?: 730.takeIf { useTurnipReference }
         val turnip = adrenoChip != null && (HardwareGpuPolicy.matchesAdrenoChip(renderer, adrenoChip) ||
             (useTurnipReference && HardwareGpuPolicy.matchesAdrenoChip(renderer, 725)))
@@ -1499,24 +1506,34 @@ class WineManager(
             val (linkCode, linkOutput) = panvkProbeCommand(
                 listOf("/lib/ld-linux-aarch64.so.1", "--list", driver), env, dependencies, timeoutSeconds = 8,
             )
-            if (linkCode != 0) throw WineNotReadyException(
-                "$name, dependencias: " +
-                    HardwareGpuPolicy.failureSummary(HardwareGraphicsApi.VULKAN, linkOutput, linkCode),
-            )
+            if (linkCode != 0) {
+                val details = HardwareGpuPolicy.failureSummary(HardwareGraphicsApi.VULKAN, linkOutput, linkCode)
+                if (panvkG57) log("[GPU-DIAG] PanVK G57 en PRoot rechazado: dependencias glibc, $details")
+                throw WineNotReadyException("$name, dependencias: $details")
+            }
             log("[GPU-DIAG] $name: dependencias glibc resueltas.")
             val (code, output) = panvkProbeCommand(
                 listOf("/usr/bin/vulkaninfo", "--summary"),
                 env + ("VK_LOADER_DEBUG" to "error,warn,driver"), dependencies, timeoutSeconds = 15,
             )
-            val gpu = HardwareGpuPolicy.vulkan(output, code, requirePanvk = panvk)
-                ?.takeIf {
-                    if (panvk) Regex("""\bMali-G715\b""", RegexOption.IGNORE_CASE).containsMatchIn(it.deviceName)
-                    else if (useTurnipReference) HardwareGpuPolicy.matchesFirebaseTurnip730Guest(it)
-                    else adrenoChip != null && HardwareGpuPolicy.matchesQaTurnipChip(it, adrenoChip)
+            val detectedGpu = HardwareGpuPolicy.vulkan(output, code, requirePanvk = panvk)
+            val gpu = detectedGpu?.takeIf {
+                if (panvkG57) HardwareGpuPolicy.matchesFirebasePanvkG57Guest(it)
+                else if (panvk) Regex("""\bMali-G715\b""", RegexOption.IGNORE_CASE).containsMatchIn(it.deviceName)
+                else if (useTurnipReference) HardwareGpuPolicy.matchesFirebaseTurnip730Guest(it)
+                else adrenoChip != null && HardwareGpuPolicy.matchesQaTurnipChip(it, adrenoChip)
+            }
+            if (gpu == null) {
+                val details = HardwareGpuPolicy.failureSummary(HardwareGraphicsApi.VULKAN, output, code)
+                if (panvkG57) {
+                    val detected = detectedGpu?.let {
+                        " | vendor=${it.vulkanVendorId?.toString(16)} device=${it.vulkanDeviceId?.toString(16)} " +
+                            "driver=${it.vulkanDriverId}"
+                    }.orEmpty()
+                    log("[GPU-DIAG] PanVK G57 en PRoot rechazado: vulkaninfo, $details$detected")
                 }
-                ?: throw WineNotReadyException(
-                    "$name, vulkaninfo: " + HardwareGpuPolicy.failureSummary(HardwareGraphicsApi.VULKAN, output, code),
-                )
+                throw WineNotReadyException("$name, vulkaninfo: $details")
+            }
             log("[GPU-DIAG] $name: ${gpu.deviceName} verificada en PRoot.")
             if (adrenoChip != null && !HardwareGpuPolicy.matchesAdrenoChip(gpu.deviceName, adrenoChip)) {
                 log("[GPU-DIAG] Adreno $adrenoChip identificada por Turnip como ${gpu.deviceName} " +
@@ -1583,12 +1600,12 @@ class WineManager(
         log: (String) -> Unit,
         logTag: String = "[PANVK]",
         disableVsync: Boolean = false,
-        firebasePixel: Boolean = false,
+        firebasePanvk: Boolean = false,
     ): Boolean {
         if (disableVsync) log("$logTag Prueba Xvfb con dxgi.syncInterval = 0.")
         val (code, output) = probePanvkX11(
             env, dependencyDir, tools, log, gpu.deviceName,
-            disableVsync = disableVsync, firebasePixel = firebasePixel,
+            disableVsync = disableVsync, firebasePanvk = firebasePanvk,
             inspectColors = disableVsync && HardwareGpuPolicy.matchesQaTurnipChip(gpu, 730),
         )
         val bootFailure = output.lineSequence().firstOrNull { it.startsWith("PANVK_D3D11_WINEBOOT_FAILED ") }
@@ -1734,12 +1751,12 @@ class WineManager(
         log: (String) -> Unit,
         deviceName: String = "",
         disableVsync: Boolean = false,
-        firebasePixel: Boolean = false,
+        firebasePanvk: Boolean = false,
         inspectColors: Boolean = false,
     ): Pair<Int, String> {
         val tmp = File(resolver.runtimeDir, "tmp").apply { mkdirs() }
         val scratch = java.nio.file.Files.createTempDirectory(tmp.toPath(), "panvk-x11-").toFile()
-        val wineBootSeconds = if (firebasePixel) 300 else 175
+        val wineBootSeconds = if (firebasePanvk) 300 else 175
         // Reserve time for the two color holds without shortening the executable's startup budget.
         val dxvkRunSeconds = if (inspectColors) 41 else 31
         val dxvkTimeoutSeconds = wineBootSeconds + dxvkRunSeconds + 8
@@ -1904,7 +1921,7 @@ class WineManager(
                 probeEnv["ANDROIDPC_DXVK_DEVICE"] = deviceName
                 if (disableVsync) probeEnv["ANDROIDPC_X11_WINDOW_TRACE"] = "1"
                 if (inspectColors) probeEnv["ANDROIDPC_D3D11_INSPECT_COLORS"] = "1"
-                if (firebasePixel) probeEnv["ANDROIDPC_WINEBOOT_DEBUG"] = "-all,err+all,trace+wineboot,warn+service"
+                if (firebasePanvk) probeEnv["ANDROIDPC_WINEBOOT_DEBUG"] = "-all,err+all,trace+wineboot,warn+service"
                 args.addAll(listOf("dxvk", dxvk.box64, dxvk.wine, dxvk.wineserver))
             }
             if (dxvk == null) {
@@ -1941,7 +1958,7 @@ class WineManager(
                     val (code, output) = try {
                         panvkProbeCommand(args, probeEnv, dependencyDir, timeoutSeconds = dxvkTimeoutSeconds) { line ->
                             if (line == "PANVK_D3D11_WINEBOOT_OK") wineBooted.complete(Unit)
-                            if ((firebasePixel || inspectColors) && line.startsWith("PANVK_D3D11_WINEBOOT_START ")) {
+                            if ((firebasePanvk || inspectColors) && line.startsWith("PANVK_D3D11_WINEBOOT_START ")) {
                                 log("[GPU-DIAG] $line")
                             }
                             if (inspectColors) {

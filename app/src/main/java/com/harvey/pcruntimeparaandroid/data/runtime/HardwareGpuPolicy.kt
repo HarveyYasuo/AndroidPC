@@ -6,12 +6,13 @@ internal enum class HardwareGraphicsApi { VULKAN, OPENGL }
 internal enum class FirebaseQaRoute(val mode: String, val reason: String) {
     KNOWN_MODEL("known_model", "approved_model"),
     TURNIP_730_REFERENCE("matching_reference", "turnip_730_api34"),
+    PANVK_G57_CANDIDATE("candidate_probe", "panvk_g57_api34"),
     ABI_UNSUPPORTED("discovery", "abi_unsupported"),
     VULKAN_UNCONFIRMED("discovery", "android_vulkan_unconfirmed"),
     PROFILE_UNKNOWN("discovery", "no_matching_reference"),
     ASSETS_MISSING("discovery", "reference_assets_missing");
 
-    val runsDxvk: Boolean get() = this == KNOWN_MODEL || this == TURNIP_730_REFERENCE
+    val runsDxvk: Boolean get() = this == KNOWN_MODEL || this == TURNIP_730_REFERENCE || this == PANVK_G57_CANDIDATE
 }
 
 internal data class VerifiedHardwareGpu(
@@ -69,15 +70,28 @@ internal object HardwareGpuPolicy {
         primaryAbi == "arm64-v8a" && apiLevel == 34 && gpu.hardwareConfirmed &&
             gpu.apiVersion == "1.1.128" && gpu.vendorId == 0x5143u && gpu.deviceId == 0x07030002u
 
+    /** Observed Android profile for the A14 candidate. Guest presentation still needs its own test. */
+    fun matchesFirebasePanvkG57Host(apiLevel: Int, primaryAbi: String?, gpu: AndroidVulkanResult): Boolean =
+        primaryAbi == "arm64-v8a" && apiLevel == 34 && gpu.hardwareConfirmed &&
+            gpu.apiVersion == "1.1.177" && gpu.vendorId == 0x13b5u && gpu.deviceId == 0x90930010u &&
+            gpu.deviceName.equals("Mali-G57 MC2", ignoreCase = true)
+
+    fun matchesFirebasePanvkG57Guest(gpu: VerifiedHardwareGpu): Boolean =
+        gpu.api == HardwareGraphicsApi.VULKAN && gpu.vulkanVendorId == 0x13b5u &&
+            gpu.vulkanDeviceId == 0x90930010u && gpu.deviceName.equals("Mali-G57 MC2", ignoreCase = true) &&
+            gpu.vulkanDriverId in setOf("DRIVER_ID_MESA_PANVK", "VK_DRIVER_ID_MESA_PANVK")
+
     fun firebaseQaRoute(
         apiLevel: Int, primaryAbi: String?, knownModel: Boolean, hasReferenceAssets: Boolean, gpu: AndroidVulkanResult,
     ): FirebaseQaRoute = when {
         primaryAbi != "arm64-v8a" -> FirebaseQaRoute.ABI_UNSUPPORTED
         knownModel && apiLevel == 34 -> FirebaseQaRoute.KNOWN_MODEL
         !gpu.hardwareConfirmed -> FirebaseQaRoute.VULKAN_UNCONFIRMED
-        !matchesFirebaseTurnip730Host(apiLevel, primaryAbi, gpu) -> FirebaseQaRoute.PROFILE_UNKNOWN
-        !hasReferenceAssets -> FirebaseQaRoute.ASSETS_MISSING
-        else -> FirebaseQaRoute.TURNIP_730_REFERENCE
+        matchesFirebaseTurnip730Host(apiLevel, primaryAbi, gpu) ->
+            if (hasReferenceAssets) FirebaseQaRoute.TURNIP_730_REFERENCE else FirebaseQaRoute.ASSETS_MISSING
+        matchesFirebasePanvkG57Host(apiLevel, primaryAbi, gpu) ->
+            if (hasReferenceAssets) FirebaseQaRoute.PANVK_G57_CANDIDATE else FirebaseQaRoute.ASSETS_MISSING
+        else -> FirebaseQaRoute.PROFILE_UNKNOWN
     }
 
     fun matchesFirebaseTurnip730Guest(gpu: VerifiedHardwareGpu): Boolean =

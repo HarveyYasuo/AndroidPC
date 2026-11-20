@@ -120,9 +120,12 @@ Usa los APK de AndroidPC QA y de instrumentación preparados con los assets aisl
 | --- | --- |
 | `known_model` | Conserva la prueba existente de los modelos conocidos. |
 | `matching_reference` | Prueba el perfil del 10T en un teléfono de otro modelo cuando usa ARM64 nativo, API 34, Vulkan 1.1.128, proveedor `0x5143`, chip `0x07030002` y están presentes los archivos de QA. Prepara el runtime aislado y exige que PRoot vuelva a verificar Turnip y el chip antes de probar DXVK 3.0.2 y Xvfb. |
+| `candidate_probe` | Para la Mali‑G57 MC2 observada en el Galaxy A14 5G, comprueba ARM64 nativo, API 34, Vulkan 1.1.177, proveedor `0x13b5` y chip `0x90930010`. Prueba el PanVK glibc del APK y exige que PRoot enumere ese chip con el controlador Mesa PanVK antes de ejecutar DXVK 3.0.2. |
 | `discovery` | Termina después de registrar capacidades. En este recorrido un resultado verde significa que terminó el descubrimiento. |
 
 `are androidpc assess` conserva la ruta en su informe. Una ruta de descubrimiento no puede convertirse en una referencia gráfica. Si se probó un perfil, ARE exige los resultados del sondeo y de la presentación en el mismo dispositivo. El perfil del 10T está fijado en el APK de QA de esta fase. Los perfiles adicionales se incorporarán a partir de pruebas físicas verificadas.
+
+El Galaxy A14 5G ya confirmó Vulkan nativo en la fase de descubrimiento. La Mali‑G57 MC2 también tiene resultados publicados por PanVK‑kbase en otro dispositivo. El candidato de AndroidPC sigue pendiente de validación en el A14 con glibc y PRoot. El APK reutiliza el controlador ARM64 ya empaquetado y su hash fijo. En Logcat, `PanVK G57 en PRoot rechazado` distingue un fallo del invitado y `4/4 DXVK presentó` identifica el cierre exitoso. [Pruebas de PanVK‑kbase v26.3.1](https://github.com/zenithblue-oss/panvk-kbase-android/releases/tag/panvk-kbase-v26.3.1)
 
 ## Contratos para extender la integración
 
