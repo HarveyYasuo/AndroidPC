@@ -480,11 +480,21 @@ añade GTK ARM64, que depende de CUPS, y registra la resolución de esos
 SONAME por el enlazador de PRoot antes de arrancar Wine. El sondeo
 conserva los primeros errores de carga distintos y el final de
 `wineboot`. Su límite de inicialización en ese modelo pasa a 300
-segundos. El diagnóstico causal y la presentación DXVK siguen
-pendientes de comprobación en el dispositivo.
+segundos.
 [Dependencias de GStreamer](https://packages.ubuntu.com/noble-updates/libgstreamer-plugins-base1.0-0)
 [Wrapper de GStreamer en Box64 0.4.4](https://github.com/ptitSeb/box64/blob/v0.4.4/src/wrapped/wrappedgstreamer.c#L1427)
 [Dependencias de GTK](https://packages.ubuntu.com/noble/libgtk-3-0t64)
+
+El usuario reportó que la última ejecución de instrumentación del
+Pixel 8 (API 34) pasó en Firebase Test Lab. El criterio de aprobación
+del caso ejecutado exige el adaptador de hardware dentro de PRoot,
+los 16 retornos correctos de `Present` y ambos colores en Xvfb. El
+marcador final de Logcat es `4/4 DXVK presentó 16 frames y Xvfb
+confirmó los dos colores`. El resultado se registró a partir del
+informe del usuario y queda pendiente adjuntar ese extracto del log.
+La prueba combina cambios en las dependencias y en el plazo de
+inicialización, de modo que el resultado no aísla la causa del timeout
+anterior.
 
 ## Criterios de aceptación
 
