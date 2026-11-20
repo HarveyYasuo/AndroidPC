@@ -1079,9 +1079,12 @@ class WineManager(
         val update = if (firebaseQa) listOf("apt-get", "update", "--error-on=any") else listOf("apt-get", "update")
         fun command(args: List<String>): List<String> = prootBase("system-setup", emptyList(), "/").apply {
             if (firebaseQa && args.first() == "apt-get") {
+                // Keep a guest-side deadline even when the output pipe stays open and idle.
+                val deadline = if (args[1] == "update") "5m" else "15m"
                 addAll(listOf(
+                    "/usr/bin/timeout", "--verbose", "-k", "10s", deadline,
                     "apt-get", "-o", "Acquire::https::CAInfo=/etc/apt/androidpc-firebase-ca.pem",
-                    "-o", "Acquire::https::Timeout=25", "-o", "Acquire::Retries=2",
+                    "-o", "Acquire::https::Timeout=25", "-o", "Acquire::Retries=2", "-o", "Dpkg::Use-Pty=0",
                 ))
                 addAll(args.drop(1))
             } else addAll(args)
@@ -1138,6 +1141,11 @@ class WineManager(
             log("Comando: ${args.joinToString(" ")}")
             val cmd = command(args)
             var res = runner.run(cmd, env, timeoutMillis = -1, onLine = log)
+            if (firebaseQa && args.first() == "apt-get" && (res == 124 || res == 137)) {
+                val reason = if (res == 124) "se agotó el tiempo" else "el proceso recibió SIGKILL"
+                log("[APT] Falló ${args[1]}: $reason (código $res).")
+                return res
+            }
 
             // Refresco + reintento único para instalaciones de apt: es el fallo típico
             // cuando el índice de arm64 (ports.ubuntu.com) no cargó y saltan

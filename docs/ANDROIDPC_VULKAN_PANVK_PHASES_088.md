@@ -442,6 +442,15 @@ El instalador conserva su orden, verifica el archivo y extrae Wine cuando
 llega a ese paso. La preparación sin `-WineArchivePath` genera la variante
 ligera de la instrumentación para otras comprobaciones.
 
+Otra ejecución del OnePlus 11 superó RootFS y PRoot. Su última línea
+de avance quedó en 2/7 durante la instalación APT y Firebase agotó
+el límite externo. El último paquete que aparece fue una muestra del
+avance. La instrumentación ahora registra el estado cada minuto aunque
+APT no escriba líneas. En Firebase QA, APT usa la salida directa de dpkg
+y tiene un límite en PRoot de 5 minutos para refrescar índices o 15
+para instalar. Los límites deben comprobarse con la siguiente ejecución
+en dispositivo. [Códigos de GNU timeout](https://manpages.ubuntu.com/manpages/noble/man1/timeout.1.html)
+
 ## Criterios de aceptación
 
 - [x] La build QA compila Kotlin + C/NDK en Windows sin errores.

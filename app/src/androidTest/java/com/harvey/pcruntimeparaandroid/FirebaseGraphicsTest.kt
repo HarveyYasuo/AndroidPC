@@ -23,8 +23,10 @@ import com.harvey.pcruntimeparaandroid.data.runtime.WineNotReadyException
 import com.harvey.pcruntimeparaandroid.ui.engines.EnginesViewModel
 import com.harvey.pcruntimeparaandroid.ui.engines.RuntimeAutoUi
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -102,25 +104,36 @@ class FirebaseGraphicsTest {
                 val timeoutMinutes = if (useIsolatedDrivers) 35 else 20
                 val started = SystemClock.elapsedRealtime()
                 val result = runBlocking {
-                    withTimeoutOrNull(timeoutMinutes * 60_000L) {
-                        var lastStep = -1
-                        var lastReported = started
-                        engines.runtimeAuto.filterNotNull().first { state ->
-                            val now = SystemClock.elapsedRealtime()
-                            if (state.done != lastStep || now - lastReported >= 60_000L) {
-                                log("[RUNTIME-SETUP] ${describeRuntime(state)}")
-                                lastStep = state.done
-                                lastReported = now
-                            }
-                            state.isDone || state.failed || state.unsupported
+                    val heartbeat = launch {
+                        while (true) {
+                            delay(60_000)
+                            val elapsed = (SystemClock.elapsedRealtime() - started) / 1000L
+                            log("[RUNTIME-SETUP] ${elapsed}s, ${describeRuntime(engines.runtimeAuto.value)}")
                         }
+                    }
+                    try {
+                        withTimeoutOrNull(timeoutMinutes * 60_000L) {
+                            var lastStep = -1
+                            engines.runtimeAuto.filterNotNull().first { state ->
+                                if (state.done != lastStep) {
+                                    log("[RUNTIME-SETUP] ${describeRuntime(state)}")
+                                    lastStep = state.done
+                                }
+                                state.isDone || state.failed || state.unsupported
+                            }
+                        }
+                    } finally {
+                        heartbeat.cancel()
                     }
                 }
                 val state = result ?: engines.runtimeAuto.value
                 val reason = if (result == null) "Se agotó el límite de $timeoutMinutes min" else "El instalador terminó"
                 val details = state?.log.orEmpty().takeLast(12).joinToString(" | ") { it.take(180) }
-                assertTrue("Runtime incompleto. $reason. ${describeRuntime(state)}. $details",
-                    result != null && result.kitReady && !result.failed && !result.unsupported)
+                if (result == null || !result.kitReady || result.failed || result.unsupported) {
+                    val message = "Runtime incompleto. $reason. ${describeRuntime(state)}. $details"
+                    log("[RUNTIME-SETUP] $message")
+                    throw AssertionError(message)
+                }
                 log("3/4 Runtime preparado con el instalador de AndroidPC")
 
                 val wine = container.wineManager
