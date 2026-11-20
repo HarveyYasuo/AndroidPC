@@ -1,5 +1,8 @@
 package com.harvey.pcruntimeparaandroid
 
+import android.content.res.AssetManager
+import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
@@ -15,6 +18,8 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.harvey.pcruntimeparaandroid.data.ads.AdsManager
+import com.harvey.pcruntimeparaandroid.data.db.GameEntity
+import com.harvey.pcruntimeparaandroid.data.display.FrameBuffer
 import com.harvey.pcruntimeparaandroid.data.runtime.AndroidVulkanProbe
 import com.harvey.pcruntimeparaandroid.data.runtime.HardwareGpuPolicy
 import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeKitCatalog
@@ -23,13 +28,17 @@ import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeSetupComponent
 import com.harvey.pcruntimeparaandroid.data.runtime.WineNotReadyException
 import com.harvey.pcruntimeparaandroid.ui.engines.EnginesViewModel
 import com.harvey.pcruntimeparaandroid.ui.engines.RuntimeAutoUi
+import com.harvey.pcruntimeparaandroid.ui.library.LibraryViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -61,7 +70,10 @@ class FirebaseGraphicsTest {
     @Test
     fun abreLaAppPreparaElRuntimeYPresentaDirect3D11() {
         assumeTrue("Solo el APK de QA ejecuta esta prueba", BuildConfig.BUILD_TYPE == "qa")
-        val interactiveAdb = InstrumentationRegistry.getArguments().getString("androidpcInteractiveGpu") == "true"
+        val arguments = InstrumentationRegistry.getArguments()
+        val interactiveAdb = arguments.getString("androidpcInteractiveGpu") == "true"
+        val testDoom64 = arguments.getString("androidpcQaDoom64") == "true"
+        if (testDoom64) assertTrue("DOOM 64 requiere el sondeo interactivo por ADB.", interactiveAdb)
         if (interactiveAdb) {
             assertTrue(
                 "La prueba por ADB requiere Galaxy S23+ con API 34 (detectado ${Build.MODEL}/${Build.DEVICE}, API ${Build.VERSION.SDK_INT})",
@@ -75,6 +87,10 @@ class FirebaseGraphicsTest {
         }
         assertEquals("El runtime requiere ARM64 nativo", "arm64-v8a", Build.SUPPORTED_ABIS.firstOrNull())
         val testAssets = instrumentation.context.assets
+        if (testDoom64) assertTrue(
+            "Falta el ejecutable de DOOM 64 en el APK de instrumentación.",
+            "DOOM64_x64.exe" in testAssets.list("qa-doom64").orEmpty(),
+        )
         val firebaseAssets = testAssets.list("firebase-gpu").orEmpty()
         val useIsolatedDrivers = "libvulkan_freedreno.so" in firebaseAssets
         if (interactiveAdb) {
@@ -157,6 +173,11 @@ class FirebaseGraphicsTest {
                 }
                 log("3/4 Runtime preparado con el instalador de AndroidPC")
 
+                if (testDoom64) {
+                    scenario.onActivity { engines.dismissRuntimeAuto() }
+                    playDoom64(scenario, testAssets)
+                    return
+                }
                 val wine = container.wineManager
                 val evidence = ArrayDeque<String>()
                 val presented = try {
@@ -181,8 +202,79 @@ class FirebaseGraphicsTest {
                 assertTrue("El sondeo Wine/DXVK no se completó: ${evidence.takeLast(8).joinToString(" | ")}", presented)
                 log("4/4 DXVK presentó 16 frames y Xvfb confirmó los dos colores")
             } finally {
-                if (engines.runtimeAuto.value?.isDone != true) scenario.onActivity { engines.cancelRuntimeAuto() }
+                if (engines.runtimeAuto.value?.isDone == false) scenario.onActivity { engines.cancelRuntimeAuto() }
             }
+        }
+    }
+
+    private fun playDoom64(scenario: ActivityScenario<MainActivity>, assets: AssetManager) = runBlocking {
+        val libraryTab = device.wait(Until.findObject(By.pkg(context.packageName).text("Biblioteca")), 10_000)
+            ?: throw AssertionError("No se encontró la pestaña Biblioteca.")
+        libraryTab.click()
+        val directory = withContext(Dispatchers.IO) {
+            Files.createTempDirectory(context.cacheDir.toPath(), "qa-doom64-").toFile()
+        }
+        var launch: Job? = null
+        lateinit var library: LibraryViewModel
+        try {
+            val game = withContext(Dispatchers.IO) {
+                for (name in assets.list("qa-doom64").orEmpty()) {
+                    assets.open("qa-doom64/$name").use { input ->
+                        File(directory, name).outputStream().use { input.copyTo(it, bufferSize = 64 * 1024) }
+                    }
+                }
+                val exe = File(directory, "DOOM64_x64.exe")
+                GameEntity(
+                    id = "turnip-qa-doom64", name = "DOOM 64", fileName = exe.name,
+                    folderPath = directory.absolutePath, location = "QA", uri = Uri.fromFile(exe).toString(),
+                    isContentUri = false, sizeBytes = exe.length(), lastModified = exe.lastModified(),
+                    iconPath = null, is64Bit = true, addedAt = System.currentTimeMillis(),
+                )
+            }
+            scenario.onActivity { activity ->
+                library = ViewModelProvider(activity, LibraryViewModel.Factory)[LibraryViewModel::class.java]
+                launch = library.launchQaDoom64(game) { assets.open("firebase-gpu/$it") }
+            }
+            val state = withTimeoutOrNull(205_000) {
+                library.state.first { it.runTarget?.id == game.id &&
+                    (!it.runBusy || it.runLog.any { line -> line.startsWith("[GPU-QA] Lanzando DOOM 64") }) }
+            } ?: throw AssertionError("No arrancó DOOM 64: ${library.state.value.runLog.takeLast(6)}")
+            assertTrue("DOOM 64 terminó al arrancar: ${state.runMessage} ${state.runLog.takeLast(6)}", state.runBusy)
+            val config = checkNotNull(state.displayConfig)
+            val framebuffer = File(checkNotNull(state.framebufferPath))
+            val frames = withContext(Dispatchers.IO) {
+                val reader = FrameBuffer(config)
+                val bitmap = Bitmap.createBitmap(config.width, config.height, Bitmap.Config.ARGB_8888)
+                try {
+                    check(reader.open(framebuffer)) { "Xvfb no publicó el framebuffer de DOOM 64." }
+                    withTimeoutOrNull(85_000) {
+                        val signatures = mutableSetOf<Long>()
+                        while (library.state.value.runBusy && signatures.size < 3) {
+                            if (reader.readFrame(bitmap)) {
+                                val colors = (1..5).flatMap { row ->
+                                    (1..5).map { column -> bitmap.getPixel(config.width * column / 6, config.height * row / 6) }
+                                }.toSet()
+                                if (colors.size >= 3) signatures += reader.lastSignature
+                            }
+                            delay(250)
+                        }
+                        signatures.size
+                    }
+                } finally {
+                    reader.close()
+                    bitmap.recycle()
+                }
+            }
+            assertEquals("Xvfb no mostró tres fotogramas distintos: ${library.state.value.runLog.takeLast(6)}", 3, frames)
+            log("4/4 DOOM 64 mostró fotogramas distintos en Xvfb. Ventana de 90 s para probar los controles.")
+            val exit = withTimeoutOrNull(90_000) { library.state.first { !it.runBusy } }
+            assertTrue("DOOM 64 salió durante la observación: ${exit?.runMessage} ${exit?.runLog?.takeLast(6)}", exit == null)
+        } finally {
+            launch?.let { session ->
+                if (session.isActive) scenario.onActivity { library.killRun() }
+                withTimeout(15_000) { session.cancelAndJoin() }
+            }
+            withContext(Dispatchers.IO) { directory.deleteRecursively() }
         }
     }
 

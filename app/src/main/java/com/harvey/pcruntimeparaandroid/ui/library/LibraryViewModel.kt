@@ -50,6 +50,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.InputStream
 
 enum class LibraryFilter(val label: String) {
     ALL("Todos"),
@@ -493,7 +494,19 @@ class LibraryViewModel(
     }
 
     fun launchGame(game: GameEntity, launchArgs: List<String> = emptyList(), testPanvk: Boolean = false) {
-        if (_state.value.runBusy || gameLaunchJob?.isActive == true) return
+        startGame(game, launchArgs, testPanvk)
+    }
+
+    internal fun launchQaDoom64(game: GameEntity, openTurnipAsset: (String) -> InputStream): Job =
+        checkNotNull(startGame(game, emptyList(), false, openTurnipAsset))
+
+    private fun startGame(
+        game: GameEntity,
+        launchArgs: List<String>,
+        testPanvk: Boolean,
+        openTurnipAsset: ((String) -> InputStream)? = null,
+    ): Job? {
+        if (_state.value.runBusy || gameLaunchJob?.isActive == true) return null
         gameLaunchJob = viewModelScope.launch {
             if (game.location == "Steam Lite" && game.id.startsWith("steam-lite-")) {
                 val appId = game.id.removePrefix("steam-lite-").toLongOrNull()
@@ -576,7 +589,7 @@ class LibraryViewModel(
 
             // Resolución: la del perfil (720p…4K/custom) o, si no se fijó, la
             // pantalla real del dispositivo (adaptativo a cada móvil).
-            val displayConfig = if (testPanvk) {
+            val displayConfig = if (testPanvk || openTurnipAsset != null) {
                 DisplayConfig(width = 960, height = 540)
             } else if ((profile?.resolutionWidth ?: 0) > 0 && (profile?.resolutionHeight ?: 0) > 0) {
                 DisplayConfig(width = profile!!.resolutionWidth, height = profile.resolutionHeight)
@@ -604,7 +617,7 @@ class LibraryViewModel(
             }
             // Fase 15 — telemetría de sesión (solo si el usuario la acepta).
             val renderer = profile?.renderer
-            val started = telemetry.beginSession(
+            val started = openTurnipAsset == null && telemetry.beginSession(
                 gameLabel = game.displayName,
                 renderer = renderer,
                 engineVersions = withContext(Dispatchers.IO) { engineSummary() },
@@ -613,6 +626,7 @@ class LibraryViewModel(
             var launchError: String? = null
             var lastFps = 0.0
             try {
+                if (openTurnipAsset != null) check(displayReady) { "No se pudo iniciar Xvfb para DOOM 64." }
                 val exe = gameScanner.exeForLaunch(game)
                 // Muestreador de RAM en paralelo mientras corre el juego.
                 val sampler = launch {
@@ -624,16 +638,8 @@ class LibraryViewModel(
                     }
                 }
                 try {
-                    exitCode = wineManager.launchGame(
-                        prefixName = prefix,
-                        exeHost = exe,
-                        is64Bit = game.is64Bit,
-                        args = launchArgs,
-                        profile = profile,
-                        displayConfig = displayConfig,
-                        testPanvk = testPanvk,
-                    ) { line ->
-                        if (line.startsWith("[PANVK") || ((testPanvk ||
+                    val onLog: (String) -> Unit = { line ->
+                        if (openTurnipAsset != null || line.startsWith("[PANVK") || ((testPanvk ||
                                 wineManager.prefersDefaultPanvk(game.is64Bit, profile?.renderer)) &&
                                 (line.startsWith("[GPU") || line.startsWith("info:") || line.startsWith("err:")))
                         ) android.util.Log.i("AndroidPC-GPU", line.take(500))
@@ -646,6 +652,15 @@ class LibraryViewModel(
                         if (line.contains("err:", ignoreCase = true) && line.isNotBlank()) {
                             telemetry.recordError(line)
                         }
+                    }
+                    exitCode = if (openTurnipAsset != null) {
+                        wineManager.launchQaDoom64(exe, displayConfig, openTurnipAsset, onLog)
+                    } else {
+                        wineManager.launchGame(
+                            prefixName = prefix, exeHost = exe, is64Bit = game.is64Bit,
+                            args = launchArgs, profile = profile, displayConfig = displayConfig,
+                            testPanvk = testPanvk, onLog = onLog,
+                        )
                     }
                 } finally {
                     sampler.cancel()
@@ -670,6 +685,7 @@ class LibraryViewModel(
                 )
             }
         }
+        return gameLaunchJob
     }
 
     /**

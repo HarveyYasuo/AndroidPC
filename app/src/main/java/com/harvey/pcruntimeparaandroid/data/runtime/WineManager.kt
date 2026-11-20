@@ -1383,17 +1383,15 @@ class WineManager(
         val defaultPanvk = prefersDefaultPanvk(true, "DXVK")
         onLog("[GPU-PATH] Motores activos: Turnip=$turnip; Mesa=$mesa; PanVK del APK=$defaultPanvk")
         inspectGuestGpuPaths(onLog)
-        val env = envFor(null).toMutableMap().apply {
-            keys.removeAll { it.startsWith("VK_") }
-            remove("LD_PRELOAD")
-            remove("DISPLAY")
-            remove("WAYLAND_DISPLAY")
-            put("LIBGL_ALWAYS_SOFTWARE", "0")
-            put("VK_LOADER_LAYERS_DISABLE", "*")
-            put("VK_LOADER_DRIVERS_DISABLE", "*lvp*,*lavapipe*,*swrast*")
-        }
+        val env = qaGpuProbeEnv()
         if (openDriverAsset != null) {
-            return@withContext testIsolatedGuestDxvk(openDriverAsset, env, interactiveAdb, onLog)
+            val tools = resolveDxvkTools(onLog) ?: return@withContext false
+            return@withContext withIsolatedQaGpu(openDriverAsset, env, interactiveAdb, onLog) { gpu, dependencies, panvk ->
+                verifyDxvkPresentation(
+                    gpu, env, dependencies, tools, onLog, logTag = "[GPU-DIAG]",
+                    disableVsync = !panvk, firebasePixel = panvk,
+                )
+            }
         }
         val panvk = if (defaultPanvk) {
             PanvkDriverSandbox(resolver, bundled = true).bundledCandidate()
@@ -1405,12 +1403,24 @@ class WineManager(
         verifyDxvkPresentation(gpu, env, panvk?.guestDependencyDir, tools, onLog)
     }
 
-    private suspend fun testIsolatedGuestDxvk(
+    private suspend fun qaGpuProbeEnv(): MutableMap<String, String> =
+        envFor(null).toMutableMap().apply {
+            keys.removeAll { it.startsWith("VK_") }
+            remove("LD_PRELOAD")
+            remove("DISPLAY")
+            remove("WAYLAND_DISPLAY")
+            put("LIBGL_ALWAYS_SOFTWARE", "0")
+            put("VK_LOADER_LAYERS_DISABLE", "*")
+            put("VK_LOADER_DRIVERS_DISABLE", "*lvp*,*lavapipe*,*swrast*")
+        }
+
+    private suspend fun <T> withIsolatedQaGpu(
         openDriverAsset: (String) -> InputStream,
         env: MutableMap<String, String>,
         interactiveAdb: Boolean,
         log: (String) -> Unit,
-    ): Boolean {
+        run: suspend (VerifiedHardwareGpu, String?, Boolean) -> T,
+    ): T {
         val allowed = if (interactiveAdb) HardwareGpuPolicy.supportsInteractiveAdrenoProbe(
             Build.VERSION.SDK_INT, Build.MANUFACTURER, Build.DEVICE, Build.MODEL,
         ) else Build.VERSION.SDK_INT == 34 && Settings.System.getString(
@@ -1423,8 +1433,6 @@ class WineManager(
         if (!panvk && !turnip) throw WineNotReadyException(
             "Controlador aislado de QA no autorizado para ${Build.MODEL} (${renderer.take(96)}).",
         )
-        val tools = resolveDxvkTools(log) ?: return false
-
         // /tmp is bound by prootBase. Keep new files outside the installed engine set.
         val tempDir = File(resolver.runtimeDir, "tmp").apply { mkdirs() }
         val scratch = java.nio.file.Files.createTempDirectory(tempDir.toPath(), "qa-icd-").toFile()
@@ -1489,12 +1497,24 @@ class WineManager(
                 )
             log("[GPU-DIAG] $name: ${gpu.deviceName} verificada en PRoot.")
             if (panvk) inspectFirebaseWineLibraries(env, dependencies, log)
-            return verifyDxvkPresentation(
-                gpu, env, dependencies, tools, log, logTag = "[GPU-DIAG]",
-                disableVsync = turnip, firebasePixel = panvk,
-            )
+            return run(gpu.copy(icdPath = env["VK_ICD_FILENAMES"]), dependencies, panvk)
         } finally {
             scratch.deleteRecursively()
+        }
+    }
+
+    internal suspend fun launchQaDoom64(
+        exe: File,
+        config: DisplayConfig,
+        openDriverAsset: (String) -> InputStream,
+        log: (String) -> Unit,
+    ): Int = withContext(Dispatchers.IO) {
+        check(BuildConfig.BUILD_TYPE == "qa" && exe.isFile && exe.name.equals("DOOM64_x64.exe", ignoreCase = true))
+        withIsolatedQaGpu(openDriverAsset, qaGpuProbeEnv(), interactiveAdb = true, log) { gpu, dependencies, _ ->
+            launchGameOnIo(
+                "turnip-qa-doom64", exe, true, emptyList(), null, config, log,
+                stagedPanvk = null, panvkQa = false, turnipQa = QaTurnip(gpu, checkNotNull(dependencies)),
+            )
         }
     }
 
@@ -2116,6 +2136,7 @@ class WineManager(
         validatedGpu: VerifiedHardwareGpu? = null,
         panvk: PanvkDriverSandbox.Candidate? = null,
         panvkQa: Boolean = false,
+        turnipQa: QaTurnip? = null,
     ): Int {
         runCatching { installer.repairExecutableBits() }
             .onFailure { if (it is CancellationException) throw it }
@@ -2135,8 +2156,8 @@ class WineManager(
         val inner = "/game/${exeHost.name}"
         // No modificar archivos del cliente de Valve: el saneador de DLL está
         // pensado para repacks, no para instaladores o launchers legítimos.
-        if (panvkQa) {
-            log("[PANVK-QA] Se omite el saneador de DLL del juego.")
+        if (panvkQa || turnipQa != null) {
+            log("[GPU-QA] Se preservan las DLL del juego.")
         } else if (SteamLiteLibraryPolicy.isManagedStorageFile(resolver.context.filesDir, exeHost)) {
             // Steam Lite files are manifest/SHA-1 verified. Renaming any DLL
             // here invalidates the installation and breaks subsequent checks.
@@ -2174,9 +2195,9 @@ class WineManager(
                 ) + args,
             )
         } else {
-            val cwd = if (panvk != null) "/game" else RuntimeResolver.WINLATOR_ROOT
+            val cwd = if (panvk != null || turnipQa != null) "/game" else RuntimeResolver.WINLATOR_ROOT
             prootBase(name, listOf(gameBind), cwd).apply {
-                panvk?.guestDependencyDir?.let {
+                (panvk?.guestDependencyDir ?: turnipQa?.dependencyDir)?.let {
                     addAll(listOf("/usr/bin/env", "LD_LIBRARY_PATH=$it"))
                 }
                 if (!useHangover && emulator != null) add(innerPathOf(emulator))
@@ -2228,16 +2249,22 @@ class WineManager(
             put("WINEARCH", "win64")
             // Display por defecto para salida gráfica a servidores X externos
             put("DISPLAY", ":0")
-            if (panvk != null) {
-                putAll(panvkGameWinePaths)
+            if (panvk != null || turnipQa != null) {
+                putAll(isolatedGameWinePaths)
                 put("VK_LOADER_LAYERS_DISABLE", "*")
                 put("MESA_SHADER_CACHE_DISABLE", "true")
                 put("DXVK_LOG_LEVEL", "info")
                 put("DXVK_LOG_PATH", "none")
-                if (panvkQa) put("DXVK_HUD", "devinfo,fps")
-                val nativeDxvk = if (panvkQa) "d3d11,dxgi=n" else "d3d9,d3d10core,d3d11,dxgi=n"
+                val qa = panvkQa || turnipQa != null
+                if (qa) put("DXVK_HUD", "devinfo,fps")
+                val nativeDxvk = if (qa) "d3d11,dxgi=n" else "d3d9,d3d10core,d3d11,dxgi=n"
                 put("WINEDLLOVERRIDES", (listOf(nativeDxvk) +
                     REDIST_BUILTIN_OVERRIDES + MONO_DISABLE_OVERRIDES).joinToString(";"))
+            }
+            if (turnipQa != null) {
+                put("MESA_VK_WSI_DEBUG", "sw")
+                put("MESA_VK_WSI_PRESENT_MODE", "immediate")
+                put("VK_LOADER_DEBUG", "driver,warn,error")
             }
         }
         if (fast) fastEnv(name, env)
@@ -2245,6 +2272,7 @@ class WineManager(
         // after an apparently successful probe, stop it immediately.
         // In DXVK, "Found device" can list an unused CPU ICD, so only the
         // actually selected/created device is considered a fatal regression.
+        if (turnipQa != null) log("[GPU-QA] Lanzando DOOM 64 con ${selectedGpu.deviceName}.")
         return runner.run(
             cmd,
             env,
@@ -2399,6 +2427,7 @@ class WineManager(
         onLog: (String) -> Unit,
         stagedPanvk: PanvkDriverSandbox.Candidate?,
         panvkQa: Boolean,
+        turnipQa: QaTurnip? = null,
     ): Int {
         val engine = resolve()
         // 32 bits con Hangover usa un prefijo propio (Wine arm64 distinto).
@@ -2425,22 +2454,30 @@ class WineManager(
             else -> null
         }
         val panvk = panvkSelection?.first
-        val verifiedGpu = panvkSelection?.second ?: requireHardwareGpu(effectiveName, profile?.renderer, log)
+        val verifiedGpu = turnipQa?.gpu ?: panvkSelection?.second
+            ?: requireHardwareGpu(effectiveName, profile?.renderer, log)
         if (panvk != null) {
             val mode = if (panvkQa) "prueba QA" else "predeterminado"
             log("[PANVK] Controlador $mode · ICD ${panvk.sha256.take(12)} · GPU ${verifiedGpu.deviceName}")
         }
 
         // 0) RootFS de FEX (solo 64 bits, si FEX está instalado).
-        if (is64Bit && panvk == null) runCatching { ensureFexRootfsExtracted(onLog) }
+        if (is64Bit && panvk == null && turnipQa == null) runCatching { ensureFexRootfsExtracted(onLog) }
 
         // 1) Prefijo Wine + caché Box64
-        val dxvk = if (panvk == null) null else {
+        val dxvk = if (panvk == null && turnipQa == null) null else {
             resolveDxvkTools(log)
                 ?: throw WineNotReadyException("No están disponibles las DLL x64 de DXVK.")
         }
-        val bootCode = if (panvk != null && dxvk != null) {
-            preparePanvkGamePrefix(effectiveName, prefixHost, dxvk, panvk, panvkQa, log)
+        val testMarker = when {
+            turnipQa != null -> ".turnip-qa-booted"
+            panvkQa -> ".panvk-qa-booted"
+            else -> null
+        }
+        val bootCode = if (dxvk != null) {
+            prepareIsolatedGamePrefix(
+                effectiveName, prefixHost, dxvk, panvk?.guestDependencyDir ?: turnipQa?.dependencyDir, testMarker, log,
+            )
         } else createPrefix(prefixName, is64Bit = is64Bit, onLog = onLog)
         if (bootCode != 0) {
             log("Fallo al crear el prefijo (código $bootCode)")
@@ -2452,7 +2489,7 @@ class WineManager(
         ensureWinlatorCompatPaths()
 
         // 2) Overlays gráficos (DXVK/VKD3D) si hay motores activos
-        if (!panvkQa) {
+        if (testMarker == null) {
             try {
                 ensureOverlays(effectiveName, onLog)
             } catch (e: CancellationException) {
@@ -2464,13 +2501,13 @@ class WineManager(
         }
         if (dxvk != null) {
             val system32 = File(prefixHost, "drive_c/windows/system32")
-            val dlls = if (panvkQa) listOf("d3d11.dll", "dxgi.dll") else
+            val dlls = if (testMarker != null) listOf("d3d11.dll", "dxgi.dll") else
                 listOf("d3d9.dll", "d3d10core.dll", "d3d11.dll", "dxgi.dll")
             for (dll in dlls) {
                 val src = File(dxvk.dlls, dll)
                 if (!src.isFile) throw WineNotReadyException("Falta $dll en el DXVK x64 activo.")
                 val dest = File(system32, dll)
-                if (panvkQa || !dest.isFile || dest.length() != src.length()) src.copyTo(dest, overwrite = true)
+                if (testMarker != null || !dest.isFile || dest.length() != src.length()) src.copyTo(dest, overwrite = true)
             }
         }
 
@@ -2486,7 +2523,7 @@ class WineManager(
         ) args + "-force-d3d11" else args
         return runGameOnIo(
             prefixName, exeHost, launchArgs, profile, is64Bit,
-            dllOverrides, displayConfig, onLog, verifiedGpu, panvk, panvkQa,
+            dllOverrides, displayConfig, onLog, verifiedGpu, panvk, panvkQa, turnipQa,
         )
     }
 
@@ -2520,44 +2557,46 @@ class WineManager(
         return gpu.copy(icdPath = panvk.manifest)
     }
 
-    private val panvkGameWinePaths = mapOf(
+    private data class QaTurnip(val gpu: VerifiedHardwareGpu, val dependencyDir: String)
+
+    private val isolatedGameWinePaths = mapOf(
         "WINEPREFIX" to "/prefix",
         "HOME" to "/prefix",
         "XDG_RUNTIME_DIR" to "/prefix",
         "DXVK_STATE_PATH" to "/prefix/.dxvk-state",
     )
 
-    private suspend fun preparePanvkGamePrefix(
+    private suspend fun prepareIsolatedGamePrefix(
         prefixName: String,
         prefix: File,
         tools: DxvkSmoke,
-        panvk: PanvkDriverSandbox.Candidate,
-        panvkQa: Boolean,
+        dependencyDir: String?,
+        testMarker: String?,
         log: (String) -> Unit,
     ): Int = prefixBootstrapMutex.withLock {
-        val marker = File(prefix, if (panvkQa) ".panvk-qa-booted" else ".wine-backend")
+        val marker = File(prefix, testMarker ?: ".wine-backend")
         val registry = File(prefix, "system.reg")
         val kernel = File(prefix, "drive_c/windows/system32/kernel32.dll")
-        if (!panvkQa) {
+        if (testMarker == null) {
             migrateLegacyPrefix(prefix)
             if (hasOtherSharedPrefixBackend()) {
                 throw WineNotReadyException("El prefijo existente pertenece a otro backend de Wine.")
             }
         }
-        if (registry.isFile && kernel.isFile && (marker.isFile || !panvkQa)) return@withLock 0
+        if (registry.isFile && kernel.isFile && (marker.isFile || testMarker == null)) return@withLock 0
 
         ensureSyswow64(prefix, log)
         val command = prootBase(prefixName, emptyList(), "/").apply {
             addAll(listOf("/usr/bin/timeout", "-k", "2", "175"))
-            panvk.guestDependencyDir?.let { addAll(listOf("/usr/bin/env", "LD_LIBRARY_PATH=$it")) }
+            dependencyDir?.let { addAll(listOf("/usr/bin/env", "LD_LIBRARY_PATH=$it")) }
             addAll(listOf(tools.box64, tools.wine, "wineboot", "-i"))
         }
         val env = envFor(null).toMutableMap().apply {
-            putAll(panvkGameWinePaths)
+            putAll(isolatedGameWinePaths)
             put("WINEDEBUG", "-all")
             put("WINEDLLOVERRIDES", "mscoree,mshtml,winemenubuilder.exe=")
         }
-        log("[PANVK] Inicializando Wine x64 en /prefix.")
+        log("[WINEBOOT] Inicializando Wine x64 en /prefix.")
         val code = runner.run(command, env, timeoutMillis = 185_000, onLine = log)
         if (code != 0) return@withLock code
         if (!registry.isFile || !kernel.isFile) {

@@ -367,6 +367,41 @@ anterior sigue mostrando los 16 `Present` correctos y ausencia de los
 colores en el muestreo de Xvfb. Queda por aislar qué diferencia entre
 las dos ejecuciones explica ese resultado.
 
+### DOOM 64 en el Galaxy S23+
+
+El argumento adicional `-e androidpcQaDoom64 true` inicia el juego desde
+la Biblioteca en lugar del ejecutable de diagnóstico D3D11. El APK de
+instrumentación local lleva la carpeta `gamedata` suministrada para la
+prueba bajo `qa-doom64/`. El APK de la app conserva solo sus assets de
+QA. Se inicia `DOOM64_x64.exe` directamente, con un prefijo de prueba
+separado y el ICD de Turnip aislado que pasó la comprobación en PRoot.
+
+La instrumentación observa cambios de imagen en Xvfb y mantiene la
+sesión de juego abierta 90 segundos para examinar el título y probar
+los controles desde Android Studio. La aplicación muestra la sesión
+habitual de juego con sus controles en pantalla. Los logs
+`AndroidPC-TestLab` y `AndroidPC-GPU` permiten verificar el arranque y
+el controlador que carga el juego.
+
+En la sesión física del 19 de noviembre de 2026, el primer intento
+completó el runtime pero el diálogo del instalador impidió abrir la
+Biblioteca. El APK de instrumentación corregido cerró ese diálogo y
+reaprovechó el runtime en la misma reserva. La prueba llegó desde la
+demo y el título hasta una partida. El botón B de la superposición
+envió Escape y permitió volver desde la demo a la pantalla de inicio.
+
+```text
+11-19 19:36:29.974 I/AndroidPC-GPU: [GPU-QA] Lanzando DOOM 64 con Turnip Adreno (TM) 740.
+11-19 19:36:38.101 I/AndroidPC-GPU: DRIVER | LAYER: Using "Turnip Adreno (TM) 740" with driver: "[valor opaco omitido].so"
+11-19 19:36:49.317 I/AndroidPC-TestLab: 4/4 DOOM 64 mostró fotogramas distintos en Xvfb. Ventana de 90 s para probar los controles.
+```
+
+El usuario cerró la sesión manualmente después de entrar en partida.
+La desconexión de ADB devolvió 255 antes del resumen final de JUnit.
+Quedaron verificados el arranque de DOOM 64, el uso de Vulkan en
+Turnip y la imagen en movimiento. Las mediciones de FPS, estabilidad
+prolongada y segundo arranque quedan pendientes.
+
 ### Resultados de Firebase Test Lab del 19 de noviembre de 2026
 
 En Android 14 (API 34), la sonda JNI creó un dispositivo Vulkan de hardware
