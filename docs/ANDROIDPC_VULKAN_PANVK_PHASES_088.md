@@ -352,6 +352,21 @@ la misma sesión del dispositivo. El argumento ADB conserva el
 comportamiento habitual de anuncios. La prueba automática de Firebase
 conserva su comprobación del bloqueo de anuncios.
 
+El 19 de noviembre de 2026 la prueba por ADB pasó en el Galaxy S23+
+físico de Device Streaming, `SM-S916U` (`dm2q`), API 34. Vulkan de
+Android y DD-Turnip Linux v0.8.0 dentro de PRoot confirmaron la Adreno
+740. DXVK 3.0.2 seleccionó `VK_PRESENT_MODE_IMMEDIATE_KHR`, leyó
+`#00ff00` y `#ff00ff` del backbuffer y completó los 16 `Present`.
+Xvfb confirmó ambos colores con `PANVK_D3D11_PIXELS_OK` y la
+instrumentación terminó con `OK (1 test)` en 269,895 s, incluida la
+preparación del runtime. La sesión se devolvió al terminar.
+
+El paso de la misma prueba de presentación en el S23+ valida esa
+combinación de dispositivo y runtime. En el OnePlus 11, el registro
+anterior sigue mostrando los 16 `Present` correctos y ausencia de los
+colores en el muestreo de Xvfb. Queda por aislar qué diferencia entre
+las dos ejecuciones explica ese resultado.
+
 ### Resultados de Firebase Test Lab del 19 de noviembre de 2026
 
 En Android 14 (API 34), la sonda JNI creó un dispositivo Vulkan de hardware
