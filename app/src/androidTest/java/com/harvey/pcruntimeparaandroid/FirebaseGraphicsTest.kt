@@ -20,6 +20,8 @@ import androidx.test.uiautomator.Until
 import com.harvey.pcruntimeparaandroid.data.ads.AdsManager
 import com.harvey.pcruntimeparaandroid.data.db.GameEntity
 import com.harvey.pcruntimeparaandroid.data.display.FrameBuffer
+import com.harvey.pcruntimeparaandroid.data.engine.EngineInstaller
+import com.harvey.pcruntimeparaandroid.data.engine.EngineKind
 import com.harvey.pcruntimeparaandroid.data.runtime.AndroidVulkanProbe
 import com.harvey.pcruntimeparaandroid.data.runtime.HardwareGpuPolicy
 import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeKitCatalog
@@ -105,6 +107,8 @@ class FirebaseGraphicsTest {
                 Build.VERSION.SDK_INT == 34 && (adrenoChip != null || Build.MODEL == "Pixel 8"),
             )
         }
+        val isolatedOnePlus10T = useIsolatedDrivers && !interactiveAdb && adrenoChip == 730
+        if (isolatedOnePlus10T) assertTrue("Falta dxvk.bin en el APK de prueba.", "dxvk.bin" in firebaseAssets)
         log("Dispositivo ${Build.MODEL}, API ${Build.VERSION.SDK_INT}")
         if (interactiveAdb) log("QA por ADB en ${Build.DEVICE}; anuncios según la configuración habitual.")
 
@@ -133,11 +137,25 @@ class FirebaseGraphicsTest {
                 if ("wine-android.bin" in firebaseAssets) {
                     cacheRuntimeAsset(installer, RuntimeSetupComponent.WINE_ANDROID, "wine-android.bin")
                 }
+                if (isolatedOnePlus10T) {
+                    val repository = container.engineRepository
+                    val dxvk = checkNotNull(repository.latest(EngineKind.DXVK))
+                    val installed = repository.observeInstalled().first()
+                    if (installed.none { it.kind == dxvk.kind && it.version == dxvk.version }) {
+                        cacheVerifiedArchive(
+                            EngineInstaller.cachedArchive(context, dxvk), "DXVK ${dxvk.version}",
+                            "dxvk.bin", dxvk.sizeBytes, dxvk.sha256, replacePartial = true,
+                        )
+                        repository.install(dxvk) { }
+                    }
+                    log("[RUNTIME-SETUP] DXVK ${dxvk.version} preparado para el sondeo aislado.")
+                }
             }
             lateinit var engines: EnginesViewModel
             scenario.onActivity { activity ->
                 engines = ViewModelProvider(activity, EnginesViewModel.Factory)[EnginesViewModel::class.java]
-                engines.configureRuntimeAutomatically()
+                if (isolatedOnePlus10T) engines.prepareRuntimeForIsolatedGpuProbe()
+                else engines.configureRuntimeAutomatically()
             }
             try {
                 val timeoutMinutes = if (useIsolatedDrivers) 35 else 20
@@ -287,22 +305,38 @@ class FirebaseGraphicsTest {
     ): Unit = withContext(Dispatchers.IO) {
         val release = checkNotNull(RuntimeKitCatalog.component(kind))
         val archive = installer.cachedArchive(release)
-        if (installer.isInstalled(release) || archive.exists()) return@withContext
+        if (installer.isInstalled(release)) return@withContext
+        cacheVerifiedArchive(archive, "${release.id} ${release.version}", asset, release.sizeBytes, release.sha256)
+    }
+
+    private suspend fun cacheVerifiedArchive(
+        archive: File,
+        component: String,
+        asset: String,
+        size: Long,
+        sha256: String,
+        replacePartial: Boolean = false,
+    ): Unit = withContext(Dispatchers.IO) {
+        if (archive.exists() && (!replacePartial || archive.length() == size)) return@withContext
         // The existing installer validates this same archive again and handles extraction.
-        val temporary = File.createTempFile("firebase-${release.id}-", ".part", context.cacheDir)
+        val temporary = File.createTempFile("firebase-$asset-", ".part", context.cacheDir)
         try {
             val digest = MessageDigest.getInstance("SHA-256")
             val bytes = DigestInputStream(instrumentation.context.assets.open("firebase-gpu/$asset"), digest)
                 .use { input -> temporary.outputStream().use { input.copyTo(it, bufferSize = 64 * 1024) } }
             val hash = digest.digest().joinToString("") { "%02x".format(it) }
-            check(bytes == release.sizeBytes && hash.equals(release.sha256, ignoreCase = true)) {
-                "El componente ${release.id} incluido no coincide con el catálogo (bytes=$bytes, SHA-256=$hash)."
+            check(bytes == size && hash.equals(sha256, ignoreCase = true)) {
+                "El componente $component incluido no coincide con el catálogo (bytes=$bytes, SHA-256=$hash)."
             }
             try {
-                Files.move(temporary.toPath(), archive.toPath())
-                log("[RUNTIME-SETUP] ${release.id} ${release.version} desde el APK de prueba ($bytes bytes, SHA-256 verificado).")
+                if (replacePartial) {
+                    Files.move(temporary.toPath(), archive.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                } else {
+                    Files.move(temporary.toPath(), archive.toPath())
+                }
+                log("[RUNTIME-SETUP] $component desde el APK de prueba ($bytes bytes, SHA-256 verificado).")
             } catch (_: FileAlreadyExistsException) {
-                log("[RUNTIME-SETUP] Se conserva el archivo de ${release.id} que ya está en caché.")
+                log("[RUNTIME-SETUP] Se conserva el archivo de $component que ya está en caché.")
             }
         } finally {
             temporary.delete()

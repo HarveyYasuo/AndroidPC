@@ -91,6 +91,27 @@ if ((Get-Item -LiteralPath $rootfs).Length -ne 29870567 -or
 Copy-Item -LiteralPath $rootfs -Destination (Join-Path $driverDir 'rootfs.bin') -Force
 $rootfsUrl | Add-Content -LiteralPath (Join-Path $driverDir 'source.txt') -Encoding ascii
 
+# Isolated graphics tests can use the same DXVK archive without downloading it on the device.
+$dxvkName = 'dxvk-3.0.2.tar.gz'
+$dxvkUrl = "https://github.com/HarveyYasuo/AndroidPC-drivers/releases/download/drivers-v1/$dxvkName"
+$dxvk = Join-Path $stagingDir $dxvkName
+if (-not (Test-Path -LiteralPath $dxvk -PathType Leaf)) {
+    $download = New-TemporaryFile
+    try {
+        Invoke-WebRequest -Uri $dxvkUrl -OutFile $download.FullName -TimeoutSec 120
+        Move-Item -LiteralPath $download.FullName -Destination $dxvk
+    } finally {
+        if (Test-Path -LiteralPath $download.FullName) { Remove-Item -LiteralPath $download.FullName }
+    }
+}
+if ((Get-Item -LiteralPath $dxvk).Length -ne 17999049 -or
+    (Get-FileHash -LiteralPath $dxvk -Algorithm SHA256).Hash -ne
+    '9c538924110a7cdef871ca36dee218c0774124374ffdeb38af4b76be55bdf7c2') {
+    throw "DXVK no coincide con el catálogo de AndroidPC: $dxvk"
+}
+Copy-Item -LiteralPath $dxvk -Destination (Join-Path $driverDir 'dxvk.bin') -Force
+$dxvkUrl | Add-Content -LiteralPath (Join-Path $driverDir 'source.txt') -Encoding ascii
+
 if ($WineArchivePath) {
     $wine = Get-Item -LiteralPath $WineArchivePath
     if ($wine.Length -ne 450948474 -or
@@ -98,7 +119,10 @@ if ($WineArchivePath) {
         'b34f23a86254636db72385ab12846f30cbf329f95a802b145a0fba1ec3de8ff7') {
         throw "El archivo de Wine no coincide con el catálogo de AndroidPC: $WineArchivePath"
     }
-    Copy-Item -LiteralPath $wine.FullName -Destination (Join-Path $driverDir 'wine-android.bin') -Force
+    $wineDestination = Join-Path $driverDir 'wine-android.bin'
+    if ($wine.FullName -ne $wineDestination) {
+        Copy-Item -LiteralPath $wine.FullName -Destination $wineDestination -Force
+    }
     'https://github.com/HarveyYasuo/wine10_parcheado/releases/download/Wine10_10Parchado/wine10-android-35-p3.tgz' |
         Add-Content -LiteralPath (Join-Path $driverDir 'source.txt') -Encoding ascii
 }

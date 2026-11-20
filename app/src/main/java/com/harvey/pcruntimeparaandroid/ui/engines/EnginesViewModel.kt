@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.harvey.pcruntimeparaandroid.BuildConfig
 import com.harvey.pcruntimeparaandroid.PCLauncherApplication
 import com.harvey.pcruntimeparaandroid.data.db.EngineVersionEntity
 import com.harvey.pcruntimeparaandroid.data.device.DeviceDetector
@@ -398,7 +399,14 @@ class EnginesViewModel(
      * Configura automáticamente el kit de ejecución: instala por orden los
      * componentes que faltan (RootFS → PRoot → binarios Wine+Box64).
      */
-    fun configureRuntimeAutomatically() {
+    fun configureRuntimeAutomatically() = configureRuntimeAutomatically(isolatedGpuProbe = false)
+
+    internal fun prepareRuntimeForIsolatedGpuProbe() {
+        check(BuildConfig.BUILD_TYPE == "qa")
+        configureRuntimeAutomatically(isolatedGpuProbe = true)
+    }
+
+    private fun configureRuntimeAutomatically(isolatedGpuProbe: Boolean) {
         // En curso: no relanzar. Si el plan falló, volver a pulsar equivale a reintentar.
         _runtimeAuto.value?.let { if (it.isRunning && !it.failed) return }
         runtimeAutoJob = viewModelScope.launch {
@@ -452,14 +460,15 @@ class EnginesViewModel(
             )
             val kitComponents = plan.filter { it.kind in postSetup }
             val beforeSetup = plan.filter { it.kind !in postSetup }
-            // APT y wineboot cuentan como pasos reales del primer inicio.
-            val total = plan.size + 2
+            // The isolated probe runs its own wineboot with its own X server.
+            val setupSteps = if (isolatedGpuProbe) "APT" else "APT + Wine"
+            val total = plan.size + if (isolatedGpuProbe) 1 else 2
             _runtimeAuto.value = RuntimeAutoUi(
                 total = total,
                 done = 0,
                 current = null,
                 log = listOf(
-                    "Pasos del plan: $total (${plan.size} piezas pendientes + APT + Wine).",
+                    "Pasos del plan: $total (${plan.size} piezas pendientes + $setupSteps).",
                     if (plan.isEmpty()) {
                         "No falta ninguna pieza del kit; solo se refresca el entorno."
                     } else {
@@ -504,6 +513,16 @@ class EnginesViewModel(
                     installRuntimeAutomatically(release)
                     done++
                     _runtimeAuto.update { it?.copy(done = done) }
+                }
+
+                if (isolatedGpuProbe) {
+                    step = "Verificando kit para el sondeo aislado"
+                    val missing = withContext(Dispatchers.IO) { plan.filterNot(runtimeKitInstaller::isInstalled) }
+                    check(missing.isEmpty()) { "Piezas sin instalar: ${missing.joinToString { it.kind.label }}" }
+                    _runtimeAuto.update { it?.copy(
+                        current = "Kit listo para el sondeo aislado", kitReady = true, isDone = true,
+                    ) }
+                    return@launch
                 }
 
                 // Warm-up: realizar el lento wineboot durante la primera instalación,
@@ -626,6 +645,8 @@ class EnginesViewModel(
                     }
                 }
                 _runtimeAuto.update { it?.copy(current = "Instalación completa", log = it.log + "\n\n[✓] TODO EL SISTEMA ESTÁ LISTO", isDone = true) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 _runtimeAuto.update {
                     it?.copy(

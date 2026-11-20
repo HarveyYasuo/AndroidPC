@@ -382,6 +382,20 @@ el color esperado y qué color hay en el centro. La aprobación sigue
 requiriendo los dos colores en el framebuffer de Xvfb. En Test Lab,
 solo el 10T incorpora `x11-apps:arm64` a la preparación de QA.
 
+La tercera ejecución agotó el tiempo de Test Lab. A los 1680 s el
+instalador estaba descargando DXVK. Después, Turnip volvió a verificar
+el chip `0x07030002` y empezó el sondeo Xvfb. El registro disponible
+termina antes de las capturas y del resultado de la prueba.
+
+El APK de instrumentación incorpora ahora DXVK 3.0.2 con el tamaño y
+SHA-256 del catálogo de AndroidPC. En el 10T de Test Lab, la prueba lo
+instala antes de ejecutar el plan del runtime y omite la preparación del
+prefijo compartido y los motores ajenos al sondeo. Wine sigue pasando
+por `wineboot` en el prefijo aislado. El log emite los hitos de `wineboot`
+y el resultado de cada captura conforme ocurren. Para la siguiente
+ejecución, selecciona 45 minutos en las opciones avanzadas de Test Lab.
+[Opciones de la consola de Firebase](https://firebase.google.com/docs/test-lab/android/firebase-console)
+
 El 19 de noviembre de 2026 la prueba por ADB pasó en el Galaxy S23+
 físico de Device Streaming, `SM-S916U` (`dm2q`), API 34. Vulkan de
 Android y DD-Turnip Linux v0.8.0 dentro de PRoot confirmaron la Adreno

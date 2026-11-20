@@ -70,7 +70,7 @@ class EngineInstaller(private val context: Context) {
                 if (target.exists()) throw EngineException("La versión ${release.version} ya está instalada")
 
                 // Parcial estable: si se corta la red o se cierra la app, se reanuda (HTTP Range).
-                archive = File(context.cacheDir, "dl-${release.kind}-${release.version}.part")
+                archive = cachedArchive(context, release)
 
                 onProgress(EngineInstallProgress(release.kind, release.version, "Descargando ${release.url}", null))
                 val downloadFraction = download(release, archive) { written, total ->
@@ -347,6 +347,9 @@ class EngineInstaller(private val context: Context) {
     private fun key(kind: String, version: String): String = "$kind::$version"
 
     companion object {
+        internal fun cachedArchive(context: Context, release: EngineRelease): File =
+            File(context.cacheDir, "dl-${release.kind}-${release.version}.part")
+
         private const val ENGINE_MANIFEST = ".engine-manifest"
     }
 }

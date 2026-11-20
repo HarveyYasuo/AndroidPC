@@ -1770,7 +1770,8 @@ class WineManager(
                 export WINEDEBUG="${'$'}{ANDROIDPC_WINEBOOT_DEBUG:--all}"
                 export WINEDLLOVERRIDES="mscoree,mshtml,winemenubuilder.exe="
                 boot_code=0
-                if test -n "${'$'}{ANDROIDPC_WINEBOOT_DEBUG:-}"; then
+                if test -n "${'$'}{ANDROIDPC_WINEBOOT_DEBUG:-}" ||
+                    test "${'$'}{ANDROIDPC_D3D11_INSPECT_COLORS:-0}" = 1; then
                     echo "PANVK_D3D11_WINEBOOT_START limit=${wineBootSeconds}s"
                 fi
                 /usr/bin/timeout -k 2 $wineBootSeconds "${'$'}3" "${'$'}4" wineboot -i >"${'$'}work/boot.log" 2>&1 || boot_code=${'$'}?
@@ -1815,6 +1816,7 @@ class WineManager(
                                     -out "${'$'}work/root-${'$'}color.xwd" 2>/dev/null || true
                                 /usr/bin/timeout -k 1 1 /usr/bin/xwd -silent -nobdrs -name 'AndroidPC DXVK QA' \
                                     -out "${'$'}work/window-${'$'}color.xwd" 2>/dev/null || true
+                                echo "D3D11_X11_CAPTURE_ATTEMPT_DONE rgb=#${'$'}color"
                             fi
                         done
                     fi
@@ -1890,6 +1892,13 @@ class WineManager(
                     val confirmed = mutableSetOf<Int>()
                     val frame = File(scratch, "Xvfb_screen0")
                     val config = DisplayConfig(width = 512, height = 512)
+                    val reportedColors = mutableSetOf<Int>()
+                    fun describeCapture(color: Int): String {
+                        val hex = "%06x".format(color)
+                        val window = describeDxvkCapture(File(scratch, "window-$hex.xwd"), config, color)
+                        val root = describeDxvkCapture(File(scratch, "root-$hex.xwd"), config, color)
+                        return "esperado=#$hex ventana=$window raíz=$root"
+                    }
                     val wineBooted = CompletableDeferred<Unit>()
                     val sampler = launch {
                         wineBooted.await()
@@ -1908,18 +1917,24 @@ class WineManager(
                     val (code, output) = try {
                         panvkProbeCommand(args, probeEnv, dependencyDir, timeoutSeconds = dxvkTimeoutSeconds) { line ->
                             if (line == "PANVK_D3D11_WINEBOOT_OK") wineBooted.complete(Unit)
-                            if (firebasePixel && line.startsWith("PANVK_D3D11_WINEBOOT_START ")) {
+                            if ((firebasePixel || inspectColors) && line.startsWith("PANVK_D3D11_WINEBOOT_START ")) {
                                 log("[GPU-DIAG] $line")
+                            }
+                            if (inspectColors) {
+                                if (line == "PANVK_D3D11_WINEBOOT_OK") log("[GPU-DIAG] $line")
+                                val color = line.substringAfter("D3D11_X11_CAPTURE_ATTEMPT_DONE rgb=#", "").toIntOrNull(16)
+                                if (color != null && color in wanted && reportedColors.add(color)) {
+                                    log("[GPU-DIAG] Captura X11: ${describeCapture(color)}")
+                                }
                             }
                         }
                     } finally {
                         sampler.cancelAndJoin()
                     }
-                    val captures = if (inspectColors) wanted.joinToString(separator = "\n", prefix = "\n") { color ->
-                        val hex = "%06x".format(color)
-                        val window = describeDxvkCapture(File(scratch, "window-$hex.xwd"), config, color)
-                        val root = describeDxvkCapture(File(scratch, "root-$hex.xwd"), config, color)
-                        "D3D11_X11_CAPTURE esperado=#$hex ventana=$window raíz=$root"
+                    val captures = if (inspectColors) {
+                        (wanted - reportedColors).joinToString(separator = "") { color ->
+                            "\nD3D11_X11_CAPTURE ${describeCapture(color)}"
+                        }
                     } else ""
                     if (code != 0) return@coroutineScope code to (output + captures)
                     if (confirmed.containsAll(wanted)) {
