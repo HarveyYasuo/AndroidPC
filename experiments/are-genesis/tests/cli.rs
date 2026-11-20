@@ -435,3 +435,22 @@ fn androidpc_reads_stdin_and_discards_unrelated_logs() {
     assert_eq!(report["report"]["stages"]["android_vulkan"], "passed");
     assert_eq!(report["new_record"], false);
 }
+
+#[test]
+fn androidpc_reads_misencoded_firebase_completion_and_captures() {
+    let dir = tempdir().unwrap();
+    let log = dir.path().join("firebase-export.txt");
+    let source = tagged_success(100)
+        + &threadtime(
+            100,
+            &[
+                "[GPU-DIAG] Captura X11: esperado=#00ff00 ventana=25/25 (centro=#00ff00) raíz=25/25 (centro=#00ff00)",
+            ],
+        );
+    let misencoded: String = source.bytes().map(char::from).collect();
+    fs::write(&log, misencoded).unwrap();
+    let output = assessment(dir.path(), &log, "firebase", QA_BUILD, true);
+    assert_eq!(output["report"]["smoke_pass_marker"], true);
+    assert_eq!(output["report"]["captures"][0]["root_exact"], true);
+    assert_eq!(output["report"]["reference_eligible"], true);
+}

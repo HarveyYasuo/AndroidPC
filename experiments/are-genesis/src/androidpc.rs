@@ -5,6 +5,7 @@ use clap::{Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     fs::File,
     io::{self, Read},
     path::{Path, PathBuf},
@@ -318,7 +319,8 @@ fn parse(text: &str, source: Origin, build: Option<String>) -> Result<Report> {
     let mut magenta = false;
     let mut saw_marker = false;
     for entry in messages {
-        let message = entry.body;
+        let decoded = decode_export_message(entry.body);
+        let message = decoded.as_ref();
         if let Some(raw) = host_line(message) {
             saw_marker = true;
             if let Some(gpu) = host_gpu(raw) {
@@ -466,6 +468,23 @@ fn parse(text: &str, source: Origin, build: Option<String>) -> Result<Report> {
         && report.framebuffer_pass_marker
         && report.stages.complete();
     Ok(report)
+}
+
+fn decode_export_message(message: &str) -> Cow<'_, str> {
+    // Some console exports interpret UTF-8 as Latin-1 and then save it as UTF-8.
+    // Reverse that transformation only when all bytes form a valid UTF-8 message.
+    if message.contains('Ã') {
+        let bytes = message
+            .chars()
+            .map(u8::try_from)
+            .collect::<Result<Vec<_>, _>>();
+        if let Ok(bytes) = bytes
+            && let Ok(decoded) = String::from_utf8(bytes)
+        {
+            return Cow::Owned(decoded);
+        }
+    }
+    Cow::Borrowed(message)
 }
 
 fn host_line(line: &str) -> Option<&str> {
