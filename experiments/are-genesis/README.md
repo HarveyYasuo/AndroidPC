@@ -125,7 +125,9 @@ Usa los APK de AndroidPC QA y de instrumentación preparados con los assets aisl
 
 `are androidpc assess` conserva la ruta en su informe. Una ruta de descubrimiento no puede convertirse en una referencia gráfica. Si se probó un perfil, ARE exige los resultados del sondeo y de la presentación en el mismo dispositivo. El perfil del 10T está fijado en el APK de QA de esta fase. Los perfiles adicionales se incorporarán a partir de pruebas físicas verificadas.
 
-El Galaxy A14 5G ya confirmó Vulkan nativo en la fase de descubrimiento. La Mali‑G57 MC2 también tiene resultados publicados por PanVK‑kbase en otro dispositivo. El candidato de AndroidPC sigue pendiente de validación en el A14 con glibc y PRoot. El APK reutiliza el controlador ARM64 ya empaquetado y su hash fijo. En Logcat, `PanVK G57 en PRoot rechazado` distingue un fallo del invitado y `4/4 DXVK presentó` identifica el cierre exitoso. [Pruebas de PanVK‑kbase v26.3.1](https://github.com/zenithblue-oss/panvk-kbase-android/releases/tag/panvk-kbase-v26.3.1)
+El 20 de noviembre de 2026, el Galaxy A14 5G físico con Android 14 (API 34) pasó la prueba `candidate_probe` de los APK de QA de `7666d4b`. El Logcat identifica la Mali‑G57 MC2 (`0x90930010`) y confirma al final los 16 `Present` de DXVK y ambos colores en Xvfb. Entre la selección del candidato y el cierre transcurrieron 6 min 36,484 s. La prueba solo llega a ese cierre después de verificar la GPU PanVK en PRoot. El APK reutilizó el controlador glibc ARM64 empaquetado y su hash fijo. [Pruebas de PanVK‑kbase v26.3.1](https://github.com/zenithblue-oss/panvk-kbase-android/releases/tag/panvk-kbase-v26.3.1)
+
+Las dos líneas compartidas se guardaron en ARE como resultado parcial aprobado en presentación. Para registrar esa ejecución como referencia reutilizable, importa las líneas `AndroidPC-TestLab` de la misma prueba, desde `Dispositivo` hasta `4/4 DXVK presentó`.
 
 ## Contratos para extender la integración
 
