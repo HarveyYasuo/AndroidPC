@@ -9,6 +9,7 @@ import com.harvey.pcruntimeparaandroid.data.db.GameProfileEntity
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteEngine
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteLibraryPolicy
 import com.harvey.pcruntimeparaandroid.data.display.DisplayConfig
+import com.harvey.pcruntimeparaandroid.data.display.describeXwdCapture
 import com.harvey.pcruntimeparaandroid.data.device.DeviceDetector
 import com.harvey.pcruntimeparaandroid.data.device.GpuFamily
 import org.json.JSONArray
@@ -1805,6 +1806,14 @@ class WineManager(
                     echo 'D3D11_X11_CAPTURE xwd no disponible'
                     capture_colors=0
                 fi
+                capture_xwd() {
+                    destination="${'$'}1"
+                    shift
+                    status=0
+                    /usr/bin/timeout -k 0.25 3 /usr/bin/env -u LD_LIBRARY_PATH /usr/bin/xwd -silent "${'$'}@" \
+                        >"${'$'}destination.xwd" 2>"${'$'}destination.err" || status=${'$'}?
+                    printf '%s\n' "${'$'}status" >"${'$'}destination.status"
+                }
                 while test "${'$'}attempts" -lt ${(dxvkRunSeconds - 1) * 5}; do
                     if test "${'$'}capture_colors" = 1 && test -s "${'$'}report"; then
                         for color in 00ff00 ff00ff; do
@@ -1812,10 +1821,12 @@ class WineManager(
                                 grep -q "^D3D11_COLOR_HOLD rgb=#${'$'}color" "${'$'}report"; then
                                 touch "${'$'}work/captured-${'$'}color"
                                 sleep 0.35
-                                /usr/bin/timeout -k 1 1 /usr/bin/xwd -silent -root \
-                                    -out "${'$'}work/root-${'$'}color.xwd" 2>/dev/null || true
-                                /usr/bin/timeout -k 1 1 /usr/bin/xwd -silent -nobdrs -name 'AndroidPC DXVK QA' \
-                                    -out "${'$'}work/window-${'$'}color.xwd" 2>/dev/null || true
+                                capture_xwd "${'$'}work/root-${'$'}color" -root &
+                                root_capture=${'$'}!
+                                capture_xwd "${'$'}work/window-${'$'}color" -nobdrs -name 'AndroidPC DXVK QA' &
+                                window_capture=${'$'}!
+                                wait "${'$'}root_capture" || true
+                                wait "${'$'}window_capture" || true
                                 echo "D3D11_X11_CAPTURE_ATTEMPT_DONE rgb=#${'$'}color"
                             fi
                         done
@@ -1895,8 +1906,8 @@ class WineManager(
                     val reportedColors = mutableSetOf<Int>()
                     fun describeCapture(color: Int): String {
                         val hex = "%06x".format(color)
-                        val window = describeDxvkCapture(File(scratch, "window-$hex.xwd"), config, color)
-                        val root = describeDxvkCapture(File(scratch, "root-$hex.xwd"), config, color)
+                        val window = describeDxvkCapture(scratch, "window-$hex", color)
+                        val root = describeDxvkCapture(scratch, "root-$hex", color)
                         return "esperado=#$hex ventana=$window raíz=$root"
                     }
                     val wineBooted = CompletableDeferred<Unit>()
@@ -1951,28 +1962,30 @@ class WineManager(
         }
     }
 
-    private fun describeDxvkCapture(file: File, config: DisplayConfig, color: Int): String {
-        val pixels = readDxvkProbePixels(file, config, checkXwdHeader = true)
-        val center = pixels.getOrNull(pixels.size / 2) ?: return "sin captura válida"
-        return "${pixels.count { it == color }}/${pixels.size} (centro=#${"%06x".format(center)})"
+    private fun describeDxvkCapture(scratch: File, name: String, color: Int): String {
+        val status = File(scratch, "$name.status")
+        if (!status.isFile) return "xwd sin resultado"
+        val exitCode = try {
+            status.readText().trim().toIntOrNull()
+        } catch (_: java.io.IOException) {
+            null
+        } ?: return "estado de xwd ilegible"
+        if (exitCode == 0) return describeXwdCapture(File(scratch, "$name.xwd"), color)
+        val error = runCatching {
+            File(scratch, "$name.err").reader().use { input ->
+                val buffer = CharArray(200)
+                val count = input.read(buffer)
+                if (count > 0) RuntimeLog.sanitize(String(buffer, 0, count)).replace('\n', ' ').trim() else ""
+            }
+        }.getOrDefault("")
+        return "xwd exit=$exitCode" + if (error.isEmpty()) "" else " ($error)"
     }
 
     /** Read a 5x5 grid of BGRX pixels from the XWD framebuffer, including its center. */
-    private fun readDxvkProbePixels(frame: File, config: DisplayConfig, checkXwdHeader: Boolean = false): List<Int> = try {
+    private fun readDxvkProbePixels(frame: File, config: DisplayConfig): List<Int> = try {
         RandomAccessFile(frame, "r").use { input ->
             val start = input.length() - config.frameBytes
             if (start < 0) return@use emptyList()
-            if (checkXwdHeader) {
-                // XWD v7 stores a big-endian header, a name and 12 bytes per colormap entry.
-                val header = IntArray(20) { input.readInt() }
-                val imageOffset = header[0] + 12L * header[19]
-                if (header[0] < 100 || header[19] < 0 || imageOffset != start ||
-                    header[1] != 7 || header[2] != 2 || header[3] != 24 ||
-                    header[4] != config.width || header[5] != config.height || header[6] != 0 ||
-                    header[7] != 0 || header[11] != 32 || header[12] != config.strideBytes ||
-                    header[14] != 0x00ff0000 || header[15] != 0x0000ff00 || header[16] != 0x000000ff
-                ) return@use emptyList()
-            }
             buildList {
                 for (row in 1..5) {
                     val y = config.height * row / 6

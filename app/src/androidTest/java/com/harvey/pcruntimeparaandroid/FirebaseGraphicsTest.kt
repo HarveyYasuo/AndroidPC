@@ -219,7 +219,9 @@ class FirebaseGraphicsTest {
                         error,
                     )
                 }
-                assertTrue("El sondeo Wine/DXVK no se completó: ${evidence.takeLast(8).joinToString(" | ")}", presented)
+                val captures = evidence.filter { " Captura X11: " in it }
+                val summary = (captures + evidence.takeLast(8)).distinct().joinToString(" | ")
+                assertTrue("El sondeo Wine/DXVK no se completó: $summary", presented)
                 log("4/4 DXVK presentó 16 frames y Xvfb confirmó los dos colores")
             } finally {
                 if (engines.runtimeAuto.value?.isDone == false) scenario.onActivity { engines.cancelRuntimeAuto() }

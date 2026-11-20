@@ -396,6 +396,16 @@ y el resultado de cada captura conforme ocurren. Para la siguiente
 ejecución, selecciona 45 minutos en las opciones avanzadas de Test Lab.
 [Opciones de la consola de Firebase](https://firebase.google.com/docs/test-lab/android/firebase-console)
 
+La prueba siguiente terminó en 21 min 48 s. DXVK leyó ambos backbuffers
+y devolvió `S_OK` en los 16 `Present`. El framebuffer no confirmó
+ningún color y las capturas de ventana y raíz se reportaron como
+inválidas en las dos fases. El registro anterior descartaba el error
+de `xwd` y no distinguía un archivo ausente de un formato incompatible.
+La sonda ahora captura ambas superficies en paralelo, guarda el código
+de salida y el error de cada comando y valida el archivo según su propia
+cabecera. El resumen de la prueba conserva las dos líneas `Captura X11`.
+El criterio de aprobación sigue siendo el muestreo del framebuffer.
+
 El 19 de noviembre de 2026 la prueba por ADB pasó en el Galaxy S23+
 físico de Device Streaming, `SM-S916U` (`dm2q`), API 34. Vulkan de
 Android y DD-Turnip Linux v0.8.0 dentro de PRoot confirmaron la Adreno
