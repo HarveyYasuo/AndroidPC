@@ -470,6 +470,22 @@ El informe separa la inicialización de Wine de las comprobaciones de
 presentación y conserva un extracto de `wineboot`. Queda pendiente
 confirmar si estas dependencias permiten pasar a DXVK.
 
+El siguiente resultado del Pixel 8 volvió a enumerar la Mali-G715 en
+PRoot. `wineboot` alcanzó el arranque de `syswow64/rundll32.exe` y
+terminó con 124. El log también mostró avisos de GTK, CUPS y de carga
+de una dependencia de GStreamer. Ubuntu instala el núcleo de GStreamer
+con el paquete base ya solicitado. El wrapper de GStreamer en Box64
+0.4.4 upstream también declara GTK. La configuración QA del Pixel 8
+añade GTK ARM64, que depende de CUPS, y registra la resolución de esos
+SONAME por el enlazador de PRoot antes de arrancar Wine. El sondeo
+conserva los primeros errores de carga distintos y el final de
+`wineboot`. Su límite de inicialización en ese modelo pasa a 300
+segundos. El diagnóstico causal y la presentación DXVK siguen
+pendientes de comprobación en el dispositivo.
+[Dependencias de GStreamer](https://packages.ubuntu.com/noble-updates/libgstreamer-plugins-base1.0-0)
+[Wrapper de GStreamer en Box64 0.4.4](https://github.com/ptitSeb/box64/blob/v0.4.4/src/wrapped/wrappedgstreamer.c#L1427)
+[Dependencias de GTK](https://packages.ubuntu.com/noble/libgtk-3-0t64)
+
 ## Criterios de aceptación
 
 - [x] La build QA compila Kotlin + C/NDK en Windows sin errores.

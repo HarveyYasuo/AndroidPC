@@ -1090,7 +1090,8 @@ class WineManager(
             } else addAll(args)
         }
         val firebaseWineLibs = if (firebaseQa && Build.MODEL == "Pixel 8") {
-            listOf("libdbus-1-3:arm64", "libgstreamer-plugins-base1.0-0:arm64")
+            // GTK also brings in the native CUPS library that Box64 tries to load.
+            listOf("libdbus-1-3:arm64", "libgstreamer-plugins-base1.0-0:arm64", "libgtk-3-0t64:arm64")
         } else emptyList()
         val steps = listOf(
             listOf("apt-get", "install", "-y", "-f") to "Reparando posibles dependencias rotas...",
@@ -1479,13 +1480,45 @@ class WineManager(
                     "$name, vulkaninfo: " + HardwareGpuPolicy.failureSummary(HardwareGraphicsApi.VULKAN, output, code),
                 )
             log("[GPU-DIAG] $name: ${gpu.deviceName} verificada en PRoot.")
+            if (panvk) inspectFirebaseWineLibraries(env, dependencies, log)
             return verifyDxvkPresentation(
                 gpu, env, dependencies, tools, log, logTag = "[GPU-DIAG]",
-                disableVsync = turnip, traceWineBoot = panvk,
+                disableVsync = turnip, firebasePixel = panvk,
             )
         } finally {
             scratch.deleteRecursively()
         }
+    }
+
+    private suspend fun inspectFirebaseWineLibraries(
+        env: Map<String, String>,
+        dependencyDir: String?,
+        log: (String) -> Unit,
+    ) {
+        val script = """
+            status=0
+            for library do
+                path="/usr/lib/aarch64-linux-gnu/${'$'}library"
+                if result=${'$'}(/lib/ld-linux-aarch64.so.1 --list "${'$'}path" 2>&1); then
+                    printf '%s: OK\n' "${'$'}library"
+                else
+                    status=1
+                    printf '%s: %s\n' "${'$'}library" "${'$'}(printf '%s\n' "${'$'}result" | tail -n 1)"
+                fi
+            done
+            exit "${'$'}status"
+        """.trimIndent()
+        val (code, output) = panvkProbeCommand(
+            listOf(
+                "/bin/sh", "-c", script, "wine-libraries",
+                "libdbus-1.so.3", "libgstreamer-1.0.so.0", "libgstvideo-1.0.so.0",
+                "libgstaudio-1.0.so.0", "libgtk-3.so.0", "libcups.so.2",
+            ),
+            env + ("LC_ALL" to "C"), dependencyDir, timeoutSeconds = 12,
+        )
+        val details = output.lineSequence().filter { it.isNotBlank() }.take(6)
+            .joinToString(" | ") { RuntimeLog.sanitize(it).take(160) }
+        log("[GPU-DIAG] Enlace ARM64 de Wine (exit=$code): $details")
     }
 
     private suspend fun verifyDxvkPresentation(
@@ -1496,20 +1529,25 @@ class WineManager(
         log: (String) -> Unit,
         logTag: String = "[PANVK]",
         disableVsync: Boolean = false,
-        traceWineBoot: Boolean = false,
+        firebasePixel: Boolean = false,
     ): Boolean {
         if (disableVsync) log("$logTag Prueba Xvfb con dxgi.syncInterval = 0.")
         val (code, output) = probePanvkX11(
             env, dependencyDir, tools, log, gpu.deviceName,
-            disableVsync = disableVsync, traceWineBoot = traceWineBoot,
+            disableVsync = disableVsync, firebasePixel = firebasePixel,
         )
         val bootFailure = output.lineSequence().firstOrNull { it.startsWith("PANVK_D3D11_WINEBOOT_FAILED ") }
         if (code == 24 && bootFailure != null) {
             val colors = Regex("\u001B\\[[0-9;]*m")
-            val bootTail = output.substringAfter(bootFailure).lineSequence()
-                .filter { it.isNotBlank() }.toList().takeLast(8)
-                .joinToString(" | ") { RuntimeLog.sanitize(colors.replace(it, "")).take(110) }
+            val bootLines = output.substringAfter(bootFailure).lineSequence()
+                .map { RuntimeLog.sanitize(colors.replace(it, "")) }.filter { it.isNotBlank() }
+                .toList()
             log("$logTag Falló la inicialización del prefijo Wine: $bootFailure")
+            val box64 = bootLines.filter { it.startsWith("PANVK_WINEBOOT_BOX64 ") }.distinct()
+                .joinToString(" | ") { it.removePrefix("PANVK_WINEBOOT_BOX64 ").take(200) }
+            if (box64.isNotEmpty()) log("$logTag Bibliotecas Box64: $box64")
+            val bootTail = bootLines.filterNot { it.startsWith("PANVK_WINEBOOT_BOX64 ") }
+                .takeLast(8).joinToString(" | ") { it.take(110) }
             if (bootTail.isNotEmpty()) log("$logTag Wineboot: $bootTail")
             return false
         }
@@ -1638,10 +1676,13 @@ class WineManager(
         log: (String) -> Unit,
         deviceName: String = "",
         disableVsync: Boolean = false,
-        traceWineBoot: Boolean = false,
+        firebasePixel: Boolean = false,
     ): Pair<Int, String> {
         val tmp = File(resolver.runtimeDir, "tmp").apply { mkdirs() }
         val scratch = java.nio.file.Files.createTempDirectory(tmp.toPath(), "panvk-x11-").toFile()
+        val wineBootSeconds = if (firebasePixel) 300 else 175
+        // Keep time for Xvfb startup, the 31 s DXVK executable and cleanup.
+        val dxvkTimeoutSeconds = wineBootSeconds + 39
         val script = """
             set -eu
             work="${'$'}1"
@@ -1652,7 +1693,7 @@ class WineManager(
                 echo PANVK_X11_DISPLAY_BUSY; exit 21
             fi
             x_seconds=25
-            if test "${'$'}mode" = dxvk; then x_seconds=220; fi
+            if test "${'$'}mode" = dxvk; then x_seconds=${dxvkTimeoutSeconds + 6}; fi
             /usr/bin/timeout -k 2 "${'$'}x_seconds" /usr/bin/Xvfb "${'$'}display" -ac -noreset -nolisten tcp \
                 -screen 0 512x512x24 -extension GLX -fbdir "${'$'}work" >"${'$'}work/server.log" 2>&1 &
             xpid=${'$'}!
@@ -1683,9 +1724,16 @@ class WineManager(
                 export WINEDEBUG="${'$'}{ANDROIDPC_WINEBOOT_DEBUG:--all}"
                 export WINEDLLOVERRIDES="mscoree,mshtml,winemenubuilder.exe="
                 boot_code=0
-                /usr/bin/timeout -k 2 175 "${'$'}3" "${'$'}4" wineboot -i >"${'$'}work/boot.log" 2>&1 || boot_code=${'$'}?
+                if test -n "${'$'}{ANDROIDPC_WINEBOOT_DEBUG:-}"; then
+                    echo "PANVK_D3D11_WINEBOOT_START limit=${wineBootSeconds}s"
+                fi
+                /usr/bin/timeout -k 2 $wineBootSeconds "${'$'}3" "${'$'}4" wineboot -i >"${'$'}work/boot.log" 2>&1 || boot_code=${'$'}?
                 if test "${'$'}boot_code" -ne 0; then
                     echo "PANVK_D3D11_WINEBOOT_FAILED exit=${'$'}boot_code"
+                    if test -n "${'$'}{ANDROIDPC_WINEBOOT_DEBUG:-}"; then
+                        grep -Ei 'Error initializing native|loading (a )?needed libs|error loading needed lib' "${'$'}work/boot.log" |
+                            awk '!seen[${'$'}0]++ {print "PANVK_WINEBOOT_BOX64 " ${'$'}0; if (++count == 6) exit}'
+                    fi
                     tail -n 10 "${'$'}work/boot.log"
                     exit 24
                 fi
@@ -1765,7 +1813,7 @@ class WineManager(
                 probeEnv.keys.removeAll { it.startsWith("DXVK_") }
                 probeEnv["ANDROIDPC_DXVK_DEVICE"] = deviceName
                 if (disableVsync) probeEnv["ANDROIDPC_X11_WINDOW_TRACE"] = "1"
-                if (traceWineBoot) probeEnv["ANDROIDPC_WINEBOOT_DEBUG"] = "-all,err+all,trace+wineboot,warn+service"
+                if (firebasePixel) probeEnv["ANDROIDPC_WINEBOOT_DEBUG"] = "-all,err+all,trace+wineboot,warn+service"
                 args.addAll(listOf("dxvk", dxvk.box64, dxvk.wine, dxvk.wineserver))
             }
             if (dxvk == null) {
@@ -1793,8 +1841,11 @@ class WineManager(
                         }
                     }
                     val (code, output) = try {
-                        panvkProbeCommand(args, probeEnv, dependencyDir, timeoutSeconds = 214) { line ->
+                        panvkProbeCommand(args, probeEnv, dependencyDir, timeoutSeconds = dxvkTimeoutSeconds) { line ->
                             if (line == "PANVK_D3D11_WINEBOOT_OK") wineBooted.complete(Unit)
+                            if (firebasePixel && line.startsWith("PANVK_D3D11_WINEBOOT_START ")) {
+                                log("[GPU-DIAG] $line")
+                            }
                         }
                     } finally {
                         sampler.cancelAndJoin()
