@@ -405,6 +405,16 @@ la presentación en Xvfb sin VSync. El informe recoge el modo elegido
 por Vulkan y sigue exigiendo 16 retornos correctos y ambos colores en
 el framebuffer. [Configuración de DXVK 3.0.2](https://github.com/doitsujin/dxvk/blob/v3.0.2/dxvk.conf)
 
+En la ejecución con ese ajuste, DXVK eligió `VK_PRESENT_MODE_IMMEDIATE_KHR`
+en la Adreno 740, confirmó los dos colores con lectura D3D11 y completó
+los 16 `Present`. El único punto leído en Xvfb, el centro, siguió negro
+y el sondeo devolvió 25. El verificador ahora lee una cuadrícula de 5×5.
+En la prueba aislada del OnePlus registra además la posición, el tamaño
+y el estado de la ventana de Wine. Si se repite el código 25, ejecuta
+`vkcube` con el mismo ICD y modo inmediato en otro Xvfb y registra si
+cambia su framebuffer. Ese resultado es diagnóstico. Para aprobar DXVK
+siguen siendo necesarios los 16 `Present` y ambos colores en Xvfb.
+
 El Pixel 8 alcanzó el límite previo de 20 minutos durante la descarga
 inicial del RootFS. La nueva instrumentación lleva el mismo Ubuntu Base
 24.04.4-p2 en el APK de prueba (29 870 567 bytes). La instrumentación lo

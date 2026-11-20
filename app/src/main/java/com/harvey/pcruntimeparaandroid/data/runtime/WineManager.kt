@@ -1528,6 +1528,9 @@ class WineManager(
         if (modes.isNotEmpty()) log("$logTag Modos de presentación Vulkan: ${modes.joinToString(" | ")}")
         if (adapter != null) log("$logTag $adapter")
         evidence.forEach { log("$logTag $it") }
+        val window = output.lineSequence().filter { it.startsWith("D3D11_X11_WINDOW ") }
+            .take(6).joinToString(" | ") { it.removePrefix("D3D11_X11_WINDOW ").trim() }
+        if (window.isNotEmpty()) log("$logTag Ventana X11: $window")
         if (code != 0 || version == null || adapter == null ||
             !evidence.containsAll(listOf("D3D11_READBACK rgb=#00ff00", "D3D11_READBACK rgb=#ff00ff",
                 "D3D11_PRESENT_OK frames=16", "PANVK_D3D11_PIXELS_OK"))
@@ -1542,6 +1545,17 @@ class WineManager(
             log("$logTag RECHAZADO: Direct3D 11/DXVK (exit=$code). ${probeFailure(output)}")
             if (lastPresent != null) log("$logTag Última llamada: $lastPresent")
             if (graphicsErrors.isNotEmpty()) log("$logTag DXVK/X11: $graphicsErrors")
+            if (code == 25 && disableVsync) {
+                val (cubeCode, cubeOutput) = probePanvkX11(
+                    env + ("MESA_VK_WSI_PRESENT_MODE" to "immediate"), dependencyDir, null, log,
+                )
+                val details = if (cubeOutput.lineSequence().any { it == "PANVK_X11_FRAME_CHANGED" }) {
+                    "PANVK_X11_FRAME_CHANGED"
+                } else {
+                    probeFailure(cubeOutput).ifBlank { cubeOutput.lineSequence().lastOrNull { it.isNotBlank() }.orEmpty().take(180) }
+                }
+                log("$logTag vkcube (mismo ICD, modo inmediato, Xvfb separado): exit=$cubeCode. $details")
+            }
             return false
         }
         log("$logTag DXVK presentó 16 frames Direct3D 11 y Xvfb observó ambos colores.")
@@ -1689,7 +1703,20 @@ class WineManager(
                 launcher=${'$'}!
                 report="${'$'}work/present.txt"
                 attempts=0
+                window_checked=no
+                if test "${'$'}{ANDROIDPC_X11_WINDOW_TRACE:-0}" != 1; then window_checked=yes; fi
                 while test "${'$'}attempts" -lt 150; do
+                    if test "${'$'}window_checked" = no && test -s "${'$'}report" &&
+                        grep -q '^D3D11_PRESENT_RETURN ' "${'$'}report"; then
+                        window_checked=yes
+                        if test -x /usr/bin/xwininfo; then
+                            LC_ALL=C /usr/bin/timeout -k 1 2 /usr/bin/xwininfo -name 'AndroidPC DXVK QA' -stats 2>&1 |
+                                grep -E 'Absolute upper-left|Width:|Height:|Map State:|error:' |
+                                sed 's/^/D3D11_X11_WINDOW /'
+                        else
+                            echo 'D3D11_X11_WINDOW xwininfo no disponible'
+                        fi
+                    fi
                     if test -s "${'$'}report" && grep -Eq '^D3D11_(PRESENT_OK|FAIL) ' "${'$'}report"; then break; fi
                     attempts=${'$'}((attempts + 1))
                     sleep 0.2
@@ -1737,6 +1764,7 @@ class WineManager(
                 File(scratch, "probe-dxvk.conf").writeText(if (disableVsync) "dxgi.syncInterval = 0\n" else "")
                 probeEnv.keys.removeAll { it.startsWith("DXVK_") }
                 probeEnv["ANDROIDPC_DXVK_DEVICE"] = deviceName
+                if (disableVsync) probeEnv["ANDROIDPC_X11_WINDOW_TRACE"] = "1"
                 if (traceWineBoot) probeEnv["ANDROIDPC_WINEBOOT_DEBUG"] = "-all,err+all,trace+wineboot,warn+service"
                 args.addAll(listOf("dxvk", dxvk.box64, dxvk.wine, dxvk.wineserver))
             }
@@ -1746,16 +1774,21 @@ class WineManager(
                 coroutineScope {
                     val wanted = setOf(0x00ff00, 0xff00ff)
                     val observed = linkedSetOf<Int>()
+                    val confirmed = mutableSetOf<Int>()
                     val frame = File(scratch, "Xvfb_screen0")
                     val config = DisplayConfig(width = 512, height = 512)
                     val wineBooted = CompletableDeferred<Unit>()
                     val sampler = launch {
                         wineBooted.await()
                         while (isActive) {
-                            readDxvkProbePixel(frame, config)?.let {
-                                if (observed.size < 12 || it in wanted) observed.add(it)
+                            val pixels = readDxvkProbePixels(frame, config)
+                            pixels.forEach { if (observed.size < 12 || it in wanted) observed.add(it) }
+                            for (color in wanted) {
+                                if (pixels.getOrNull(pixels.size / 2) == color || pixels.count { it == color } >= 3) {
+                                    confirmed.add(color)
+                                }
                             }
-                            if (observed.containsAll(wanted)) break
+                            if (confirmed.containsAll(wanted)) break
                             delay(25)
                         }
                     }
@@ -1767,11 +1800,12 @@ class WineManager(
                         sampler.cancelAndJoin()
                     }
                     if (code != 0) return@coroutineScope code to output
-                    val evidence = observed.joinToString(",") { "#%06x".format(it) }
-                    if (observed.containsAll(wanted)) {
+                    if (confirmed.containsAll(wanted)) {
                         0 to "$output\nPANVK_D3D11_PIXELS_OK\n"
                     } else {
-                        25 to "$output\nPANVK_D3D11_PIXEL_MISMATCH observed=$evidence\n"
+                        val seen = observed.joinToString(",") { "#%06x".format(it) }.ifEmpty { "none" }
+                        val matched = confirmed.joinToString(",") { "#%06x".format(it) }.ifEmpty { "none" }
+                        25 to "$output\nPANVK_D3D11_PIXEL_MISMATCH observed=$seen confirmed=$matched\n"
                     }
                 }
             }
@@ -1780,20 +1814,28 @@ class WineManager(
         }
     }
 
-    /** Xvfb stores BGRX pixels after its XWD header. Sample the center of the probe window. */
-    private fun readDxvkProbePixel(frame: File, config: DisplayConfig): Int? = runCatching {
+    /** Read a 5x5 grid of BGRX pixels from the XWD framebuffer, including its center. */
+    private fun readDxvkProbePixels(frame: File, config: DisplayConfig): List<Int> = try {
         RandomAccessFile(frame, "r").use { input ->
             val start = input.length() - config.frameBytes
-            if (start < 0) return null
-            val center = config.strideBytes * (config.height / 2) +
-                config.bytesPerPixel * (config.width / 2)
-            input.seek(start + center)
-            val blue = input.readUnsignedByte()
-            val green = input.readUnsignedByte()
-            val red = input.readUnsignedByte()
-            (red shl 16) or (green shl 8) or blue
+            if (start < 0) return@use emptyList()
+            buildList {
+                for (row in 1..5) {
+                    val y = config.height * row / 6
+                    for (column in 1..5) {
+                        val x = config.width * column / 6
+                        input.seek(start + config.strideBytes * y + config.bytesPerPixel * x)
+                        val blue = input.readUnsignedByte()
+                        val green = input.readUnsignedByte()
+                        val red = input.readUnsignedByte()
+                        add((red shl 16) or (green shl 8) or blue)
+                    }
+                }
+            }
         }
-    }.getOrNull()
+    } catch (_: java.io.IOException) {
+        emptyList()
+    }
 
     /**
      * Mandatory PRE-LAUNCH GPU check. The software Vulkan loader can return a
