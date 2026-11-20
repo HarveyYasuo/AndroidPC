@@ -74,12 +74,14 @@ class FirebaseGraphicsTest {
         val interactiveAdb = arguments.getString("androidpcInteractiveGpu") == "true"
         val testDoom64 = arguments.getString("androidpcQaDoom64") == "true"
         if (testDoom64) assertTrue("DOOM 64 requiere el sondeo interactivo por ADB.", interactiveAdb)
+        val adrenoChip = HardwareGpuPolicy.qaAdrenoChip(
+            Build.VERSION.SDK_INT, Build.MANUFACTURER, Build.DEVICE, Build.MODEL, interactiveAdb,
+        )
         if (interactiveAdb) {
             assertTrue(
-                "La prueba por ADB requiere Galaxy S23+ con API 34 (detectado ${Build.MODEL}/${Build.DEVICE}, API ${Build.VERSION.SDK_INT})",
-                HardwareGpuPolicy.supportsInteractiveAdrenoProbe(
-                    Build.VERSION.SDK_INT, Build.MANUFACTURER, Build.DEVICE, Build.MODEL,
-                ),
+                "La prueba por ADB requiere Galaxy S23+ o OnePlus 10T con API 34 " +
+                    "(detectado ${Build.MODEL}/${Build.DEVICE}, API ${Build.VERSION.SDK_INT}).",
+                adrenoChip != null,
             )
         } else {
             assertEquals("Firebase Test Lab debe marcar el dispositivo", "true",
@@ -99,8 +101,8 @@ class FirebaseGraphicsTest {
             assertTrue("Faltan assets de QA para ADB: ${missing.joinToString()}", missing.isEmpty())
         } else if (useIsolatedDrivers) {
             assumeTrue(
-                "La matriz de controladores solo cubre OnePlus 11 (CPH2449) y Pixel 8 con Android 14",
-                Build.VERSION.SDK_INT == 34 && Build.MODEL in setOf("CPH2449", "Pixel 8"),
+                "La matriz de controladores cubre OnePlus 10T, OnePlus 11 y Pixel 8 con Android 14",
+                Build.VERSION.SDK_INT == 34 && (adrenoChip != null || Build.MODEL == "Pixel 8"),
             )
         }
         log("Dispositivo ${Build.MODEL}, API ${Build.VERSION.SDK_INT}")
@@ -121,8 +123,8 @@ class FirebaseGraphicsTest {
             val adsStatus = if (interactiveAdb) "" else "Anuncios bloqueados. "
             log("2/4 ${adsStatus}Vulkan Android: ${gpu.diagnostic}")
             assertTrue("Vulkan Android no confirmó hardware: ${gpu.diagnostic}", gpu.hardwareConfirmed)
-            if (interactiveAdb) assertTrue("Vulkan Android debe identificar Adreno 740: ${gpu.diagnostic}",
-                HardwareGpuPolicy.isAdreno740(gpu.deviceName.orEmpty()))
+            if (adrenoChip != null) assertTrue("Vulkan Android debe identificar Adreno $adrenoChip: ${gpu.diagnostic}",
+                HardwareGpuPolicy.matchesAdrenoChip(gpu.deviceName.orEmpty(), adrenoChip))
 
             val container = (context.applicationContext as PCLauncherApplication).container
             if (useIsolatedDrivers) runBlocking {

@@ -323,24 +323,24 @@ El APK QA usa el identificador de app de producción pero firma de release
 local: **puede no coincidir con la firma de Play App Signing**. Si Android
 rechaza `adb install -r`, NO desinstalar ni borrar datos.
 
-### Adreno 740 por ADB en Android Device Streaming
+### Adreno por ADB en Android Device Streaming
 
-El catálogo consultado en Android Studio ofrece el Galaxy S23+
-(`dm2q`) con API 34. La instrumentación de QA puede ejecutar el mismo
-sondeo de Turnip que usa el OnePlus 11 mediante un argumento explícito
-de ADB. Comprueba el modelo, la API, Vulkan nativo en la Adreno 740 y el
-adaptador de hardware en PRoot. El criterio visual sigue exigiendo los
-16 `Present` y los dos colores en Xvfb.
+El sondeo interactivo de QA admite el Galaxy S23+ (`dm2q`, Adreno 740)
+y el OnePlus 10T 5G (`OP5552L1`, Adreno 730) con API 34 mediante un
+argumento explícito de ADB. Usa el mismo Turnip Linux que la prueba del
+OnePlus 11 y exige que Android y PRoot identifiquen la Adreno esperada
+para cada modelo. El criterio visual exige los 16 `Present` y los dos
+colores en Xvfb. [Ficha del OnePlus 10T](https://www.oneplus.com/es/10t/specs)
 
 Para este modo se compilan los APK de QA y de instrumentación con
 `-PandroidpcFirebaseTest=true` y el directorio de assets
 `app/build/firebaseGpuAssetsWithWine`. Este paquete ya incluye RootFS,
 Wine 10.10 p3, DD-Turnip y su dependencia de XCB. Antes de iniciar la
-prueba hay que obtener el identificador del S23+ con `adb devices -l`.
+prueba hay que obtener el identificador remoto con `adb devices -l`.
 
 ```powershell
 $adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
-$serial = '<identificador ADB del Galaxy S23+ remoto>'
+$serial = '<identificador ADB del dispositivo remoto>'
 & $adb -s $serial install -r app/build/outputs/apk/qa/app-qa.apk
 & $adb -s $serial install -r -t app/build/outputs/apk/androidTest/qa/app-qa-androidTest.apk
 & $adb -s $serial shell am instrument -w -e androidpcInteractiveGpu true com.harvey.androidpc.test/com.harvey.pcruntimeparaandroid.FirebaseGraphicsRunner
@@ -351,6 +351,11 @@ muestra el avance. El instalador puede reutilizar el runtime dentro de
 la misma sesión del dispositivo. El argumento ADB conserva el
 comportamiento habitual de anuncios. La prueba automática de Firebase
 conserva su comprobación del bloqueo de anuncios.
+
+El OnePlus 10T 5G también es elegible en Test Lab con los mismos APK.
+Selecciona únicamente el equipo físico `OP5552L1` en API 34, en español,
+con un límite de 45 minutos. La instrumentación detecta la Adreno 730
+en Android antes de preparar el runtime. [Catálogo de Google](https://docs.cloud.google.com/developer-device-platform/device-catalog)
 
 El 19 de noviembre de 2026 la prueba por ADB pasó en el Galaxy S23+
 físico de Device Streaming, `SM-S916U` (`dm2q`), API 34. Vulkan de

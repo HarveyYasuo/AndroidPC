@@ -1421,15 +1421,17 @@ class WineManager(
         log: (String) -> Unit,
         run: suspend (VerifiedHardwareGpu, String?, Boolean) -> T,
     ): T {
-        val allowed = if (interactiveAdb) HardwareGpuPolicy.supportsInteractiveAdrenoProbe(
-            Build.VERSION.SDK_INT, Build.MANUFACTURER, Build.DEVICE, Build.MODEL,
-        ) else Build.VERSION.SDK_INT == 34 && Settings.System.getString(
-            resolver.context.contentResolver, "firebase.test.lab",
-        ) == "true"
-        check(allowed)
+        if (!interactiveAdb) {
+            check(Build.VERSION.SDK_INT == 34 && Settings.System.getString(
+                resolver.context.contentResolver, "firebase.test.lab",
+            ) == "true")
+        }
+        val adrenoChip = HardwareGpuPolicy.qaAdrenoChip(
+            Build.VERSION.SDK_INT, Build.MANUFACTURER, Build.DEVICE, Build.MODEL, interactiveAdb,
+        )
         val renderer = DeviceDetector(resolver.context).detect().gpu?.renderer.orEmpty()
         val panvk = !interactiveAdb && Build.MODEL == "Pixel 8" && renderer.contains("Mali-G715", ignoreCase = true)
-        val turnip = (interactiveAdb || Build.MODEL == "CPH2449") && HardwareGpuPolicy.isAdreno740(renderer)
+        val turnip = adrenoChip != null && HardwareGpuPolicy.matchesAdrenoChip(renderer, adrenoChip)
         if (!panvk && !turnip) throw WineNotReadyException(
             "Controlador aislado de QA no autorizado para ${Build.MODEL} (${renderer.take(96)}).",
         )
@@ -1490,7 +1492,7 @@ class WineManager(
             val gpu = HardwareGpuPolicy.vulkan(output, code, requirePanvk = panvk)
                 ?.takeIf {
                     if (panvk) Regex("""\bMali-G715\b""", RegexOption.IGNORE_CASE).containsMatchIn(it.deviceName)
-                    else HardwareGpuPolicy.isAdreno740(it.deviceName)
+                    else adrenoChip != null && HardwareGpuPolicy.matchesAdrenoChip(it.deviceName, adrenoChip)
                 }
                 ?: throw WineNotReadyException(
                     "$name, vulkaninfo: " + HardwareGpuPolicy.failureSummary(HardwareGraphicsApi.VULKAN, output, code),

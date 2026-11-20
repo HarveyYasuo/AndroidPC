@@ -8,24 +8,35 @@ import org.junit.Test
 
 class HardwareGpuPolicyTest {
     @Test fun interactiveAdrenoProbeAcceptsGalaxyS23PlusOnApi34() {
-        assertEquals(true, HardwareGpuPolicy.supportsInteractiveAdrenoProbe(34, "samsung", "dm2q", "SM-S916B"))
-        assertEquals(true, HardwareGpuPolicy.supportsInteractiveAdrenoProbe(34, "Samsung", "dm2qxxx", "SM-S916U1"))
-        assertEquals(true, HardwareGpuPolicy.supportsInteractiveAdrenoProbe(34, "samsung", "dm2q", "Galaxy S23+"))
+        assertEquals(740, HardwareGpuPolicy.qaAdrenoChip(34, "samsung", "dm2q", "SM-S916B", interactiveAdb = true))
+        assertEquals(740, HardwareGpuPolicy.qaAdrenoChip(34, "Samsung", "dm2qxxx", "SM-S916U1", interactiveAdb = true))
+        assertEquals(740, HardwareGpuPolicy.qaAdrenoChip(34, "samsung", "dm2q", "Galaxy S23+", interactiveAdb = true))
+    }
+
+    @Test fun interactiveAdrenoProbeIdentifiesOnePlus10tByDeviceOrModel() {
+        assertEquals(730, HardwareGpuPolicy.qaAdrenoChip(34, "OnePlus", "OP5552L1", "OnePlus 10T", interactiveAdb = true))
+        assertEquals(730, HardwareGpuPolicy.qaAdrenoChip(34, "OnePlus", "", "OP5552L1", interactiveAdb = false))
+        for (model in listOf("CPH2413", "CPH2415", "CPH2417")) {
+            assertEquals(730, HardwareGpuPolicy.qaAdrenoChip(34, "OnePlus", "unknown", model, interactiveAdb = true))
+        }
+        assertNull(HardwareGpuPolicy.qaAdrenoChip(35, "OnePlus", "OP5552L1", "CPH2417", interactiveAdb = true))
     }
 
     @Test fun interactiveAdrenoProbeRejectsOtherHardwareAndApiLevels() {
-        assertEquals(false, HardwareGpuPolicy.supportsInteractiveAdrenoProbe(35, "samsung", "dm2q", "SM-S916B"))
-        assertEquals(false, HardwareGpuPolicy.supportsInteractiveAdrenoProbe(34, "samsung", "dm3q", "SM-S918B"))
-        assertEquals(false, HardwareGpuPolicy.supportsInteractiveAdrenoProbe(34, "samsung", "a50", "SM-A505F"))
-        assertEquals(false, HardwareGpuPolicy.supportsInteractiveAdrenoProbe(34, "OnePlus", "salami", "CPH2449"))
+        assertNull(HardwareGpuPolicy.qaAdrenoChip(35, "samsung", "dm2q", "SM-S916B", interactiveAdb = true))
+        assertNull(HardwareGpuPolicy.qaAdrenoChip(34, "samsung", "dm3q", "SM-S918B", interactiveAdb = true))
+        assertNull(HardwareGpuPolicy.qaAdrenoChip(34, "samsung", "a50", "SM-A505F", interactiveAdb = true))
+        assertNull(HardwareGpuPolicy.qaAdrenoChip(34, "OnePlus", "salami", "CPH2449", interactiveAdb = true))
+        assertEquals(740, HardwareGpuPolicy.qaAdrenoChip(34, "OnePlus", "salami", "CPH2449", interactiveAdb = false))
     }
 
     @Test fun interactiveAdrenoProbeRequiresHardwareRendererName() {
-        assertEquals(true, HardwareGpuPolicy.isAdreno740("Turnip Adreno (TM) 740"))
-        assertEquals(true, HardwareGpuPolicy.isAdreno740("Adreno (TM) 740"))
-        assertEquals(false, HardwareGpuPolicy.isAdreno740("Adreno (TM) 7400"))
-        assertEquals(false, HardwareGpuPolicy.isAdreno740("Adreno 730"))
-        assertEquals(false, HardwareGpuPolicy.isAdreno740("Adreno 740 (SwiftShader)"))
+        assertEquals(true, HardwareGpuPolicy.matchesAdrenoChip("Turnip Adreno (TM) 740", 740))
+        assertEquals(true, HardwareGpuPolicy.matchesAdrenoChip("Adreno (TM) 730", 730))
+        assertEquals(true, HardwareGpuPolicy.matchesAdrenoChip("Turnip Adreno (TM) 730", 730))
+        assertEquals(false, HardwareGpuPolicy.matchesAdrenoChip("Adreno (TM) 7400", 740))
+        assertEquals(false, HardwareGpuPolicy.matchesAdrenoChip("Adreno 730", 740))
+        assertEquals(false, HardwareGpuPolicy.matchesAdrenoChip("Adreno 740 (SwiftShader)", 740))
     }
 
     @Test fun requiresPanvkAndMaliOnTheSamePhysicalDevice() {
