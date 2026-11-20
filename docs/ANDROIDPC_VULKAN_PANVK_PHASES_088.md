@@ -485,16 +485,23 @@ segundos.
 [Wrapper de GStreamer en Box64 0.4.4](https://github.com/ptitSeb/box64/blob/v0.4.4/src/wrapped/wrappedgstreamer.c#L1427)
 [Dependencias de GTK](https://packages.ubuntu.com/noble/libgtk-3-0t64)
 
-El usuario reportó que la última ejecución de instrumentación del
-Pixel 8 (API 34) pasó en Firebase Test Lab. El criterio de aprobación
-del caso ejecutado exige el adaptador de hardware dentro de PRoot,
-los 16 retornos correctos de `Present` y ambos colores en Xvfb. El
-marcador final de Logcat es `4/4 DXVK presentó 16 frames y Xvfb
-confirmó los dos colores`. El resultado se registró a partir del
-informe del usuario y queda pendiente adjuntar ese extracto del log.
-La prueba combina cambios en las dependencias y en el plazo de
-inicialización, de modo que el resultado no aísla la causa del timeout
-anterior.
+La última ejecución de instrumentación del Pixel 8 (API 34) pasó en
+Firebase Test Lab. El caso exige el adaptador de hardware dentro de
+PRoot, los 16 retornos correctos de `Present` y ambos colores en Xvfb.
+El extracto de Logcat compartido para esa ejecución confirma el cierre:
+
+```text
+11-19 18:14:37.696 18792 18816 I AndroidPC-TestLab: [PANVK] DXVK x64 activo (3.0.2).
+11-19 18:18:28.013 18792 18819 I AndroidPC-TestLab: [GPU-DIAG] info: DXVK: v3.0.2
+11-19 18:18:28.014 18792 18819 I AndroidPC-TestLab: [GPU-DIAG] DXVK presentó 16 frames Direct3D 11 y Xvfb observó ambos colores.
+11-19 18:18:28.016 18792 18823 I AndroidPC-TestLab: 4/4 DXVK presentó 16 frames y Xvfb confirmó los dos colores
+```
+
+Transcurrieron 3 min 50,320 s desde la selección de DXVK hasta la
+confirmación de la prueba. Ese intervalo incluye la inicialización
+del prefijo y el sondeo gráfico. Como esta ejecución combina cambios
+en las dependencias y en el plazo de inicialización, queda por aislar
+la causa del timeout anterior.
 
 ## Criterios de aceptación
 
