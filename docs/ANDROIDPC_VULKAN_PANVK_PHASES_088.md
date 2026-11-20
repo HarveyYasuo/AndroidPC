@@ -406,6 +406,20 @@ de salida y el error de cada comando y valida el archivo según su propia
 cabecera. El resumen de la prueba conserva las dos líneas `Captura X11`.
 El criterio de aprobación sigue siendo el muestreo del framebuffer.
 
+El 20 de noviembre de 2026, la instrumentación en Firebase Test Lab
+pasó en el **OnePlus 10T 5G físico (`CPH2415`, Android 14 / API 34)**
+con los APK de QA de `abb01f1`. La combinación probada fue Adreno 730
+(`0x07030002`), DD-Turnip Linux v0.8.0 (`FD725`), Wine 10.10 `-p3` y
+DXVK 3.0.2.
+
+| Color esperado | Ventana X11 | Raíz de Xvfb |
+| --- | --- | --- |
+| `#00ff00` | 25/25, centro `#00ff00` | 25/25, centro `#00ff00` |
+| `#ff00ff` | 25/25, centro `#ff00ff` | 25/25, centro `#ff00ff` |
+
+La prueba confirma la presentación de Direct3D 11 en esa combinación
+de dispositivo, controlador y runtime.
+
 El 19 de noviembre de 2026 la prueba por ADB pasó en el Galaxy S23+
 físico de Device Streaming, `SM-S916U` (`dm2q`), API 34. Vulkan de
 Android y DD-Turnip Linux v0.8.0 dentro de PRoot confirmaron la Adreno
