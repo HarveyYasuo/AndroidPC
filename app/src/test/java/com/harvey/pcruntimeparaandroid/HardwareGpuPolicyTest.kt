@@ -7,6 +7,27 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class HardwareGpuPolicyTest {
+    @Test fun interactiveAdrenoProbeAcceptsGalaxyS23PlusOnApi34() {
+        assertEquals(true, HardwareGpuPolicy.supportsInteractiveAdrenoProbe(34, "samsung", "dm2q", "SM-S916B"))
+        assertEquals(true, HardwareGpuPolicy.supportsInteractiveAdrenoProbe(34, "Samsung", "dm2qxxx", "SM-S916U1"))
+        assertEquals(true, HardwareGpuPolicy.supportsInteractiveAdrenoProbe(34, "samsung", "dm2q", "Galaxy S23+"))
+    }
+
+    @Test fun interactiveAdrenoProbeRejectsOtherHardwareAndApiLevels() {
+        assertEquals(false, HardwareGpuPolicy.supportsInteractiveAdrenoProbe(35, "samsung", "dm2q", "SM-S916B"))
+        assertEquals(false, HardwareGpuPolicy.supportsInteractiveAdrenoProbe(34, "samsung", "dm3q", "SM-S918B"))
+        assertEquals(false, HardwareGpuPolicy.supportsInteractiveAdrenoProbe(34, "samsung", "a50", "SM-A505F"))
+        assertEquals(false, HardwareGpuPolicy.supportsInteractiveAdrenoProbe(34, "OnePlus", "salami", "CPH2449"))
+    }
+
+    @Test fun interactiveAdrenoProbeRequiresHardwareRendererName() {
+        assertEquals(true, HardwareGpuPolicy.isAdreno740("Turnip Adreno (TM) 740"))
+        assertEquals(true, HardwareGpuPolicy.isAdreno740("Adreno (TM) 740"))
+        assertEquals(false, HardwareGpuPolicy.isAdreno740("Adreno (TM) 7400"))
+        assertEquals(false, HardwareGpuPolicy.isAdreno740("Adreno 730"))
+        assertEquals(false, HardwareGpuPolicy.isAdreno740("Adreno 740 (SwiftShader)"))
+    }
+
     @Test fun requiresPanvkAndMaliOnTheSamePhysicalDevice() {
         val output = """
             GPU0:

@@ -16,6 +16,7 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.harvey.pcruntimeparaandroid.data.ads.AdsManager
 import com.harvey.pcruntimeparaandroid.data.runtime.AndroidVulkanProbe
+import com.harvey.pcruntimeparaandroid.data.runtime.HardwareGpuPolicy
 import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeKitCatalog
 import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeKitInstaller
 import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeSetupComponent
@@ -42,7 +43,7 @@ import java.nio.file.Files
 import java.security.DigestInputStream
 import java.security.MessageDigest
 
-/** The APK uploaded to Test Lab runs this suite without console runner arguments. */
+/** Test Lab runs this suite by default. ADB can opt in to the interactive Adreno probe. */
 class FirebaseGraphicsRunner : AndroidJUnitRunner() {
     override fun onCreate(arguments: Bundle) {
         super.onCreate(Bundle(arguments).apply {
@@ -59,33 +60,53 @@ class FirebaseGraphicsTest {
 
     @Test
     fun abreLaAppPreparaElRuntimeYPresentaDirect3D11() {
-        assumeTrue("Solo el APK QA de Firebase ejecuta esta prueba", BuildConfig.BUILD_TYPE == "qa")
-        assertEquals("Firebase Test Lab debe marcar el dispositivo", "true",
-            Settings.System.getString(context.contentResolver, "firebase.test.lab"))
+        assumeTrue("Solo el APK de QA ejecuta esta prueba", BuildConfig.BUILD_TYPE == "qa")
+        val interactiveAdb = InstrumentationRegistry.getArguments().getString("androidpcInteractiveGpu") == "true"
+        if (interactiveAdb) {
+            assertTrue(
+                "La prueba por ADB requiere Galaxy S23+ con API 34 (detectado ${Build.MODEL}/${Build.DEVICE}, API ${Build.VERSION.SDK_INT})",
+                HardwareGpuPolicy.supportsInteractiveAdrenoProbe(
+                    Build.VERSION.SDK_INT, Build.MANUFACTURER, Build.DEVICE, Build.MODEL,
+                ),
+            )
+        } else {
+            assertEquals("Firebase Test Lab debe marcar el dispositivo", "true",
+                Settings.System.getString(context.contentResolver, "firebase.test.lab"))
+        }
         assertEquals("El runtime requiere ARM64 nativo", "arm64-v8a", Build.SUPPORTED_ABIS.firstOrNull())
         val testAssets = instrumentation.context.assets
         val firebaseAssets = testAssets.list("firebase-gpu").orEmpty()
         val useIsolatedDrivers = "libvulkan_freedreno.so" in firebaseAssets
-        if (useIsolatedDrivers) {
+        if (interactiveAdb) {
+            val required = listOf("libvulkan_freedreno.so", "libxcb-keysyms.so.1", "rootfs.bin", "wine-android.bin")
+            val missing = required.filterNot { it in firebaseAssets }
+            assertTrue("Faltan assets de QA para ADB: ${missing.joinToString()}", missing.isEmpty())
+        } else if (useIsolatedDrivers) {
             assumeTrue(
                 "La matriz de controladores solo cubre OnePlus 11 (CPH2449) y Pixel 8 con Android 14",
                 Build.VERSION.SDK_INT == 34 && Build.MODEL in setOf("CPH2449", "Pixel 8"),
             )
         }
         log("Dispositivo ${Build.MODEL}, API ${Build.VERSION.SDK_INT}")
+        if (interactiveAdb) log("QA por ADB en ${Build.DEVICE}; anuncios según la configuración habitual.")
 
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             assertTrue("AndroidPC no mostró la pestaña Ajustes",
                 device.wait(Until.hasObject(By.pkg(context.packageName).text("Ajustes")), 40_000) == true)
             log("1/4 AndroidPC abrió y mostró su navegación")
 
-            val adsLog = device.executeShellCommand("logcat -d --pid=${Process.myPid()} -s Ads:I '*:S'")
-            assertTrue("AdsManager no confirmó el bloqueo de anuncios",
-                adsLog.contains("Anuncios desactivados en Firebase Test Lab"))
-            assertFalse("Apareció un anuncio durante la prueba", AdsManager.adShowing.value)
+            if (!interactiveAdb) {
+                val adsLog = device.executeShellCommand("logcat -d --pid=${Process.myPid()} -s Ads:I '*:S'")
+                assertTrue("AdsManager no confirmó el bloqueo de anuncios",
+                    adsLog.contains("Anuncios desactivados en Firebase Test Lab"))
+                assertFalse("Apareció un anuncio durante la prueba", AdsManager.adShowing.value)
+            }
             val gpu = AndroidVulkanProbe.probe()
-            log("2/4 Anuncios bloqueados. Vulkan Android: ${gpu.diagnostic}")
+            val adsStatus = if (interactiveAdb) "" else "Anuncios bloqueados. "
+            log("2/4 ${adsStatus}Vulkan Android: ${gpu.diagnostic}")
             assertTrue("Vulkan Android no confirmó hardware: ${gpu.diagnostic}", gpu.hardwareConfirmed)
+            if (interactiveAdb) assertTrue("Vulkan Android debe identificar Adreno 740: ${gpu.diagnostic}",
+                HardwareGpuPolicy.isAdreno740(gpu.deviceName.orEmpty()))
 
             val container = (context.applicationContext as PCLauncherApplication).container
             if (useIsolatedDrivers) runBlocking {
@@ -143,7 +164,7 @@ class FirebaseGraphicsTest {
                         val openDriverAsset = if (useIsolatedDrivers) {
                             { name: String -> testAssets.open("firebase-gpu/$name") }
                         } else null
-                        wine.testGuestDxvk(openDriverAsset) { line ->
+                        wine.testGuestDxvk(openDriverAsset, interactiveAdb = interactiveAdb) { line ->
                             if (evidence.size == 16) evidence.removeFirst()
                             evidence.addLast(line.take(1050))
                             log(line)

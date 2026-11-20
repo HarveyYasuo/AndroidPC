@@ -32,6 +32,13 @@ internal object HardwareGpuPolicy {
     private val attr = Regex("""(?m)^\s*([A-Za-z][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$""")
     private val renderer = Regex("""(?im)^\s*OpenGL renderer string:\s*(.+?)\s*$""")
     private val acceleration = Regex("""(?im)^\s*Accelerated:\s*(yes|no)\s*$""")
+    private val adreno740 = Regex("""\bAdreno\b.*\b740\b""", RegexOption.IGNORE_CASE)
+
+    fun supportsInteractiveAdrenoProbe(apiLevel: Int, manufacturer: String, device: String, model: String): Boolean =
+        apiLevel == 34 && manufacturer.equals("samsung", ignoreCase = true) &&
+            (device.equals("dm2q", ignoreCase = true) || model.startsWith("SM-S916", ignoreCase = true))
+
+    fun isAdreno740(name: String): Boolean = adreno740.containsMatchIn(name) && !software.containsMatchIn(name)
 
     private fun keyValue(block: String, key: String): String? =
         attr.findAll(block).firstOrNull { it.groupValues[1] == key }

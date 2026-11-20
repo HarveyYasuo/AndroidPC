@@ -1370,12 +1370,14 @@ class WineManager(
             true
         }
 
-    /** Exercises D3D11 with hardware inside the guest, optionally pinning a Test Lab ICD. */
+    /** Exercises D3D11 in QA, optionally pinning an isolated ICD for the test device. */
     internal suspend fun testGuestDxvk(
-        openFirebaseDriver: ((String) -> InputStream)? = null,
+        openDriverAsset: ((String) -> InputStream)? = null,
+        interactiveAdb: Boolean = false,
         onLog: (String) -> Unit,
     ): Boolean = withContext(Dispatchers.IO) {
         check(BuildConfig.BUILD_TYPE == "qa")
+        check(!interactiveAdb || openDriverAsset != null)
         val turnip = resolver.pick(RuntimeResolver.turnipKind)?.version ?: "ninguno"
         val mesa = resolver.pick(RuntimeResolver.mesaKind)?.version ?: "ninguno"
         val defaultPanvk = prefersDefaultPanvk(true, "DXVK")
@@ -1390,8 +1392,8 @@ class WineManager(
             put("VK_LOADER_LAYERS_DISABLE", "*")
             put("VK_LOADER_DRIVERS_DISABLE", "*lvp*,*lavapipe*,*swrast*")
         }
-        if (openFirebaseDriver != null) {
-            return@withContext testFirebaseGuestDxvk(openFirebaseDriver, env, onLog)
+        if (openDriverAsset != null) {
+            return@withContext testIsolatedGuestDxvk(openDriverAsset, env, interactiveAdb, onLog)
         }
         val panvk = if (defaultPanvk) {
             PanvkDriverSandbox(resolver, bundled = true).bundledCandidate()
@@ -1403,25 +1405,29 @@ class WineManager(
         verifyDxvkPresentation(gpu, env, panvk?.guestDependencyDir, tools, onLog)
     }
 
-    private suspend fun testFirebaseGuestDxvk(
+    private suspend fun testIsolatedGuestDxvk(
         openDriverAsset: (String) -> InputStream,
         env: MutableMap<String, String>,
+        interactiveAdb: Boolean,
         log: (String) -> Unit,
     ): Boolean {
-        check(Build.VERSION.SDK_INT == 34 && Settings.System.getString(
+        val allowed = if (interactiveAdb) HardwareGpuPolicy.supportsInteractiveAdrenoProbe(
+            Build.VERSION.SDK_INT, Build.MANUFACTURER, Build.DEVICE, Build.MODEL,
+        ) else Build.VERSION.SDK_INT == 34 && Settings.System.getString(
             resolver.context.contentResolver, "firebase.test.lab",
-        ) == "true")
-        val tools = resolveDxvkTools(log) ?: return false
+        ) == "true"
+        check(allowed)
         val renderer = DeviceDetector(resolver.context).detect().gpu?.renderer.orEmpty()
-        val panvk = Build.MODEL == "Pixel 8" && renderer.contains("Mali-G715", ignoreCase = true)
-        val turnip = Build.MODEL == "CPH2449" && renderer.contains(Regex("""\b740\b"""))
+        val panvk = !interactiveAdb && Build.MODEL == "Pixel 8" && renderer.contains("Mali-G715", ignoreCase = true)
+        val turnip = (interactiveAdb || Build.MODEL == "CPH2449") && HardwareGpuPolicy.isAdreno740(renderer)
         if (!panvk && !turnip) throw WineNotReadyException(
-            "Controlador de Firebase no autorizado para ${Build.MODEL} (${renderer.take(96)}).",
+            "Controlador aislado de QA no autorizado para ${Build.MODEL} (${renderer.take(96)}).",
         )
+        val tools = resolveDxvkTools(log) ?: return false
 
         // /tmp is bound by prootBase. Keep new files outside the installed engine set.
         val tempDir = File(resolver.runtimeDir, "tmp").apply { mkdirs() }
-        val scratch = java.nio.file.Files.createTempDirectory(tempDir.toPath(), "firebase-icd-").toFile()
+        val scratch = java.nio.file.Files.createTempDirectory(tempDir.toPath(), "qa-icd-").toFile()
         try {
             val guestDir = "/tmp/${scratch.name}"
             val bundled = if (panvk) PanvkDriverSandbox(resolver, bundled = true).bundledCandidate() else null
@@ -1444,7 +1450,7 @@ class WineManager(
                     }
                     val hash = digest.digest().joinToString("") { "%02x".format(it) }
                     if (hash != expectedHash || PanvkElf.neededLibraries(library) == null) {
-                        throw WineNotReadyException("ELF Linux ARM64 de Firebase inválido: $name.")
+                        throw WineNotReadyException("ELF Linux ARM64 de QA inválido: $name.")
                     }
                 }
                 driver = "$guestDir/libvulkan_freedreno.so"
@@ -1459,7 +1465,8 @@ class WineManager(
                 env["MESA_VK_WSI_DEBUG"] = "sw"
             }
             val name = if (panvk) "PanVK-kbase del APK" else "DD-Turnip Linux v0.8.0"
-            log("[GPU-PATH] Firebase: $name (ICD aislado) en ${Build.MODEL}.")
+            val mode = if (interactiveAdb) "ADB interactivo" else "Firebase"
+            log("[GPU-PATH] $mode: $name (ICD aislado) en ${Build.MODEL}.")
             val (linkCode, linkOutput) = panvkProbeCommand(
                 listOf("/lib/ld-linux-aarch64.so.1", "--list", driver), env, dependencies, timeoutSeconds = 8,
             )
@@ -1472,10 +1479,11 @@ class WineManager(
                 listOf("/usr/bin/vulkaninfo", "--summary"),
                 env + ("VK_LOADER_DEBUG" to "error,warn,driver"), dependencies, timeoutSeconds = 15,
             )
-            val expected = if (panvk) Regex("""\bMali-G715\b""", RegexOption.IGNORE_CASE) else
-                Regex("""\bAdreno\b.*\b740\b""", RegexOption.IGNORE_CASE)
             val gpu = HardwareGpuPolicy.vulkan(output, code, requirePanvk = panvk)
-                ?.takeIf { expected.containsMatchIn(it.deviceName) }
+                ?.takeIf {
+                    if (panvk) Regex("""\bMali-G715\b""", RegexOption.IGNORE_CASE).containsMatchIn(it.deviceName)
+                    else HardwareGpuPolicy.isAdreno740(it.deviceName)
+                }
                 ?: throw WineNotReadyException(
                     "$name, vulkaninfo: " + HardwareGpuPolicy.failureSummary(HardwareGraphicsApi.VULKAN, output, code),
                 )

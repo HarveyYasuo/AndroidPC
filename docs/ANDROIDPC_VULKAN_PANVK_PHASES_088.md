@@ -323,6 +323,35 @@ El APK QA usa el identificador de app de producción pero firma de release
 local: **puede no coincidir con la firma de Play App Signing**. Si Android
 rechaza `adb install -r`, NO desinstalar ni borrar datos.
 
+### Adreno 740 por ADB en Android Device Streaming
+
+El catálogo consultado en Android Studio ofrece el Galaxy S23+
+(`dm2q`) con API 34. La instrumentación de QA puede ejecutar el mismo
+sondeo de Turnip que usa el OnePlus 11 mediante un argumento explícito
+de ADB. Comprueba el modelo, la API, Vulkan nativo en la Adreno 740 y el
+adaptador de hardware en PRoot. El criterio visual sigue exigiendo los
+16 `Present` y los dos colores en Xvfb.
+
+Para este modo se compilan los APK de QA y de instrumentación con
+`-PandroidpcFirebaseTest=true` y el directorio de assets
+`app/build/firebaseGpuAssetsWithWine`. Este paquete ya incluye RootFS,
+Wine 10.10 p3, DD-Turnip y su dependencia de XCB. Antes de iniciar la
+prueba hay que obtener el identificador del S23+ con `adb devices -l`.
+
+```powershell
+$adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
+$serial = '<identificador ADB del Galaxy S23+ remoto>'
+& $adb -s $serial install -r app/build/outputs/apk/qa/app-qa.apk
+& $adb -s $serial install -r -t app/build/outputs/apk/androidTest/qa/app-qa-androidTest.apk
+& $adb -s $serial shell am instrument -w -e androidpcInteractiveGpu true com.harvey.androidpc.test/com.harvey.pcruntimeparaandroid.FirebaseGraphicsRunner
+```
+
+En otra consola, `adb -s <serial> logcat -s AndroidPC-TestLab:I "*:S"`
+muestra el avance. El instalador puede reutilizar el runtime dentro de
+la misma sesión del dispositivo. El argumento ADB conserva el
+comportamiento habitual de anuncios. La prueba automática de Firebase
+conserva su comprobación del bloqueo de anuncios.
+
 ### Resultados de Firebase Test Lab del 19 de noviembre de 2026
 
 En Android 14 (API 34), la sonda JNI creó un dispositivo Vulkan de hardware
