@@ -42,6 +42,7 @@ pub(crate) struct Guidance {
     pub comparisons: Vec<Value>,
     // A newer positive result under the same scope blocks older conflicting negatives.
     latest_equivalent_ms: Option<u64>,
+    transfer: Vec<(usize, Value)>,
 }
 
 #[derive(Deserialize)]
@@ -136,6 +137,14 @@ pub(crate) struct Prior<'a> {
 }
 
 impl Guidance {
+    pub(crate) fn finish(&mut self) {
+        self.transfer
+            .sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        let room = 2usize.saturating_sub(self.histories.len());
+        self.histories
+            .extend(self.transfer.drain(..).take(room).map(|(_, entry)| entry));
+    }
+
     pub(crate) fn consider(
         &mut self,
         mode: Mode,
@@ -149,10 +158,11 @@ impl Guidance {
         let (Some(host), Some(prior_host)) = (native(current), native(prior.observations)) else {
             return;
         };
-        if ["abi", "vendor_id", "api_vulkan"]
+        if ["abi", "vendor_id", "device_id", "api_vulkan"]
             .iter()
             .any(|k| host[*k].is_null() || host[*k] != prior_host[*k])
         {
+            self.consider_transfer(host, prior_host, current, &prior);
             return;
         }
         let same_hardware = IDENTITY
@@ -247,6 +257,104 @@ impl Guidance {
             scope_sha256,
         });
     }
+
+    fn consider_transfer(
+        &mut self,
+        host: &Value,
+        prior_host: &Value,
+        current: &[Observation],
+        prior: &Prior<'_>,
+    ) {
+        if !same_field(host, prior_host, "abi") {
+            return;
+        }
+        let (Some(runtime), Some(other)) = (inventory(current), inventory(prior.observations))
+        else {
+            return;
+        };
+        let runtime_fields = [
+            "rootfs_version",
+            "proot_version",
+            "box64_version",
+            "wine_version",
+            "dxvk_version",
+        ];
+        let mut shared: Vec<_> = runtime_fields
+            .into_iter()
+            .filter(|key| same_field(runtime, other, key))
+            .collect();
+        let inventory_tokens = |item: &Value| {
+            item["inventory"]
+                .as_str()
+                .unwrap_or_default()
+                .split_whitespace()
+                .filter(|token| {
+                    token.starts_with("glibc=")
+                        || token.ends_with("=yes")
+                        || *token == "drm_render=visible"
+                })
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let old_tokens = inventory_tokens(other);
+        let interface: Vec<_> = inventory_tokens(runtime)
+            .into_iter()
+            .filter(|token| old_tokens.contains(token))
+            .collect();
+        if same_field(host, prior_host, "kernel") {
+            shared.push("kernel");
+        }
+        let current_extensions = advertised_extensions(host, current);
+        let prior_extensions = advertised_extensions(prior_host, prior.observations);
+        let extensions: Vec<_> = current_extensions
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|ext| {
+                prior_extensions
+                    .as_array()
+                    .is_some_and(|old| old.contains(ext))
+            })
+            .take(6)
+            .cloned()
+            .collect();
+        let score = shared.len() + interface.len();
+        if score == 0 {
+            return;
+        }
+        let findings: Vec<_> = prior.observations.iter().rev()
+            .filter(|o| matches!(o.action.probe, Probe::GuestVulkan | Probe::IcdDependencies | Probe::VulkanPresent | Probe::DxvkPresent | Probe::Box64Wine))
+            .take(3)
+            .map(|o| json!({"stage":o.action.probe,"outcome":o.evidence["outcome"],
+                "failure_kind":o.evidence["failure_kind"],"failure_stage":o.evidence["failure_stage"]}))
+            .collect();
+        if findings.is_empty() {
+            return;
+        }
+        self.comparisons.push(json!({"source_session":prior.id,"scope":"cross_profile","same_hardware":false,"score":score}));
+        self.transfer.push((score, json!({"source_session":prior.id,"same_hardware":false,
+            "evidence_type":"cross_profile_hypotheses_only","shared_technical_fields":shared,"shared_inventory":interface,
+            "shared_vulkan_extensions":extensions,"findings":findings,"requires_fresh_positive_verification":true})));
+    }
+}
+
+fn same_field(current: &Value, previous: &Value, key: &str) -> bool {
+    !current[key].is_null() && current[key] == previous[key]
+}
+
+fn advertised_extensions<'a>(host: &'a Value, observations: &'a [Observation]) -> &'a Value {
+    observations
+        .iter()
+        .rev()
+        .find(|o| {
+            o.action.probe == Probe::GuestVulkan
+                && o.evidence["physical_identity_matches"] == true
+                && o.evidence["advertised_extensions"].is_array()
+        })
+        .map_or(
+            &host["advertised_extensions"],
+            |o| &o.evidence["advertised_extensions"],
+        )
 }
 
 pub(crate) fn authorize(
@@ -372,6 +480,40 @@ mod tests {
             VALIDITY_MS + 500,
         );
         assert!(conflicting.option.is_none());
+    }
+
+    #[test]
+    fn a_different_gpu_shares_diagnostics_without_inheriting_a_driver_or_waiver() {
+        let prior = sample("a", "b", true);
+        let mut current = sample("c", "d", true);
+        current[0].evidence["device_id"] = json!(222);
+        current[0].evidence["vendor_id"] = json!(20803);
+        current[0].evidence["api_vulkan"] = json!("1.3.11");
+        for mode in [Mode::Off, Mode::Advisory, Mode::Verified] {
+            let mut guidance = Guidance::default();
+            guidance.consider(
+                mode,
+                &current[..2],
+                Prior {
+                    id: "prior",
+                    observations: &prior,
+                    observed_ms: &[1; 3],
+                    local_adb: true,
+                },
+                10,
+            );
+            guidance.finish();
+            assert!(guidance.option.is_none());
+            if mode == Mode::Off {
+                assert!(guidance.histories.is_empty());
+            } else {
+                let hint = &guidance.histories[0];
+                assert_eq!(hint["evidence_type"], "cross_profile_hypotheses_only");
+                assert_eq!(hint["findings"][0]["failure_kind"], "no_physical_device");
+                assert!(hint["findings"][0].get("operation").is_none());
+                assert!(hint["findings"][0].get("artifact").is_none());
+            }
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Local coordinator. Its HTTP listener exposes the device protocol only.
 use crate::{
     cloud_credentials, cloud_learning, cloud_route,
+    device_lab::{DeviceLab, Run, RunState},
     gpu_agent::{self, Action, Decision, Driver, Observation, Probe},
     memory::{Memory, hash, now_ms},
     provider::{CloudBudgetExceeded, ModelCall, Provider, Stage},
@@ -8,8 +9,10 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path as RoutePath, State},
+    extract::{DefaultBodyLimit, Path as RoutePath, Request, State},
     http::{HeaderMap, StatusCode},
+    middleware::{self, Next},
+    response::Response,
     routing::{get, post},
 };
 use clap::{Subcommand, ValueEnum};
@@ -64,6 +67,9 @@ pub enum Command {
         token_budget: u64,
         #[arg(long, value_enum, default_value_t = cloud_learning::Mode::Verified)]
         memory_mode: cloud_learning::Mode,
+        /// Include only historical sessions closed or imported on or before this UTC epoch millisecond.
+        #[arg(long)]
+        history_before_ms: Option<u64>,
         #[command(flatten)]
         route: cloud_route::Options,
     },
@@ -126,6 +132,16 @@ pub enum Command {
     HistoryImport {
         report: PathBuf,
     },
+    /// Operate a Firebase physical matrix from the trusted local CLI.
+    Firebase {
+        #[command(subcommand)]
+        command: crate::cloud_firebase::Command,
+    },
+    /// Compare two completed or interrupted research sessions from local SQLite.
+    Compare {
+        without_memory: String,
+        with_memory: String,
+    },
 }
 
 /// Providers specify transport and trust provenance, never credentials or an arbitrary command.
@@ -136,6 +152,7 @@ pub enum DeviceProvider {
     Adb,
     FirebaseBatch,
     FirebaseInteractive,
+    FirebaseManaged,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -144,6 +161,8 @@ pub(crate) struct Lease {
     pub nonce: String,
     pub expires_ms: u64,
     pub action: Action,
+    #[serde(default)]
+    pub issued_ms: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -173,6 +192,18 @@ struct Session {
     observation_times_ms: Vec<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     route: Option<cloud_route::Route>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt_ack: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    firebase: Option<crate::cloud_firebase::Checkpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    history_before_ms: Option<u64>,
+    #[serde(default)]
+    started_ms: u64,
+    #[serde(default)]
+    observation_durations_ms: Vec<Option<u64>>,
+    #[serde(default)]
+    finished_ms: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -232,6 +263,15 @@ impl Session {
     }
     fn record(&mut self, observation: Observation, observed_ms: u64) {
         self.observation_times_ms.resize(self.observations.len(), 0);
+        self.observation_durations_ms
+            .resize(self.observations.len() + 1, None);
+        if let Some(lease) = &self.pending
+            && lease.action == observation.action
+            && lease.issued_ms > 0
+        {
+            self.observation_durations_ms[self.observations.len()] =
+                Some(observed_ms.saturating_sub(lease.issued_ms));
+        }
         self.observations.push(observation);
         self.observation_times_ms.push(observed_ms);
     }
@@ -295,7 +335,11 @@ impl Store {
             return Err(ApiError::UNAUTHORIZED);
         }
         let mut session: Session = serde_json::from_str(&payload).map_err(ApiError::internal)?;
+        let was_active = session.state == "active";
         let result = apply(&mut session)?;
+        if was_active && session.state != "active" {
+            session.finished_ms = Some(now_ms());
+        }
         tx.execute(
             "UPDATE cloud_sessions_v1 SET active=?1,payload=?2,touched_ms=?3,expires_ms=?4 WHERE id=?5",
             params![
@@ -311,14 +355,20 @@ impl Store {
         Ok(result)
     }
 
-    fn guidance(&self, session: &Session, clock: u64) -> Result<cloud_learning::Guidance> {
+    fn guidance(
+        &self,
+        id: &str,
+        session: &Session,
+        clock: u64,
+    ) -> Result<cloud_learning::Guidance> {
         let mut guidance = cloud_learning::Guidance::default();
         if session.memory_mode == cloud_learning::Mode::Off {
             return Ok(guidance);
         }
+        let cutoff = session.history_before_ms.unwrap_or(clock) as i64;
         if session.route.is_some() {
-            let mut statement=self.0.prepare("SELECT id,observations FROM cloud_advisory_gpu_v1 ORDER BY imported_ms DESC LIMIT 1")?;
-            let mut rows = statement.query([])?;
+            let mut statement=self.0.prepare("SELECT id,observations FROM cloud_advisory_gpu_v1 WHERE imported_ms<=?1 ORDER BY imported_ms DESC LIMIT 1")?;
+            let mut rows = statement.query([cutoff])?;
             while let Some(row) = rows.next()? {
                 let id = row.get::<_, String>(0)?;
                 let prior: Vec<Observation> = serde_json::from_str(&row.get::<_, String>(1)?)?;
@@ -335,14 +385,24 @@ impl Store {
                 );
             }
         }
-        let mut statement = self.0.prepare("SELECT id,payload FROM cloud_sessions_v1 WHERE active=0 ORDER BY touched_ms DESC LIMIT 24")?;
-        let mut rows = statement.query([])?;
+        let mut statement = self.0.prepare("SELECT id,payload FROM cloud_sessions_v1 WHERE id != ?1 AND active=0 AND touched_ms<=?2 ORDER BY touched_ms DESC LIMIT 24")?;
+        let mut rows = statement.query(params![id, cutoff])?;
         while let Some(row) = rows.next()? {
             let id = row.get::<_, String>(0)?;
             let prior: Session = serde_json::from_str(&row.get::<_, String>(1)?)?;
             if (prior.provider == DeviceProvider::Simulated)
                 != (session.provider == DeviceProvider::Simulated)
                 || prior.simulated_planner != session.simulated_planner
+            {
+                continue;
+            }
+            if matches!(
+                prior.provider,
+                DeviceProvider::FirebaseInteractive | DeviceProvider::FirebaseManaged
+            ) && !prior
+                .firebase
+                .as_ref()
+                .is_some_and(|run| run.verified_origin)
             {
                 continue;
             }
@@ -359,6 +419,7 @@ impl Store {
                 clock,
             );
         }
+        guidance.finish();
         Ok(guidance)
     }
 }
@@ -370,7 +431,7 @@ type ApiResult<T> = std::result::Result<T, ApiError>;
 impl ApiError {
     const UNAUTHORIZED: Self = Self(StatusCode::UNAUTHORIZED, "unauthorized");
     const BAD: Self = Self(StatusCode::BAD_REQUEST, "invalid_receipt");
-    const EXPIRED: Self = Self(StatusCode::UNAUTHORIZED, "expired");
+    const EXPIRED: Self = Self(StatusCode::GONE, "expired");
     const CONFLICT: Self = Self(StatusCode::CONFLICT, "stale_or_replayed");
     fn internal(_: impl std::fmt::Display) -> Self {
         Self(StatusCode::INTERNAL_SERVER_ERROR, "coordinator_error")
@@ -414,7 +475,7 @@ fn bearer(headers: &HeaderMap, id: &str) -> ApiResult<String> {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Receipt {
     schema: u8,
@@ -447,10 +508,17 @@ async fn observe(
             .lock()
             .map_err(ApiError::internal)?
             .update(&id, Some(&token), |session| {
-                let lease = session.pending.as_ref().ok_or(ApiError::CONFLICT)?;
-                if session.status(clock) == "expired" {
+                if receipt.schema != SCHEMA {
+                    return Err(ApiError::BAD);
+                }
+                if clock >= session.expires_ms {
                     return Err(ApiError::EXPIRED);
                 }
+                let digest = hash(&serde_json::to_string(&receipt).map_err(ApiError::internal)?);
+                if session.state != "cancelled" && session.receipt_ack.as_ref() == Some(&digest) {
+                    return Ok(session.response(clock));
+                }
+                let lease = session.pending.as_ref().ok_or(ApiError::CONFLICT)?;
                 if session.status(clock) != "active"
                     || lease.expires_ms <= clock
                     || lease.sequence != receipt.sequence
@@ -458,9 +526,6 @@ async fn observe(
                     || lease.action != receipt.action
                 {
                     return Err(ApiError::CONFLICT);
-                }
-                if receipt.schema != SCHEMA {
-                    return Err(ApiError::BAD);
                 }
                 let mut evidence =
                     crate::cloud_evidence::clean(&receipt.evidence).ok_or(ApiError::BAD)?;
@@ -514,6 +579,7 @@ async fn observe(
                     clock,
                 );
                 session.pending = None;
+                session.receipt_ack = Some(digest);
                 Ok(session.response(clock))
             })
     })
@@ -552,8 +618,11 @@ impl Coordinator {
         let clock = now_ms();
         let mut store = self.store.lock().map_err(ApiError::internal)?;
         let snapshot = store.update(id, Some(token), |session| {
-            if session.status(clock) == "expired" {
+            if clock >= session.expires_ms {
                 return Err(ApiError::EXPIRED);
+            }
+            if session.provider == DeviceProvider::FirebaseManaged && session.firebase.is_none() {
+                return Err(ApiError(StatusCode::CONFLICT, "matrix_not_reserved"));
             }
             if session.status(clock) != "active" {
                 return Ok(Err(session.response(clock)));
@@ -604,7 +673,7 @@ impl Coordinator {
         };
         let mut session: Session = serde_json::from_str(&snapshot).map_err(ApiError::internal)?;
         let guidance = store
-            .guidance(&session, clock)
+            .guidance(id, &session, clock)
             .map_err(ApiError::internal)?;
         let same_hardware = guidance
             .histories
@@ -778,6 +847,7 @@ impl Coordinator {
                                         nonce: random_hex::<8>().map_err(ApiError::internal)?,
                                         expires_ms,
                                         action,
+                                        issued_ms: clock,
                                     });
                                 } else {
                                     consultation.accepted_reuse = None;
@@ -961,6 +1031,17 @@ impl Coordinator {
     }
 }
 
+async fn audit_protocol(request: Request, next: Next) -> Response {
+    let response = next.run(request).await;
+    if !response.status().is_success() {
+        eprintln!(
+            "{}",
+            json!({"event":"cloud_protocol_rejection","http_status":response.status().as_u16()})
+        );
+    }
+    response
+}
+
 fn router(host: Arc<Coordinator>) -> Router {
     Router::new()
         .route("/healthz", get(health))
@@ -971,6 +1052,7 @@ fn router(host: Arc<Coordinator>) -> Router {
             StatusCode::GATEWAY_TIMEOUT,
             Duration::from_secs(85),
         ))
+        .layer(middleware::from_fn(audit_protocol))
         .with_state(host)
 }
 
@@ -1018,6 +1100,7 @@ pub fn execute(command: Command, directory: &Path) -> Result<Value> {
             allow_prepare,
             token_budget,
             memory_mode,
+            history_before_ms,
             route,
         } => {
             let route = if route.d3d11 {
@@ -1038,6 +1121,10 @@ pub fn execute(command: Command, directory: &Path) -> Result<Value> {
                 .0
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
             let clock = now_ms();
+            ensure!(
+                history_before_ms.is_none_or(|cutoff| cutoff <= clock),
+                "el corte histórico debe ser anterior o igual al momento actual"
+            );
             let active: i64 = tx.query_row(
                 "SELECT count(*) FROM cloud_sessions_v1 WHERE active=1 AND expires_ms>?1",
                 [clock as i64],
@@ -1066,6 +1153,12 @@ pub fn execute(command: Command, directory: &Path) -> Result<Value> {
                 memory_mode,
                 observation_times_ms: vec![],
                 route,
+                receipt_ack: None,
+                firebase: None,
+                history_before_ms,
+                started_ms: clock,
+                observation_durations_ms: vec![],
+                finished_ms: None,
             };
             tx.execute(
                 "INSERT INTO cloud_sessions_v1 VALUES (?1,?2,?3,1,?4,?5)",
@@ -1082,18 +1175,7 @@ pub fn execute(command: Command, directory: &Path) -> Result<Value> {
                 json!({"schema":SCHEMA,"session_id":id,"device_token":token,"expires_ms":expires_ms,"provider":provider}),
             )
         }
-        Command::Status { id } => {
-            let store = Store::open(directory)?;
-            let payload: String = store
-                .0
-                .query_row(
-                    "SELECT payload FROM cloud_sessions_v1 WHERE id=?1",
-                    [&id],
-                    |r| r.get(0),
-                )
-                .context("sesión inexistente")?;
-            Ok(serde_json::from_str(&payload)?)
-        }
+        Command::Status { id } => status_report(&load_session(&Store::open(directory)?, &id)?),
         Command::Cancel { id } => Store::open(directory)?
             .update(&id, None, |session| {
                 if session.status(now_ms()) == "active" {
@@ -1134,6 +1216,10 @@ pub fn execute(command: Command, directory: &Path) -> Result<Value> {
                 )
                 .context("sesión inexistente")?;
             let mut session: Session = serde_json::from_str(&payload)?;
+            ensure!(
+                session.provider != DeviceProvider::FirebaseManaged,
+                "recupera la matriz Firebase existente mediante inspect, una nueva ejecución requiere otra sesión"
+            );
             let resumable = if session.route.is_some() {
                 matches!(
                     session.status(clock),
@@ -1199,6 +1285,8 @@ pub fn execute(command: Command, directory: &Path) -> Result<Value> {
                 route.review = None;
             }
             session.planning_until_ms = 0;
+            session.receipt_ack = None;
+            session.finished_ms = None;
             let active: i64 = tx.query_row(
                 "SELECT count(*) FROM cloud_sessions_v1 WHERE active=1 AND expires_ms>?1",
                 [clock as i64],
@@ -1275,6 +1363,310 @@ pub fn execute(command: Command, directory: &Path) -> Result<Value> {
             Ok(
                 json!({"id":id,"inserted":inserted==1,"observations":observations.len(),"provenance":"advisory_import","requires_fresh_verification":true}),
             )
+        }
+        Command::Firebase { command } => firebase(command, directory),
+        Command::Compare {
+            without_memory,
+            with_memory,
+        } => {
+            let store = Store::open(directory)?;
+            compare(
+                &load_session(&store, &without_memory)?,
+                &load_session(&store, &with_memory)?,
+            )
+        }
+    }
+}
+
+fn load_session(store: &Store, id: &str) -> Result<Session> {
+    let payload: String = store
+        .0
+        .query_row(
+            "SELECT payload FROM cloud_sessions_v1 WHERE id=?1",
+            [id],
+            |row| row.get(0),
+        )
+        .context("sesión inexistente")?;
+    Ok(serde_json::from_str(&payload)?)
+}
+
+fn status_report(session: &Session) -> Result<Value> {
+    let mut report = serde_json::to_value(session)?;
+    let provenance = if session.provider == DeviceProvider::Simulated
+        || session.simulated_planner == Some(true)
+    {
+        "simulated"
+    } else if session
+        .firebase
+        .as_ref()
+        .is_some_and(|run| run.verified_origin)
+    {
+        "firebase_linked_receipts"
+    } else {
+        "reported_receipts"
+    };
+    report["compatibility"] =
+        crate::cloud_levels::evaluate(session.current_observations(), provenance);
+    report["diagnostics"] = diagnostics(session);
+    if let Some(object) = report.as_object_mut() {
+        object.remove("receipt_ack");
+    }
+    Ok(report)
+}
+
+fn diagnostics(session: &Session) -> Value {
+    let calls: Vec<_> = session
+        .model_calls
+        .iter()
+        .filter_map(|call| call.total_tokens)
+        .collect();
+    let tokens = calls.iter().copied().sum::<u64>();
+    let worst_cost_usd =
+        (calls.len() == session.model_calls.len()).then_some(tokens as f64 * 1.2 / 1_000_000.0);
+    let reject_count = session
+        .memory_consultations
+        .iter()
+        .filter(|step| step.policy_rejection.is_some())
+        .count();
+    let reused = session
+        .memory_consultations
+        .iter()
+        .filter(|step| step.accepted_reuse.is_some())
+        .count();
+    let seen = session
+        .memory_consultations
+        .iter()
+        .filter(|step| step.sent_to_model && step.candidate_sessions > 0)
+        .count();
+    let hypotheses: Vec<_> = session.decisions.iter().filter_map(|decision| {
+        let operation = decision.action?;
+        let outcome = session.observations.iter().find(|receipt| receipt.action == operation).map(|r| &r.evidence["outcome"]);
+        Some(json!({"operation":operation,"hypothesis":decision.hypothesis,"probe_outcome":outcome}))
+    }).collect();
+    let preparation_ms = session
+        .observations
+        .iter()
+        .zip(&session.observation_durations_ms)
+        .find_map(|(o, time)| {
+            (o.action.probe == Probe::PrepareRuntime)
+                .then_some(*time)
+                .flatten()
+        });
+    let end_ms = session
+        .finished_ms
+        .or_else(|| (session.status(now_ms()) == "expired").then_some(session.expires_ms));
+    json!({"model_calls":session.model_calls.len(),"known_tokens":tokens,
+        "unknown_token_calls":session.model_calls.len()-calls.len(),
+        "inference_ms":session.model_calls.iter().map(|call| call.latency_ms).sum::<u64>(),
+        "total_session_ms":end_ms.filter(|_| session.started_ms != 0).map(|end| end.saturating_sub(session.started_ms)),
+        "preparation_ms":preparation_ms,
+        "observed_infrastructure_failures":session.observations.iter().filter(|o|
+            o.evidence["failure_kind"] == "infrastructure" || (o.action.probe == Probe::PrepareRuntime && o.evidence["outcome"] != "passed")).count(),
+        "deepseek_flash_peak_upper_estimate_usd":worst_cost_usd,
+        "observations":session.observations.len(),"policy_rejections":reject_count,
+        "memory_exposed_rounds":seen,"verified_deferrals":reused,"hypotheses_and_outcomes":hypotheses})
+}
+
+fn compare(a: &Session, b: &Session) -> Result<Value> {
+    ensure!(
+        a.memory_mode == cloud_learning::Mode::Off && b.memory_mode != cloud_learning::Mode::Off,
+        "la primera sesión debe tener memoria desactivada y la segunda habilitada"
+    );
+    ensure!(
+        a.history_before_ms.is_some() && a.history_before_ms == b.history_before_ms,
+        "se requiere el mismo corte histórico explícito"
+    );
+    let (Some(fa), Some(fb)) = (&a.firebase, &b.firebase) else {
+        anyhow::bail!("la comparación controlada requiere dos matrices Firebase");
+    };
+    let (Some(ra), Some(rb)) = (&a.route, &b.route) else {
+        anyhow::bail!("ambas sesiones deben usar el objetivo D3D11");
+    };
+    ensure!(
+        fa.plan.target == fb.plan.target
+            && fa.plan.app_sha256 == fb.plan.app_sha256
+            && fa.plan.test_sha256 == fb.plan.test_sha256
+            && fa.plan.timeout_seconds == fb.plan.timeout_seconds
+            && fa.plan.project == fb.plan.project
+            && a.allow_driver == b.allow_driver
+            && a.allow_prepare == b.allow_prepare
+            && a.rounds == b.rounds
+            && a.token_budget == b.token_budget
+            && ra.experiment_limit == rb.experiment_limit
+            && ra.review_reserve == rb.review_reserve
+            && ra.request_token_limit == rb.request_token_limit
+            && a.expires_ms.saturating_sub(a.started_ms)
+                == b.expires_ms.saturating_sub(b.started_ms),
+        "las condiciones, APK o presupuestos son distintos"
+    );
+    let scopes = [a, b].map(|session| cloud_learning::scope(session.current_observations()));
+    Ok(
+        json!({"A":status_report(a)?,"B":status_report(b)?,"history_before_ms":a.history_before_ms,
+        "same_planned_conditions":true,"physical_pool_instance_not_guaranteed":true,
+        "measured_runtime_scope_sha256":scopes,
+        "same_measured_runtime_scope":scopes[0].as_ref().zip(scopes[1].as_ref()).map(|(a,b)| a == b)}),
+    )
+}
+
+fn firebase(command: crate::cloud_firebase::Command, directory: &Path) -> Result<Value> {
+    use crate::cloud_firebase::{self as ftl, Checkpoint, Firebase, HttpGoogle, Plan};
+    use std::io;
+    match command {
+        ftl::Command::Plan {
+            spec,
+            app,
+            test,
+            java,
+            apksigner_jar,
+            aapt,
+        } => {
+            let plan = Plan::load(&spec)?;
+            ftl::verify_apks(&plan, &app, &test, &java, &apksigner_jar, &aapt)?;
+            Ok(plan.summary())
+        }
+        ftl::Command::Catalog { project } => {
+            let oauth = ftl::stdin_token(&mut io::stdin().lock(), 8192)?;
+            Ok(serde_json::to_value(
+                Firebase::new(HttpGoogle::new(oauth)?).catalog(&project)?,
+            )?)
+        }
+        ftl::Command::Submit {
+            id,
+            spec,
+            app,
+            test,
+            java,
+            apksigner_jar,
+            aapt,
+            authorize_matrix,
+        } => {
+            ensure!(
+                authorize_matrix,
+                "falta autorización explícita para una matriz de Firebase"
+            );
+            let plan = Plan::load(&spec)?;
+            ftl::verify_apks(&plan, &app, &test, &java, &apksigner_jar, &aapt)?;
+            let mut input = io::stdin().lock();
+            let oauth = ftl::stdin_token(&mut input, 8192)?;
+            let token = ftl::stdin_token(&mut input, 64)?;
+            drop(input);
+            let lab = Firebase::new(HttpGoogle::new(oauth)?);
+            let mut store = Store::open(directory)?;
+            let current = load_session(&store, &id)?;
+            ensure!(
+                current.provider == DeviceProvider::FirebaseManaged
+                    && current.firebase.is_none()
+                    && current.status(now_ms()) == "active"
+                    && current.requests == 0
+                    && current.route.is_some(),
+                "se requiere una sesión Firebase nueva sin matriz previa"
+            );
+            lab.preflight(&plan)?;
+            let request_id = ftl::request_id(&id);
+            let allow_prepare = store
+                .update(&id, Some(&token), |session| {
+                    let now = now_ms();
+                    if session.provider != DeviceProvider::FirebaseManaged
+                        || session.firebase.is_some()
+                        || session.status(now) != "active"
+                        || session.requests != 0
+                        || session.route.is_none()
+                        || session.expires_ms.saturating_sub(session.started_ms)
+                            < u64::from(plan.timeout_seconds) * 1000
+                    {
+                        return Err(ApiError(StatusCode::CONFLICT, "matrix_budget_or_state"));
+                    }
+                    session.firebase = Some(Checkpoint {
+                        plan: plan.clone(),
+                        request_id: request_id.clone(),
+                        run: None,
+                        verified_origin: false,
+                    });
+                    let duration = session.expires_ms.saturating_sub(session.started_ms);
+                    session.started_ms = now;
+                    session.expires_ms = now.saturating_add(duration);
+                    Ok(session.allow_prepare)
+                })
+                .map_err(|error| anyhow::anyhow!(error.1))?;
+            let run_id = lab.submit(&plan, &id, &token, allow_prepare)
+                .context("envío de matriz incierto o rechazado, consulta la consola y usa inspect --recover-matrix")?;
+            let run = Run {
+                id: run_id.clone(),
+                state: RunState::Queued,
+                artifacts: vec![],
+                log_sha256: None,
+                qa_state: None,
+                qa_session: None,
+                run_duration_ms: None,
+                device_usage_ms: None,
+            };
+            store
+                .update(&id, None, |session| {
+                    let checkpoint = session
+                        .firebase
+                        .as_mut()
+                        .context("checkpoint perdido")
+                        .map_err(ApiError::internal)?;
+                    if checkpoint.run.as_ref().is_some_and(|r| r.id != run_id) {
+                        return Err(ApiError::CONFLICT);
+                    }
+                    checkpoint.run.get_or_insert(run);
+                    Ok(())
+                })
+                .map_err(|error| anyhow::anyhow!(error.1))?;
+            Ok(json!({"id":id,"matrix":run_id,"request_id":request_id,"matrix_limit":1}))
+        }
+        ftl::Command::Inspect {
+            id,
+            collect,
+            recover_matrix,
+        } => {
+            let mut store = Store::open(directory)?;
+            let session = load_session(&store, &id)?;
+            let checkpoint = session.firebase.context("sesión sin reserva Firebase")?;
+            let matrix = match (checkpoint.run.as_ref(), recover_matrix.as_deref()) {
+                (Some(run), None) => run.id.clone(),
+                (None, Some(matrix)) => matrix.to_owned(),
+                _ => anyhow::bail!(
+                    "indica un ID de recuperación solo si todavía no hay matriz registrada"
+                ),
+            };
+            let oauth = ftl::stdin_token(&mut io::stdin().lock(), 8192)?;
+            let run = Firebase::new(HttpGoogle::new(oauth)?).inspect(
+                &checkpoint.plan,
+                &id,
+                &matrix,
+                collect,
+            )?;
+            store
+                .update(&id, None, |session| {
+                    let clock = now_ms();
+                    let state = session.status(clock).to_owned();
+                    let verified = session.simulated_planner == Some(false)
+                        && !session.current_observations().is_empty()
+                        && run.state == RunState::Complete
+                        && run.qa_session.as_deref() == Some(id.as_str())
+                        && run.qa_state.as_deref() == Some(state.as_str());
+                    let checkpoint = session
+                        .firebase
+                        .as_mut()
+                        .context("checkpoint perdido")
+                        .map_err(ApiError::internal)?;
+                    if checkpoint.run.as_ref().is_some_and(|r| r.id != matrix) {
+                        return Err(ApiError::CONFLICT);
+                    }
+                    if checkpoint
+                        .run
+                        .as_ref()
+                        .is_none_or(|r| r.log_sha256.is_none())
+                        || run.log_sha256.is_some()
+                    {
+                        checkpoint.run = Some(run);
+                    }
+                    checkpoint.verified_origin |= verified;
+                    status_report(session).map_err(ApiError::internal)
+                })
+                .map_err(|error| anyhow::anyhow!(error.1))
         }
     }
 }

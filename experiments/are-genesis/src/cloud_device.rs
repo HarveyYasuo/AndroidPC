@@ -208,6 +208,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let log = directory.path().join("batch.txt");
         let lease = Lease {
+            issued_ms: 0,
             sequence: 1,
             nonce: "ab01ab01ab01ab01".into(),
             expires_ms: 0,

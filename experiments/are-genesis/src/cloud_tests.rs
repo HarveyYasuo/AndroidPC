@@ -34,6 +34,7 @@ fn session(state: &Path, rounds: u8) -> (String, String) {
             allow_prepare: false,
             token_budget: DEFAULT_TOKEN_BUDGET,
             memory_mode: cloud_learning::Mode::Verified,
+            history_before_ms: None,
             route: cloud_route::Options::default(),
         },
         state,
@@ -46,15 +47,25 @@ fn session(state: &Path, rounds: u8) -> (String, String) {
 }
 
 fn route_session(state: &Path, rounds: u8, experiments: u8) -> (String, String) {
+    route_session_for(state, rounds, experiments, DeviceProvider::Simulated)
+}
+
+fn route_session_for(
+    state: &Path,
+    rounds: u8,
+    experiments: u8,
+    provider: DeviceProvider,
+) -> (String, String) {
     let ticket = execute(
         Command::SessionCreate {
-            provider: DeviceProvider::Simulated,
+            provider,
             rounds,
             minutes: 16,
             allow_driver: vec![],
             allow_prepare: false,
             token_budget: 15_000,
             memory_mode: cloud_learning::Mode::Verified,
+            history_before_ms: None,
             route: cloud_route::Options {
                 d3d11: true,
                 experiment_limit: experiments,
@@ -69,6 +80,30 @@ fn route_session(state: &Path, rounds: u8, experiments: u8) -> (String, String) 
         ticket["session_id"].as_str().unwrap().into(),
         ticket["device_token"].as_str().unwrap().into(),
     )
+}
+
+#[tokio::test]
+async fn managed_lab_cannot_plan_before_a_matrix_is_reserved() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let state = temp.path();
+    let (id, token) = route_session_for(state, 6, 5, DeviceProvider::FirebaseManaged);
+    let (url, server) = listener(state).await;
+    let reply = post(
+        &reqwest::Client::new(),
+        &url,
+        &id,
+        &token,
+        "next",
+        &json!({}),
+    )
+    .send()
+    .await?;
+    assert_eq!(reply.status(), StatusCode::CONFLICT);
+    assert_eq!(reply.json::<Value>().await?["error"], "matrix_not_reserved");
+    let session = load_session(&Store::open(state)?, &id)?;
+    assert_eq!(session.requests, 0);
+    server.abort();
+    Ok(())
 }
 
 fn post(
@@ -233,6 +268,12 @@ async fn full_route_fixture(scripted_model: bool) -> Result<()> {
     assert_eq!(reviewed["state"], "simulated_complete");
     let report = execute(Command::Status { id }, state)?;
     assert_eq!(report["route"]["proof_observation"], 6);
+    assert_eq!(report["compatibility"]["highest_evidenced_level"], 6);
+    assert_eq!(report["compatibility"]["provenance"], "simulated");
+    assert_eq!(
+        report["compatibility"]["levels"][6]["observation"],
+        Value::Null
+    );
     assert!(report["route"]["review"]["conclusion"].is_string());
     assert_eq!(report["requests"], rounds);
     if let Some(fixture_server) = fixture_server {
@@ -395,8 +436,20 @@ async fn http_enforces_auth_replay_budgets_and_resume() -> Result<()> {
         .send()
         .await?
         .error_for_status()?;
+    server.abort();
+    let _ = server.await;
+    let (url, server) = listener(state).await;
     assert_eq!(
         post(&client, &url, &first, &token, "observe", &report)
+            .send()
+            .await?
+            .status(),
+        StatusCode::OK
+    );
+    let mut edited = report;
+    edited["evidence"]["device_id"] = json!(513);
+    assert_eq!(
+        post(&client, &url, &first, &token, "observe", &edited)
             .send()
             .await?
             .status(),
@@ -444,18 +497,14 @@ async fn http_enforces_auth_replay_budgets_and_resume() -> Result<()> {
     let mut db = Store::open(state)?;
     let payload = execute(Command::Status { id: second.clone() }, state)?;
     let current = serde_json::from_value::<Session>(payload)?;
-    let transferable = db.guidance(&current, now_ms())?;
-    assert_eq!(transferable.histories[0]["same_hardware"], false);
-    assert_eq!(
-        transferable.histories[0]["requires_fresh_positive_verification"],
-        true
-    );
+    let transferable = db.guidance(&second, &current, now_ms())?;
+    assert!(transferable.histories.is_empty());
     post(&client, &url, &second, &token2, "next", &json!({}))
         .send()
         .await?
         .error_for_status()?;
     let after = execute(Command::Status { id: second.clone() }, state)?;
-    assert_eq!(after["memory_consultations"][1]["candidate_sessions"], 1);
+    assert_eq!(after["memory_consultations"][1]["candidate_sessions"], 0);
     assert_eq!(after["memory_consultations"][1]["sent_to_model"], false);
     db.update(&second, None, |session| {
         session.expires_ms = now_ms() - 1;
@@ -465,9 +514,68 @@ async fn http_enforces_auth_replay_budgets_and_resume() -> Result<()> {
     let expired = post(&client, &url, &second, &token2, "next", &json!({}))
         .send()
         .await?;
-    assert_eq!(expired.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(expired.status(), StatusCode::GONE);
     assert_eq!(expired.json::<Value>().await?["error"], "expired");
     server.abort();
+    Ok(())
+}
+
+#[test]
+fn historical_cutoff_and_off_mode_keep_the_baseline_out_of_the_second_arm() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let state = temp.path();
+    let (historical, _) = route_session(state, 6, 5);
+    let (baseline, _) = route_session(state, 6, 5);
+    let (current, _) = route_session(state, 6, 5);
+    let mut store = Store::open(state)?;
+    let observations: Vec<Observation> = [
+        json!({"action":{"probe":"android_vulkan","driver":"default","immediate":false},
+            "evidence":{"outcome":"passed","abi":"arm64-v8a","api":35,"api_vulkan":"1.1.1","kernel":"5.0.1","vendor_id":5045,"device_id":1}}),
+        json!({"action":{"probe":"proot_inventory","driver":"default","immediate":false},
+            "evidence":{"outcome":"passed","inventory":"glibc=2.39","wine_version":"10.10","components":{"ready":true}}}),
+        json!({"action":{"probe":"guest_vulkan","driver":"default","immediate":false},
+            "evidence":{"outcome":"failed","failure_kind":"no_physical_device"}}),
+    ].into_iter().map(serde_json::from_value).collect::<std::result::Result<_, _>>()?;
+    let copy = |source: &[Observation]| {
+        source
+            .iter()
+            .map(|o| Observation {
+                action: o.action,
+                evidence: o.evidence.clone(),
+            })
+            .collect()
+    };
+    let cutoff = now_ms() - 500;
+    for (id, touched) in [(&historical, cutoff), (&baseline, cutoff + 1)] {
+        store
+            .update(id, None, |s| {
+                s.observations = copy(&observations);
+                s.state = "inconclusive".into();
+                s.simulated_planner = Some(true);
+                Ok(())
+            })
+            .unwrap();
+        store.0.execute(
+            "UPDATE cloud_sessions_v1 SET touched_ms=?1 WHERE id=?2",
+            params![touched as i64, id],
+        )?;
+    }
+    store
+        .update(&current, None, |s| {
+            s.observations = copy(&observations[..2]);
+            s.observations[0].evidence["device_id"] = json!(2);
+            s.history_before_ms = Some(cutoff);
+            s.simulated_planner = Some(true);
+            Ok(())
+        })
+        .unwrap();
+    let mut b = load_session(&store, &current)?;
+    let guidance = store.guidance(&current, &b, now_ms())?;
+    assert_eq!(guidance.histories.len(), 1);
+    assert_eq!(guidance.histories[0]["source_session"], historical);
+    assert!(guidance.option.is_none());
+    b.memory_mode = cloud_learning::Mode::Off;
+    assert!(store.guidance(&current, &b, now_ms())?.histories.is_empty());
     Ok(())
 }
 

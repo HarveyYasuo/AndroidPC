@@ -138,3 +138,4 @@ cargo clippy --locked --all-targets -- -D warnings
 ```
 
 Las pruebas cubren la credencial temporal de Windows, el protocolo HTTP con dos perfiles sintéticos, rechazo de tokens y operaciones, límites, repetición de recibos, reinicio del listener y exportación/restauración. La validación física del Galaxy A50 pertenece al agente ADB previo. Las matrices de Firebase, la publicación del túnel y el consumo del proveedor real en Cloud requieren una ejecución aparte.
+Cloud 0.5 amplía el coordinador con [el piloto remoto y la transferencia entre GPUs](CLOUD-0.5.md).

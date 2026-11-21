@@ -206,10 +206,19 @@ pub(crate) fn constrain(choices: &mut Vec<Action>, observed: &[Observation]) {
 }
 
 pub(crate) fn confirms(observed: &[Observation], action: Action, evidence: &Value) -> bool {
-    if !confirms_presentation(action, evidence)
+    if !confirms_presentation(action, evidence) || evidence["probe_exit"] != 0 {
+        return false;
+    }
+    d3d11_confirmed(observed, action, evidence)
+}
+
+pub(crate) fn d3d11_confirmed(observed: &[Observation], action: Action, evidence: &Value) -> bool {
+    if action.probe != Probe::DxvkPresent
+        || !matches!(evidence["outcome"].as_str(), Some("passed" | "failed"))
+        || evidence["physical_identity_matches"] != true
         || evidence["wineboot_confirmed"] != true
         || evidence["dxvk_adapter_confirmed"] != true
-        || evidence["probe_exit"] != 0
+        || evidence["d3d11_readback_confirmed"] != true
         || evidence["dxvk_observed_version"]
             .as_str()
             .is_none_or(str::is_empty)
@@ -253,6 +262,8 @@ pub(crate) fn facts(observations: &[Observation]) -> Vec<Value> {
                 "present_count",
                 "xvfb_colors_confirmed",
                 "frame_changed",
+                "driver_id",
+                "driver_version",
             ];
             let mut fact = serde_json::Map::new();
             for key in keys {
@@ -272,6 +283,9 @@ pub(crate) fn facts(observations: &[Observation]) -> Vec<Value> {
                 Probe::ProotInventory | Probe::PrepareRuntime
             ) {
                 fact.insert("ready".into(), evidence["components"]["ready"].clone());
+                if let Some(inventory) = evidence["inventory"].as_str() {
+                    fact.insert("kernel_and_libc".into(), json!(inventory));
+                }
                 for key in [
                     "rootfs_version",
                     "proot_version",
