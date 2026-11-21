@@ -1,6 +1,6 @@
 use crate::{
     environment::{Environment, ProcessSample},
-    experiment::Benchmark,
+    experiment::{Benchmark, Counterexample},
     provider::{ModelCall, Plan, Review},
 };
 use anyhow::{Context, Result, ensure};
@@ -55,6 +55,12 @@ pub struct Record {
     pub model: String,
     pub baseline: String,
     pub resumed_from: Option<i64>,
+    #[serde(default)]
+    pub retry_of: Option<i64>,
+    #[serde(default)]
+    pub investigation: Vec<InvestigationRound>,
+    #[serde(default)]
+    pub failure: Option<Failure>,
     pub plan: Option<Plan>,
     pub wat: Option<String>,
     pub hash: Option<String>,
@@ -69,6 +75,19 @@ pub struct Record {
     pub outcome: Outcome,
     pub reason: String,
     pub checkpoint_revision: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct InvestigationRound {
+    pub plan: Plan,
+    pub observations: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Failure {
+    pub phase: String,
+    pub technical_error: String,
+    pub counterexample: Option<Counterexample>,
 }
 
 #[derive(Debug, Serialize)]
@@ -120,8 +139,34 @@ impl Memory {
             CREATE INDEX IF NOT EXISTS androidpc_references
                 ON androidpc_runs(hardware_profile, qa_build, imported_ms DESC)
                 WHERE reference_eligible = 1;
+            CREATE TABLE IF NOT EXISTS gpu_agent_runs (
+                id TEXT PRIMARY KEY NOT NULL, report TEXT NOT NULL
+            );
         ")?;
         Ok(Self { db, _lock: lock })
+    }
+
+    pub fn save_gpu_agent_run(&self, id: &str, report: &impl Serialize) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO gpu_agent_runs(id, report) VALUES (?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET report = excluded.report",
+            params![id, serde_json::to_string(report)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn gpu_agent_run<T: serde::de::DeserializeOwned>(&self, id: &str) -> Result<Option<T>> {
+        let payload = self
+            .db
+            .query_row(
+                "SELECT report FROM gpu_agent_runs WHERE id = ?1",
+                [id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        payload
+            .map(|report| serde_json::from_str(&report).map_err(Into::into))
+            .transpose()
     }
 
     pub fn record_androidpc(

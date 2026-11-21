@@ -16,17 +16,6 @@ pub const PAGE: usize = 65_536;
 pub const MAX_WAT: usize = 16_384;
 const FUEL: u64 = 2_000_000;
 
-pub const BASELINE: &str = r#"(module
-  (memory (export "memory") 1 1)
-  (func (export "run") (param $n i32) (result i32)
-    (local $i i32) (local $sum i32)
-    (block $end (loop $next
-      (br_if $end (i32.ge_u (local.get $i) (local.get $n)))
-      (local.set $sum (i32.add (local.get $sum) (i32.load8_u (local.get $i))))
-      (local.set $i (i32.add (local.get $i) (i32.const 1)))
-      (br $next)))
-    (local.get $sum)))"#;
-
 pub struct Sandbox {
     engine: Engine,
     stop: Arc<AtomicBool>,
@@ -76,7 +65,7 @@ impl Sandbox {
                 _ => {}
             }
         }
-        let bytes = wat::parse_str(source).map_err(|_| anyhow::anyhow!("WAT inválido"))?;
+        let bytes = wat::parse_str(source).context("WAT inválido")?;
         ensure!(bytes.len() <= MAX_WAT, "Wasm fuera del límite");
         check_sections(&bytes)?;
         let module = Module::new(&self.engine, &bytes)
@@ -195,10 +184,6 @@ impl Guest {
     }
 }
 
-pub fn reference(bytes: &[u8]) -> u32 {
-    bytes.iter().map(|&byte| u32::from(byte)).sum()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,8 +219,8 @@ mod tests {
           (func (export "run") (param i32) (result i32) (i32.const 0)))"#,
             )
             .unwrap();
-        assert!(validate(&mut wrong, &AtomicBool::new(false)).is_err());
-        let mut base = sandbox.load(BASELINE).unwrap();
+        assert!(validate(&crate::demo::sum(), &mut wrong, &AtomicBool::new(false)).is_err());
+        let mut base = sandbox.load(crate::demo::sum().baseline).unwrap();
         assert_eq!(base.run(&[1, 2, 3]).unwrap().0, 6);
     }
 }

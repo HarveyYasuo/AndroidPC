@@ -1,16 +1,12 @@
-mod androidpc;
-mod core;
-mod environment;
-mod experiment;
-mod memory;
-mod provider;
-mod sandbox;
-
 use anyhow::{Context, Result, ensure};
+use are_genesis::{
+    MAX_INPUT_BYTES, androidpc,
+    core::{CORE_VERSION, Core, MODULE_RUNTIME},
+    demo,
+    environment::{EnvironmentAdapter, LocalEnvironment, SimulatedEnvironment},
+    provider::Provider,
+};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use core::{CORE_VERSION, Core, DEFAULT_GOAL, MODULE_RUNTIME};
-use environment::{EnvironmentAdapter, LocalEnvironment, SimulatedEnvironment};
-use provider::Provider;
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
@@ -33,6 +29,8 @@ struct Cli {
     state: Option<PathBuf>,
     #[arg(long, global = true, value_enum, default_value_t = Adapter::Local)]
     adapter: Adapter,
+    #[arg(long, global = true, value_enum, default_value_t = ComponentKind::Sum)]
+    component: ComponentKind,
     #[command(subcommand)]
     command: Action,
 }
@@ -43,8 +41,19 @@ enum Adapter {
     Simulated,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum ComponentKind {
+    Sum,
+    CountBright,
+}
+
 #[derive(Subcommand)]
 enum Action {
+    /// Servidor y operaciones locales de ARE Cloud.
+    Cloud {
+        #[command(subcommand)]
+        command: are_genesis::cloud::Command,
+    },
     /// Analiza resultados de instrumentación de AndroidPC.
     Androidpc {
         #[command(subcommand)]
@@ -56,8 +65,18 @@ enum Action {
     Status,
     /// Ejecuta una sesión de adaptación y muestra el componente antes y después.
     Adapt {
-        #[arg(long, default_value = DEFAULT_GOAL)]
-        goal: String,
+        #[arg(long)]
+        goal: Option<String>,
+        #[command(flatten)]
+        options: ModelOptions,
+    },
+    /// Mantiene un host de demostración atendiendo solicitudes durante la adaptación.
+    HostDemo {
+        #[arg(long)]
+        goal: Option<String>,
+        /// Retoma el último rechazo si el modelo solicitó seguir corrigiéndolo.
+        #[arg(long, conflicts_with = "goal")]
+        retry_from: Option<i64>,
         #[command(flatten)]
         options: ModelOptions,
     },
@@ -140,6 +159,10 @@ fn main() {
 }
 
 fn execute(cli: Cli) -> Result<Value> {
+    if let Action::Cloud { command } = cli.command {
+        let state = cli.state.map_or_else(default_state, Ok)?;
+        return are_genesis::cloud::execute(command, &state);
+    }
     if let Action::Androidpc { command } = cli.command {
         let state = cli.state.map_or_else(default_state, Ok)?;
         return androidpc::execute(command, &state);
@@ -158,37 +181,62 @@ fn execute(cli: Cli) -> Result<Value> {
     let signal = cancelled.clone();
     ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))?;
     let state = cli.state.map_or_else(default_state, Ok)?;
-    let mut core = Core::open(&state, environment, cancelled)?;
+    let component = match cli.component {
+        ComponentKind::Sum => demo::sum(),
+        ComponentKind::CountBright => demo::count_bright(),
+    };
+    let default_goal = component.default_goal;
+    let mut core = Core::open(&state, environment, cancelled, component)?;
     match cli.command {
-        Action::Discover | Action::Androidpc { .. } => unreachable!(),
-        Action::Status => Ok(core.status()),
-        Action::Adapt { goal, options } => {
-            core.adapt(&goal, &mut options.connect()?, options.attempts, None)
-        }
+        Action::Discover | Action::Androidpc { .. } | Action::Cloud { .. } => unreachable!(),
+        Action::Status => core.status(),
+        Action::Adapt { goal, options } => core.adapt(
+            goal.as_deref().unwrap_or(default_goal),
+            &mut options.connect()?,
+            options.attempts,
+            None,
+        ),
+        Action::HostDemo {
+            goal,
+            retry_from,
+            options,
+        } => demo::serve_during_adaptation(
+            &mut core,
+            goal.as_deref().unwrap_or(default_goal),
+            &mut options.connect()?,
+            options.attempts,
+            retry_from,
+        ),
         Action::Resume { options } => {
             if let Some((id, goal)) = core.interrupted_objective()? {
                 core.adapt(&goal, &mut options.connect()?, options.attempts, Some(id))
             } else {
-                Ok(json!({"resumed":false,"status":core.status()}))
+                Ok(json!({"resumed":false,"status":core.status()?}))
             }
         }
         Action::Benchmark => core.benchmark_active(),
         Action::Run { file } => {
             let mut bytes = Vec::new();
             File::open(file)?
-                .take((sandbox::PAGE + 1) as u64)
+                .take((MAX_INPUT_BYTES + 1) as u64)
                 .read_to_end(&mut bytes)?;
             ensure!(
-                bytes.len() <= sandbox::PAGE,
+                bytes.len() <= MAX_INPUT_BYTES,
                 "entrada mayor que 65 536 bytes"
             );
-            Ok(json!({"pixels":bytes.len(),"sum":core.run_pixels(&bytes)?,"status":core.status()}))
+            let response = core.live().run(&bytes)?;
+            let mut result = json!({"pixels":bytes.len(),"result":response,
+                "status":core.status()?});
+            if matches!(cli.component, ComponentKind::Sum) {
+                result["sum"] = response.value.into();
+            }
+            Ok(result)
         }
         Action::Diagnostics => core.diagnostics(),
         Action::History { limit } => Ok(serde_json::to_value(core.history(limit.into())?)?),
         Action::Rollback => {
-            core.rollback()?;
-            Ok(core.status())
+            core.live().rollback()?;
+            core.status()
         }
         Action::ExportReport { out } => {
             let report = core.diagnostics()?;

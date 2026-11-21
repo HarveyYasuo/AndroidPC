@@ -487,6 +487,74 @@ fn androidpc_discovery_does_not_mark_runtime_or_presentation_as_tested() {
     );
     assert_eq!(output["report"]["reference_eligible"], false);
     assert_eq!(output["next"]["action"], "identify_compatible_guest_driver");
+
+    let previous = dir.path().join("verified.log");
+    fs::write(&previous, tagged_success(101).replace(HOST, &host)).unwrap();
+    let verified = assessment(dir.path(), &previous, "firebase", QA_BUILD, true);
+    assert_eq!(verified["report"]["reference_eligible"], true);
+
+    let suggested = assessment(dir.path(), &log, "firebase", QA_BUILD, false);
+    assert_eq!(suggested["report"]["reference_eligible"], false);
+    assert_eq!(
+        suggested["next"]["try_reference_driver_first"],
+        "DD-Turnip Linux v0.8.0"
+    );
+    assert_eq!(
+        suggested["next"]["qa_probe"]["evidence"]["kind"],
+        "verified_local_reference"
+    );
+}
+
+#[test]
+fn androidpc_completes_discovery_profile_and_plans_an_isolated_panvk_probe() {
+    let dir = tempdir().unwrap();
+    let log = dir.path().join("g52-discovery.log");
+    let host = "2/4 Anuncios bloqueados. Vulkan Android: HARDWARE|name=Mali-G52|type=1|api=1.3.213|vendor=5045|device=1913782272|queue=0";
+    let route = r#"ARE_ANDROIDPC_ROUTE {"schema":1,"mode":"discovery","reason":"no_matching_reference","abi":"arm64-v8a","android_api":34,"hardware_vulkan":true,"vendor_id":5045,"device_id":1913782272,"vulkan_api":"1.3.213"}"#;
+    fs::write(&log, threadtime(100, &[host, route])).unwrap();
+    let output = assessment(dir.path(), &log, "firebase", QA_BUILD, true);
+    assert_eq!(output["report"]["tagged_session"], false);
+    assert_eq!(output["report"]["android_api"], 34);
+    assert_eq!(output["report"]["reference_eligible"], false);
+    assert_eq!(output["report"]["stages"]["proot_vulkan"], "unobserved");
+    assert_eq!(
+        output["report"]["stages"]["xvfb_presentation"],
+        "unobserved"
+    );
+    let plan = &output["next"]["qa_probe"];
+    assert_eq!(plan["profile"], "000013b5:72120000:34:1.3.213");
+    assert_eq!(plan["abi"], "arm64-v8a");
+    assert_eq!(plan["gpu"], "Mali-G52");
+    assert_eq!(plan["driver"], "PanVK-kbase del APK");
+    assert_eq!(plan["evidence"]["kind"], "driver_release_device_test");
+    assert_eq!(
+        plan["required_checks"],
+        serde_json::json!([
+            "proot_hardware_vulkan_same_gpu",
+            "d3d11_dxvk_xvfb_both_colors"
+        ])
+    );
+    assert!(output["next"]["try_reference_driver_first"].is_null());
+    assert_eq!(
+        cli(dir.path(), &["androidpc", "history"])[0]["hardware_profile"],
+        plan["profile"]
+    );
+
+    let other_gpu = host.replace("1913782272", "1913782273");
+    for (messages, expected_action) in [
+        (vec![route], "collect_android_vulkan_identity"),
+        (vec![&other_gpu, route], "review_qa_route_evidence"),
+        (
+            vec![&other_gpu, host, route],
+            "separate_conflicting_observations",
+        ),
+    ] {
+        fs::write(&log, threadtime(100, &messages)).unwrap();
+        let result = assessment(dir.path(), &log, "firebase", QA_BUILD, false);
+        assert_eq!(result["next"]["action"], expected_action);
+        assert!(result["report"]["hardware_profile"].is_null());
+        assert!(result["next"]["qa_probe"].is_null());
+    }
 }
 
 #[test]

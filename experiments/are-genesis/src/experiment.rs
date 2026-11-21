@@ -1,34 +1,14 @@
-use crate::sandbox::{Guest, PAGE, reference};
+use crate::{component::Component, sandbox::Guest};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
+    fmt,
     hint::black_box,
     sync::atomic::{AtomicBool, Ordering},
     time::Instant,
 };
 
 const ROUNDS: usize = 9;
-const REPEATS: usize = 8;
-const MIN_GAIN: f64 = 0.10;
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Workload {
-    Small,
-    Medium,
-    Large,
-}
-
-impl Workload {
-    fn size(self) -> usize {
-        match self {
-            Self::Small => 1_023,
-            Self::Medium => 8_191,
-            Self::Large => 32_767,
-        }
-    }
-}
-
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Benchmark {
     pub bytes: usize,
@@ -41,74 +21,80 @@ pub struct Benchmark {
     pub paired_wins: usize,
     pub gain: f64,
     pub qualifies: bool,
+    #[serde(default)]
+    pub input_sizes: Vec<usize>,
 }
 
-pub fn validate(guest: &mut Guest, stop: &AtomicBool) -> Result<usize> {
-    let mut cases = 0;
-    let mut rng = 0x91d2_34ce_5612_cdef;
-    for size in [
-        0,
-        1,
-        2,
-        3,
-        4,
-        5,
-        7,
-        8,
-        15,
-        16,
-        31,
-        32,
-        63,
-        64,
-        255,
-        256,
-        4095,
-        4096,
-        8191,
-        32767,
-        PAGE - 1,
-        PAGE,
-    ] {
-        for bytes in [vec![0; size], vec![255; size], random_bytes(&mut rng, size)] {
-            check(guest, &bytes, stop)?;
-            cases += 1;
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Counterexample {
+    pub length: usize,
+    pub input_prefix: Vec<u8>,
+    pub input_suffix: Vec<u8>,
+    pub expected: u32,
+    pub actual: Option<u32>,
+    pub error: Option<String>,
+}
+
+impl fmt::Display for Counterexample {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            out,
+            "validación fallida para {} bytes, esperado {}",
+            self.length, self.expected
+        )?;
+        match self.actual {
+            Some(actual) => write!(out, ", recibido {actual}"),
+            None => write!(
+                out,
+                ", {}",
+                self.error.as_deref().unwrap_or("sin resultado")
+            ),
         }
     }
-    for _ in 0..32 {
-        let size = (next(&mut rng) as usize) % PAGE;
-        check(guest, &random_bytes(&mut rng, size), stop)?;
-        cases += 1;
-    }
-    Ok(cases)
 }
 
-fn check(guest: &mut Guest, bytes: &[u8], stop: &AtomicBool) -> Result<()> {
-    ensure!(!stop.load(Ordering::Relaxed), "adaptación detenida");
-    let expected = reference(bytes);
-    let (got, _) = guest.run(bytes)?;
-    ensure!(
-        got == expected,
-        "resultado incorrecto para {} bytes (esperado {expected}, recibido {got})",
-        bytes.len()
-    );
-    Ok(())
+impl std::error::Error for Counterexample {}
+
+pub fn validate(component: &Component, guest: &mut Guest, stop: &AtomicBool) -> Result<usize> {
+    for bytes in &component.correctness_inputs {
+        ensure!(!stop.load(Ordering::Relaxed), "adaptación detenida");
+        checked_run(guest, bytes, (component.reference)(bytes))?;
+    }
+    Ok(component.correctness_inputs.len())
+}
+
+pub fn checked_run(guest: &mut Guest, bytes: &[u8], expected: u32) -> Result<(u32, u64)> {
+    let (actual, error) = match guest.run(bytes) {
+        Ok((result, fuel)) if result == expected => return Ok((result, fuel)),
+        Ok((result, _)) => (Some(result), None),
+        Err(error) => (None, Some(format!("{error:#}").chars().take(320).collect())),
+    };
+    let (prefix, remainder) = bytes.split_at(bytes.len().min(32));
+    Err(Counterexample {
+        length: bytes.len(),
+        input_prefix: prefix.to_vec(),
+        input_suffix: remainder[remainder.len().saturating_sub(32)..].to_vec(),
+        expected,
+        actual,
+        error,
+    }
+    .into())
 }
 
 pub fn benchmark(
+    component: &Component,
     base: &mut Guest,
     candidate: &mut Guest,
-    workload: Workload,
     stop: &AtomicBool,
 ) -> Result<Benchmark> {
-    let mut seed = 0x267a_5b63_0e38_13ce;
-    let inputs: Vec<_> = (0..REPEATS)
-        .map(|_| random_bytes(&mut seed, workload.size()))
+    let inputs = &component.performance_inputs;
+    let expected: Vec<_> = inputs
+        .iter()
+        .map(|bytes| (component.reference)(bytes))
         .collect();
-    let expected: Vec<_> = inputs.iter().map(|bytes| reference(bytes)).collect();
     for _ in 0..3 {
-        measure(base, &inputs, &expected, stop)?;
-        measure(candidate, &inputs, &expected, stop)?;
+        measure(base, inputs, &expected, stop)?;
+        measure(candidate, inputs, &expected, stop)?;
     }
 
     let mut baseline_ns = Vec::with_capacity(ROUNDS);
@@ -117,12 +103,12 @@ pub fn benchmark(
     for round in 0..ROUNDS {
         let ((bt, bf), (ct, cf)) = if round % 2 == 0 {
             (
-                measure(base, &inputs, &expected, stop)?,
-                measure(candidate, &inputs, &expected, stop)?,
+                measure(base, inputs, &expected, stop)?,
+                measure(candidate, inputs, &expected, stop)?,
             )
         } else {
-            let candidate_result = measure(candidate, &inputs, &expected, stop)?;
-            (measure(base, &inputs, &expected, stop)?, candidate_result)
+            let candidate_result = measure(candidate, inputs, &expected, stop)?;
+            (measure(base, inputs, &expected, stop)?, candidate_result)
         };
         baseline_ns.push(bt);
         candidate_ns.push(ct);
@@ -137,9 +123,12 @@ pub fn benchmark(
         .zip(&candidate_ns)
         .filter(|(b, c)| c < b)
         .count();
-    let qualifies = gain >= MIN_GAIN && paired_wins >= 7 && candidate_fuel <= baseline_fuel;
+    let qualifies = gain >= component.performance.minimum_gain
+        && paired_wins >= component.performance.minimum_paired_wins
+        && candidate_fuel <= baseline_fuel;
     Ok(Benchmark {
-        bytes: workload.size(),
+        bytes: inputs.iter().map(Vec::len).sum::<usize>() / inputs.len(),
+        input_sizes: inputs.iter().map(Vec::len).collect(),
         baseline_ns,
         candidate_ns,
         baseline_median_ns: base,
@@ -162,11 +151,7 @@ fn measure(
     let mut max_fuel = 0;
     for (bytes, expected) in inputs.iter().zip(expected) {
         ensure!(!stop.load(Ordering::Relaxed), "adaptación detenida");
-        let (result, fuel) = guest.run(black_box(bytes))?;
-        ensure!(
-            result == *expected,
-            "salida no reproducible durante el benchmark"
-        );
+        let (_, fuel) = checked_run(guest, black_box(bytes), *expected)?;
         max_fuel = max_fuel.max(fuel);
     }
     Ok((
@@ -179,15 +164,4 @@ fn median(values: &[u64]) -> u64 {
     let mut sorted = values.to_vec();
     sorted.sort_unstable();
     sorted[sorted.len() / 2]
-}
-
-fn random_bytes(seed: &mut u64, len: usize) -> Vec<u8> {
-    (0..len).map(|_| next(seed) as u8).collect()
-}
-
-fn next(seed: &mut u64) -> u64 {
-    *seed ^= *seed << 13;
-    *seed ^= *seed >> 7;
-    *seed ^= *seed << 17;
-    *seed
 }

@@ -1,0 +1,7 @@
+tunnel: TUNNEL_UUID
+credentials-file: 'C:\replace-me\TUNNEL_UUID.json'
+ingress:
+  - hostname: qa.example.invalid
+    path: '^/v1/device/[0-9a-f]{32}/(next|observe)$'
+    service: http://127.0.0.1:8717
+  - service: http_status:404

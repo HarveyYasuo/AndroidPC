@@ -18,6 +18,8 @@ const MAGENTA: &str = "#ff00ff";
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Dirige sondas físicas locales desde un agente real.
+    Agent(crate::gpu_agent::Options),
     /// Lee una ejecución del log y elige qué comprobar a continuación.
     Assess {
         /// Logcat de instrumentación con -v threadtime, o - para stdin.
@@ -289,6 +291,7 @@ struct Report {
 
 pub fn execute(command: Command, directory: &Path) -> Result<Value> {
     match command {
+        Command::Agent(options) => crate::gpu_agent::execute(options, directory),
         Command::Assess {
             log,
             source,
@@ -601,21 +604,25 @@ fn parse(text: &str, source: Origin, build: Option<String>) -> Result<Report> {
         // The AndroidPC smoke script runs wineboot before launching the D3D11 executable.
         report.stages.wine_prefix.observe(true);
     }
-    if report.stages.android_vulkan == State::Passed
-        && let Some((gpu, sdk)) = report.android_gpu.as_ref().zip(api)
-    {
-        report.hardware_profile = Some(format!(
-            "{:08x}:{:08x}:{}:{}",
-            gpu.vendor_id, gpu.device_id, sdk, gpu.vulkan_api
-        ));
-    }
-
     if report
         .qa_route
         .as_ref()
         .is_some_and(|route| !route.consistent_with(&report))
     {
         report.qa_route_invalid = true;
+    }
+    if !report.qa_route_invalid {
+        if let Some(route) = &report.qa_route {
+            report.android_api.get_or_insert(route.android_api);
+        }
+        if report.stages.android_vulkan == State::Passed
+            && let Some((gpu, sdk)) = report.android_gpu.as_ref().zip(report.android_api)
+        {
+            report.hardware_profile = Some(format!(
+                "{:08x}:{:08x}:{}:{}",
+                gpu.vendor_id, gpu.device_id, sdk, gpu.vulkan_api
+            ));
+        }
     }
     report.reference_eligible = report.source.declared_physical()
         && report.tagged_session
@@ -837,15 +844,73 @@ fn known_references(memory: &Memory, report: &Report) -> Result<Vec<Value>> {
     Ok(references)
 }
 
+fn discovery_probe(
+    report: &Report,
+    route: &QaRoute,
+    reference_driver: Option<&str>,
+) -> Option<Value> {
+    let (profile, gpu) = report
+        .hardware_profile
+        .as_ref()
+        .zip(report.android_gpu.as_ref())?;
+    let (driver, evidence) = match reference_driver {
+        Some(driver) => (driver, json!({"kind": "verified_local_reference"})),
+        // The pinned release tested this GPU family on a Galaxy A31. Use the numeric
+        // chip ID to scope the proposed probe, and require fresh evidence on this device.
+        None if (gpu.vendor_id, gpu.device_id) == (0x13b5, 0x72120000) => (
+            "PanVK-kbase del APK",
+            json!({
+                "kind": "driver_release_device_test",
+                "source_url": "https://github.com/zenithblue-oss/panvk-kbase-android/releases/tag/panvk-kbase-v26.3.1",
+            }),
+        ),
+        None => return None,
+    };
+    Some(json!({
+        "stage": "proot_vulkan", "action": "probe_guest_driver_in_isolated_qa",
+        "try_reference_driver_first": reference_driver,
+        "qa_probe": {
+            "profile": profile, "abi": route.abi, "gpu": gpu.name,
+            "driver": driver, "evidence": evidence,
+            "required_checks": ["proot_hardware_vulkan_same_gpu", "d3d11_dxvk_xvfb_both_colors"],
+        },
+    }))
+}
+
 fn next_action(report: &Report, references: &[Value]) -> Value {
     if report.qa_route_invalid {
         return json!({"stage": "provenance", "action": "review_qa_route_evidence", "try_reference_driver_first": null});
     }
+    let reference_driver = references
+        .first()
+        .and_then(|row| row["driver"].as_str())
+        .filter(|driver| {
+            references
+                .iter()
+                .all(|row| row["driver"].as_str() == Some(*driver))
+        });
     if let Some(route) = report
         .qa_route
         .as_ref()
         .filter(|route| route.mode == QaMode::Discovery)
     {
+        if route.reason == QaReason::NoMatchingReference {
+            match report.stages.android_vulkan {
+                State::Conflicting => {
+                    return json!({"stage": "android_vulkan", "action": "separate_conflicting_observations", "try_reference_driver_first": null});
+                }
+                State::Unobserved => {
+                    return json!({"stage": "android_vulkan", "action": "collect_android_vulkan_identity", "try_reference_driver_first": null});
+                }
+                State::Failed => {
+                    return json!({"stage": "android_vulkan", "action": "verify_android_hardware_vulkan", "try_reference_driver_first": null});
+                }
+                State::Passed => {}
+            }
+            if let Some(probe) = discovery_probe(report, route, reference_driver) {
+                return probe;
+            }
+        }
         let (stage, action) = match route.reason {
             QaReason::AbiUnsupported => ("android_vulkan", "select_native_arm64_device"),
             QaReason::AndroidVulkanUnconfirmed => {
@@ -895,19 +960,11 @@ fn next_action(report: &Report, references: &[Value]) -> Value {
         }
         _ => ("provenance", "identify_qa_build"),
     };
-    let candidate = references
-        .first()
-        .and_then(|row| row["driver"].as_str())
-        .filter(|driver| {
-            references
-                .iter()
-                .all(|row| row["driver"].as_str() == Some(*driver))
-        });
     let priority_driver = if matches!(
         action,
         "verify_runtime_setup" | "verify_guest_hardware_vulkan"
     ) {
-        candidate
+        reference_driver
     } else {
         None
     };

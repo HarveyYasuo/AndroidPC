@@ -1,6 +1,6 @@
 # ARE Genesis
 
-ARE es un experimento independiente. El primer componente suma intensidades de una imagen de 8 bits. El agente puede elegir qué observar, generar una implementación Wasm y revisar su evaluación. El núcleo controla las pruebas y la activación.
+ARE es un experimento independiente y una biblioteca Rust para registrar componentes adaptables. Las dos operaciones de demostración suman intensidades de una imagen de 8 bits o cuentan los píxeles con intensidad mayor que 127. El agente puede investigar en varias rondas, generar una implementación Wasm y corregirla si la validación la rechaza. El núcleo controla las pruebas, el intercambio de la instancia activa y la recuperación.
 
 ## Ejecutar en Windows
 
@@ -34,16 +34,29 @@ $env:ARE_MODEL = 'deepseek-flash'
 $areState = Join-Path $env:LOCALAPPDATA 'ARE/Genesis/deepseek'
 .\target\debug\are.exe --state $areState adapt --provider chat --allow-remote
 .\target\debug\are.exe --state $areState export-report --out (Join-Path $areState 'report')
+.\target\debug\are.exe --state $areState --component count-bright host-demo --provider chat --allow-remote --attempts 2
 Remove-Item Env:ARE_API_KEY
 ~~~
 
 El proveedor usa Chat Completions sin herramientas remotas. `--allow-remote` autoriza enviar el objetivo y las observaciones técnicas elegidas, como arquitectura y características de CPU, la línea base Wasm y resultados agregados de experimentos. Mantén el objetivo libre de información sensible. Las credenciales se leen de `ARE_API_KEY` para el encabezado de autenticación y no se guardan en la base ni en los informes. El proveedor remoto puede generar cargos. El modo simulado funciona sin red. [DeepSeek Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/)
+
+## Registrar un componente y ejecutar el host
+
+La aplicación construye un `Component` con identidad y versión, semántica de la operación, objetivo y restricciones, línea base WAT, referencia nativa y entradas independientes de validación y rendimiento. Entrega el registro a `Core::open`. La misma ABI acotada sirve a ambas demostraciones: un búfer de hasta 64 KiB y un resultado `u32`. Cada componente nuevo tiene su propio historial y checkpoint. El de suma conserva la clave de estado anterior.
+
+Los `ObservationTool` registrados por el host ofrecen capacidades autorizadas de solo lectura. El plan puede pedir datos nuevos en hasta tres rondas por intento y decidir que la evidencia es insuficiente. Una propuesta rechazada deja un error técnico y, cuando está disponible, un contraejemplo acotado. Si el modelo solicita reintentar y queda presupuesto, la siguiente propuesta recibe ese fallo y el WAT anterior. Los casos registrados deben ser sintéticos o aptos para compartir si se usa un proveedor remoto.
+
+Si se agotó el presupuesto y el modelo pidió seguir, `host-demo --retry-from <id>` retoma el último rechazo con propuesta o revisión del mismo componente y perfil. Recupera su objetivo, fallo y WAT desde SQLite. Un error posterior que termine antes de generar o revisar un candidato deja esa evidencia disponible.
+
+`Core::live` entrega al host un manejador para ejecutar consultas mientras el agente investiga y valida. Solo el núcleo puede confirmar una adaptación. El manejador permite una reversión solicitada por el operador y recupera automáticamente una versión validada si una llamada contradice el oráculo. `host-demo` informa cuántas solicitudes terminaron durante la adaptación, la revisión de cada respuesta y el diagnóstico. El proveedor `mock` histórico está preparado para la suma. La prueba local del segundo componente usa un servidor simulado e identifica los fallos inyectados.
 
 ## Núcleo y validación
 
 | Módulo | Responsabilidad |
 | --- | --- |
 | `core` | Orquesta observación, propuesta, validación, revisión, activación y recuperación. |
+| `component` | Contrato y capacidades que registra la aplicación. |
+| `runtime` | Instancia en servicio, activación sincronizada y recuperación. |
 | `environment` | Inventario del host y adaptador sintético. En Windows consulta nombres de GPU mediante DXGI. |
 | `provider` | Peticiones JSON, validación de respuestas y límites de llamadas, tiempo y tokens. |
 | `experiment` | Comparación exacta con una referencia Rust y benchmark con mediciones pareadas. |
@@ -53,11 +66,11 @@ El proveedor usa Chat Completions sin herramientas remotas. `--allow-remote` aut
 
 El ABI entrega al módulo bytes desde el desplazamiento cero de una memoria Wasm de 64 KiB. El módulo exporta esa memoria y `run(i32) -> i32`. El supervisor limita tamaño, anidamiento, funciones y locales antes de instanciar. Rechaza importaciones y secciones como `start`, tablas y segmentos de datos. No enlaza WASI, red, sistema de archivos, hardware ni procesos. El límite por llamada es de dos millones de unidades de combustible y tres ticks de 10 ms. La ejecución se aísla con Wasmtime en el mismo proceso del host. El prototipo confía en la implementación del motor y aún carece de un proceso de aislamiento adicional para compilación. [Límites de ejecución de Wasmtime](https://docs.wasmtime.dev/api/wasmtime/struct.Config.html)
 
-La salida se compara con la suma Rust en 98 casos de bordes, patrones y tamaños reproducibles. El benchmark mide lotes equivalentes, calienta ambas variantes y alterna el orden durante nueve rondas. Mide copia al invitado, configuración de límites y ejecución del módulo. Exige una mediana al menos 10% menor, siete rondas más rápidas y combustible máximo igual o menor. Los resultados comparan módulos en el mismo perfil. No representan un aumento de rendimiento de AndroidPC ni incluyen el coste de la verificación Rust de cada llamada de servicio.
+La salida se compara con el oráculo registrado en casos independientes (98 para la suma y 102 para el conteo). El benchmark calienta ambas variantes y alterna el orden durante nueve rondas con cargas elegidas por el host. Mide copia al invitado, configuración de límites y ejecución del módulo. Las demostraciones exigen una mediana al menos 10% menor, siete rondas más rápidas y combustible máximo igual o menor. Los resultados comparan módulos en el mismo perfil. No representan un aumento de rendimiento de AndroidPC ni incluyen el coste de la verificación Rust de cada llamada de servicio.
 
 Una variante aprobada se instancia de nuevo y pasa una comprobación adicional. SQLite confirma artefacto, resultado y checkpoint en una transacción. Después el núcleo intercambia el módulo en el proceso vivo. La versión anterior queda disponible para `rollback`. Las llamadas en vivo comprueban el resultado con el oráculo y revierten ante una trampa o una diferencia. En el arranque se valida el hash y el comportamiento del artefacto activo. La sesión se recupera desde el último checkpoint confirmado, incluso si se terminó el proceso entre pasos.
 
-El límite por sesión es de dos experimentos, seis peticiones y 2 048 tokens de salida por petición. El presupuesto de sesión se contabiliza con el uso reportado. Cuando falta el contador, el núcleo carga 2 048 tokens como estimación conservadora y lo indica en el diagnóstico. Las peticiones son bloqueantes con un límite de 75 s. Ctrl+C detiene la evaluación o impide activar el módulo una vez devuelta la petición en curso. No hay reintentos de transporte automáticos.
+El límite por sesión es de dos experimentos, con hasta tres rondas de investigación, una propuesta y una revisión por experimento. El proveedor solicita hasta 2 048 tokens de salida por petición y contabiliza el presupuesto de sesión con el uso reportado. Cuando falta el contador, carga 2 048 tokens como estimación y lo indica en el diagnóstico. La petición puede bloquear hasta 75 s el hilo de adaptación. Ctrl+C detiene la evaluación o impide activar el módulo una vez devuelta la petición en curso. No hay reintentos de transporte automáticos.
 
 ## Pruebas locales
 
@@ -80,6 +93,31 @@ Las pruebas automatizadas usan proveedor simulado o una API HTTP de prueba en lo
 La ejecución real completó tres llamadas con 1 510 tokens reportados. La variante de DeepSeek redujo la mediana un 57,9%, ganó nueve de nueve rondas y usó 67 605 unidades de combustible frente a 114 680. El checkpoint se volvió a cargar en otro proceso. Una copia de la base de la sesión real también conservó la reversión al reiniciar. Cada fila se compara con su propia línea base, bajo su carga y su perfil.
 
 ## Adaptador AndroidPC en ARE 0.2.0
+
+### Agente gráfico por ADB
+
+El [manual de ARE Cloud](CLOUD.md) describe el coordinador local, las sesiones con credencial temporal y la conexión de los ejecutores ADB y Firebase QA.
+
+`androidpc agent` usa el proveedor real para elegir una sonda de un conjunto acotado. El supervisor valida cada solicitud y solo invoca la instrumentación `com.harvey.androidpc.areqa.test` en el dispositivo ADB que indicó el operador. El APK de QA se compila con `-PandroidpcAreGpuTest=true`, que usa un paquete separado y una firma de depuración sin alterar la variante normal. La propiedad `-PandroidpcFirebaseGpuAssets=build/firebaseGpuAssets` permite incluir los archivos ya verificados de Turnip para la instrumentación local. No inicia una matriz en la nube.
+
+~~~powershell
+# Desde el repositorio, con los assets de QA ya preparados si se usa Turnip.
+./gradlew.bat -PandroidpcAreGpuTest=true -PandroidpcFirebaseGpuAssets=build/firebaseGpuAssets :app:assembleQa :app:assembleQaAndroidTest
+# Después de verificar los identificadores e instalar los dos APK aislados:
+cd experiments/are-genesis
+./target/debug/are.exe --state <directorio-qa> androidpc agent --adb <ruta-adb> --device <id-adb> --allow-driver panvk-kbase --allow-driver dd-turnip --allow-remote
+~~~
+
+Configura `ARE_CHAT_URL`, `ARE_MODEL` y, para DeepSeek, `ARE_API_KEY` como en la demostración general. Sin `--reuse` la sesión es ciega, incluso si hay informes locales. `--reuse <id>` solo habilita evidencia de esa sesión tras volver a comprobar la identidad Vulkan; los resultados gráficos requieren además coincidencia de runtime y controlador. Cada decisión y resultado se persiste en una tabla separada del historial de Logcat.
+
+El inventario distingue binarios empaquetados, componentes instalados y entorno listo. Con `--allow-prepare`, el supervisor permite una sola operación `prepare_runtime` para completar la receta DXVK en `com.harvey.androidpc.areqa`. Usa los activos del catálogo, Ubuntu Noble por HTTPS con índices firmados y las marcas de los instaladores existentes. Omite los pasos válidos y comprueba PRoot ARM64, Box64, Wine y las dependencias de Xvfb antes de habilitar las pruebas gráficas. La operación puede descargar paquetes de Ubuntu. Los archivos grandes disponibles localmente se pueden empaquetar y verificar sin descargarlos otra vez.
+
+~~~powershell
+$assets = ./scripts/prepare-firebase-gpu-assets.ps1 -ForAre -WineArchivePath ./dist/drivers/wine10-android-35-p3.tgz
+./gradlew.bat -PandroidpcAreGpuTest=true "-PandroidpcFirebaseGpuAssets=$assets" :app:assembleQa :app:assembleQaAndroidTest
+~~~
+
+Al ejecutar el agente, añade `--allow-prepare --minutes 32` para autorizar el aprovisionamiento de QA. Si se interrumpe, `--resume <id>` inicia una sesión enlazada y revalida el entorno actual. Los componentes instalados y las descargas parciales quedan en el paquete de QA. Vulkan nativo o un inventario listo son evidencia parcial. La confirmación independiente exige identidad física, lectura D3D11, 16 presentaciones y ambos colores en Xvfb. El backend ADB es el único implementado.
 
 `androidpc assess` lee el Logcat de una instrumentación que ya se ejecutó y consulta el historial local. Identifica Vulkan de Android, preparación del runtime, Vulkan de PRoot, arranque del prefijo Wine, lectura de ambos colores en Direct3D 11, llamadas a `Present` y presentación efectiva en Xvfb. El resultado de `vkcube` y las capturas directas de X11 se registran como evidencia auxiliar.
 
@@ -124,6 +162,8 @@ Usa los APK de AndroidPC QA y de instrumentación preparados con los assets aisl
 | `discovery` | Termina después de registrar capacidades. En este recorrido un resultado verde significa que terminó el descubrimiento. |
 
 `are androidpc assess` conserva la ruta en su informe. Una ruta de descubrimiento no puede convertirse en una referencia gráfica. Si se probó un perfil, ARE exige los resultados del sondeo y de la presentación en el mismo dispositivo. El perfil del 10T está fijado en el APK de QA de esta fase. Los perfiles adicionales se incorporarán a partir de pruebas físicas verificadas.
+
+En `discovery`, las líneas `Vulkan Android` y `ARE_ANDROIDPC_ROUTE` bastan para completar el perfil técnico cuando coinciden. ARE toma el nivel de API de la ruta si falta el encabezado. Si encuentra una referencia exacta o un candidato respaldado por pruebas del controlador, genera `next.qa_probe` con el perfil, el controlador y las verificaciones pendientes en PRoot y DXVK/Xvfb. El Galaxy A04s Mali-G52 (`0x72120000`) tiene como candidato el PanVK kbase empaquetado, cuyo proyecto reportó pruebas en otro dispositivo Mali-G52. `--record` conserva el descubrimiento localmente y el plan queda pendiente de ejecución física. [Pruebas de PanVK kbase](https://github.com/zenithblue-oss/panvk-kbase-android/releases/tag/panvk-kbase-v26.3.1)
 
 El 20 de noviembre de 2026, el Galaxy A14 5G físico con Android 14 (API 34) pasó la prueba `candidate_probe` de los APK de QA de `7666d4b`. El Logcat identifica la Mali‑G57 MC2 (`0x90930010`) y confirma al final los 16 `Present` de DXVK y ambos colores en Xvfb. Entre la selección del candidato y el cierre transcurrieron 6 min 36,484 s. La prueba solo llega a ese cierre después de verificar la GPU PanVK en PRoot. El APK reutilizó el controlador glibc ARM64 empaquetado y su hash fijo. [Pruebas de PanVK‑kbase v26.3.1](https://github.com/zenithblue-oss/panvk-kbase-android/releases/tag/panvk-kbase-v26.3.1)
 

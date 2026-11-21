@@ -1,17 +1,16 @@
 use crate::{
+    component::Component,
     environment::{Environment, process_sample},
-    experiment::{Workload, benchmark, validate},
-    memory::{Checkpoint, Maintenance, Memory, Outcome, Record, hash, now_ms},
-    provider::{
-        Observation, Plan, Proposal, Provider, Review, Stage, validate_hypothesis, validate_review,
-    },
-    sandbox::{BASELINE, Guest, Sandbox, reference},
+    experiment::{Counterexample, benchmark, checked_run, validate},
+    memory::{Checkpoint, Failure, InvestigationRound, Outcome, Record, hash, now_ms},
+    provider::{Plan, Proposal, Provider, Review, Stage, normalize_plan, normalize_review},
+    runtime::{LiveComponent, brief_error},
+    sandbox::{Guest, Sandbox},
 };
 use anyhow::{Result, bail, ensure};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{
     path::Path,
-    process,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -21,123 +20,93 @@ use std::{
 
 pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MODULE_RUNTIME: &str = "Wasmtime 51.0.0";
-pub const DEFAULT_GOAL: &str =
-    "Reducir la latencia al sumar intensidades de píxeles u8 con resultado exacto.";
+const MAX_INVESTIGATION_ROUNDS: usize = 3;
 
 pub struct Core {
     environment: Environment,
     profile: String,
-    memory: Memory,
-    checkpoint: Checkpoint,
-    sandbox: Sandbox,
-    active: Guest,
+    component: Arc<Component>,
+    sandbox: Arc<Sandbox>,
+    live: LiveComponent,
     recovered: usize,
     startup_ms: u64,
     stop: Arc<AtomicBool>,
 }
 
 impl Core {
-    pub fn open(path: &Path, environment: Environment, stop: Arc<AtomicBool>) -> Result<Self> {
+    pub fn open(
+        path: &Path,
+        environment: Environment,
+        stop: Arc<AtomicBool>,
+        component: Component,
+    ) -> Result<Self> {
         let started = Instant::now();
-        let profile = environment.profile();
-        let mut memory = Memory::open(path)?;
-        let recovered = memory.recover_interrupted(&profile)?;
-        let checkpoint = memory.checkpoint(&profile)?;
-        let sandbox = Sandbox::new()?;
-        let loaded = Self::load_checked(&sandbox, &memory, checkpoint.active.as_deref(), &stop);
-        let (checkpoint, active) = match loaded {
-            Ok(guest) => (checkpoint, guest),
-            Err(error) if checkpoint.active.is_some() && !stop.load(Ordering::Relaxed) => {
-                Self::restore(
-                    &sandbox,
-                    &mut memory,
-                    &profile,
-                    checkpoint,
-                    "recovery",
-                    &safe_reason(&error),
-                    &stop,
-                )?
-            }
-            Err(error) => return Err(error),
-        };
+        component.validate()?;
+        let profile = component.state_profile(&environment.profile());
+        let component = Arc::new(component);
+        let sandbox = Arc::new(Sandbox::new()?);
+        let (live, recovered) = LiveComponent::open(
+            path,
+            component.clone(),
+            profile.clone(),
+            sandbox.clone(),
+            &stop,
+        )?;
         Ok(Self {
             environment,
             profile,
-            memory,
-            checkpoint,
+            component,
             sandbox,
-            active,
+            live,
             recovered,
             startup_ms: started.elapsed().as_millis() as u64,
             stop,
         })
     }
 
-    fn load_checked(
-        sandbox: &Sandbox,
-        memory: &Memory,
-        digest: Option<&str>,
-        stop: &AtomicBool,
-    ) -> Result<Guest> {
-        let source = digest.map(|digest| memory.artifact(digest)).transpose()?;
-        let mut guest = sandbox.load(source.as_deref().unwrap_or(BASELINE))?;
-        validate(&mut guest, stop)?;
-        Ok(guest)
+    pub fn live(&self) -> LiveComponent {
+        self.live.clone()
     }
 
-    fn restore(
-        sandbox: &Sandbox,
-        memory: &mut Memory,
-        profile: &str,
-        checkpoint: Checkpoint,
-        action: &str,
-        reason: &str,
-        stop: &AtomicBool,
-    ) -> Result<(Checkpoint, Guest)> {
-        let start = Instant::now();
-        let (selected, guest) = if let Some(previous) = checkpoint.previous {
-            match Self::load_checked(sandbox, memory, Some(&previous), stop) {
-                Ok(guest) => (Some(previous), guest),
-                Err(_) => (None, Self::load_checked(sandbox, memory, None, stop)?),
-            }
-        } else {
-            (None, Self::load_checked(sandbox, memory, None, stop)?)
-        };
-        let changed = Checkpoint {
-            active: selected,
-            previous: None,
-            revision: checkpoint.revision + 1,
-        };
-        memory.update_checkpoint(
-            profile,
-            &changed,
-            &Maintenance {
-                at_ms: now_ms(),
-                action: action.into(),
-                reason: reason.into(),
-                revision: changed.revision,
-                elapsed_ms: start.elapsed().as_millis() as u64,
-            },
-        )?;
-        Ok((changed, guest))
-    }
-
-    pub fn status(&self) -> Value {
-        json!({
+    pub fn status(&self) -> Result<Value> {
+        let state = self.live.lock()?;
+        Ok(json!({
             "core_version": CORE_VERSION, "module_runtime": MODULE_RUNTIME, "profile": self.profile,
-            "process_id": process::id(), "checkpoint": self.checkpoint, "startup_ms": self.startup_ms,
-            "interrupted_recovered": self.recovered, "effective_module": self.active_label()
-        })
+            "component": self.component.name, "component_version": self.component.version,
+            "process_id": std::process::id(), "checkpoint": state.checkpoint, "startup_ms": self.startup_ms,
+            "interrupted_recovered": self.recovered, "effective_module": state.module(),
+        }))
     }
 
     pub fn history(&self, limit: usize) -> Result<Vec<Record>> {
-        self.memory.records(&self.profile, None, limit.min(100))
+        self.live
+            .lock()?
+            .memory
+            .records(&self.profile, None, limit.min(100))
     }
 
     pub fn diagnostics(&self) -> Result<Value> {
-        let events = self.memory.maintenance(&self.profile)?;
+        let status = self.status()?;
+        let (events, totals) = {
+            let state = self.live.lock()?;
+            (
+                state.memory.maintenance(&self.profile)?,
+                state.memory.totals(&self.profile)?,
+            )
+        };
         let trials = self.history(50)?;
         let calls: Vec<_> = trials.iter().flat_map(|trial| &trial.model_calls).collect();
+        let count_failures = |phase: &str| {
+            trials
+                .iter()
+                .filter(|trial| {
+                    trial
+                        .failure
+                        .as_ref()
+                        .is_some_and(|failure| failure.phase == phase)
+                })
+                .count()
+        };
         let accepted = || {
             trials
                 .iter()
@@ -146,6 +115,11 @@ impl Core {
         let sums = json!({
             "experiments_in_sample": trials.len(),
             "hypotheses": trials.iter().filter(|trial| trial.plan.is_some()).count(),
+            "investigation_rounds": trials.iter().map(|trial| trial.investigation.len()).sum::<usize>(),
+            "retries": trials.iter().filter(|trial| trial.retry_of.is_some()).count(),
+            "generation_failures": count_failures("generation"),
+            "compilation_failures": count_failures("compilation"),
+            "validation_failures": count_failures("validation"),
             "evals": trials.iter().filter(|trial| trial.benchmark.is_some()).count(),
             "calls": calls.len(),
             "model_latency_ms": calls.iter().map(|call| call.latency_ms).sum::<u64>(),
@@ -161,77 +135,30 @@ impl Core {
             "correctness_cases":r.correctness_cases, "checkpoint_revision":r.checkpoint_revision,
             "benchmark":r.benchmark, "duration_ms":r.duration_ms, "activation_ms":r.activation_ms,
             "before":r.before,"after":r.after,"model_calls":r.model_calls,"resumed_from":r.resumed_from,
-            "workload":r.plan.as_ref().map(|p|p.workload)
+            "retry_of":r.retry_of, "failure":r.failure, "review":r.review,
+            "investigation":r.investigation, "workload":r.plan.as_ref().and_then(|p|p.workload.as_deref()),
         })).collect();
         Ok(json!({
-            "schema": 1, "status":self.status(), "environment":self.environment, "process":process_sample(),
-            "totals":self.memory.totals(&self.profile)?, "recent_aggregates":sums,
-            "recoveries_and_rollbacks":events, "experiments":recent,
+            "schema": 1, "status":status, "environment":self.environment, "process":process_sample(),
+            "totals":totals, "recent_aggregates":sums, "recoveries_and_rollbacks":events, "experiments":recent,
         }))
     }
 
-    pub fn rollback(&mut self) -> Result<()> {
-        if self.checkpoint.active.is_none() {
-            bail!("la línea base ya está activa");
-        }
-        (self.checkpoint, self.active) = Self::restore(
-            &self.sandbox,
-            &mut self.memory,
-            &self.profile,
-            self.checkpoint.clone(),
-            "rollback",
-            "Reversión solicitada por el operador.",
-            &self.stop,
-        )?;
-        Ok(())
-    }
-
-    pub fn run_pixels(&mut self, bytes: &[u8]) -> Result<u32> {
-        let expected = reference(bytes);
-        let got = self.active.run(bytes);
-        if matches!(got, Ok((value, _)) if value == expected) {
-            return Ok(expected);
-        }
-        ensure!(
-            self.checkpoint.active.is_some(),
-            "la línea base no superó la comprobación en vivo"
-        );
-        let reason = match got {
-            Ok((value, _)) => format!(
-                "Diferencia en vivo para {} bytes (esperado {expected}, recibido {value}).",
-                bytes.len()
-            ),
-            Err(err) => safe_reason(&err),
-        };
-        (self.checkpoint, self.active) = Self::restore(
-            &self.sandbox,
-            &mut self.memory,
-            &self.profile,
-            self.checkpoint.clone(),
-            "runtime_recovery",
-            &reason,
-            &self.stop,
-        )?;
-        let (value, _) = self.active.run(bytes)?;
-        ensure!(
-            expected == value,
-            "la versión recuperada no pasó la comprobación en vivo"
-        );
-        Ok(value)
-    }
-
     pub fn benchmark_active(&self) -> Result<Value> {
-        let mut base = self.sandbox.load(BASELINE)?;
-        let wat = self.active_source()?;
+        let (wat, label) = {
+            let state = self.live.lock()?;
+            (state.source(&self.component)?, state.module().to_owned())
+        };
+        let mut base = self.sandbox.load(self.component.baseline)?;
         let mut candidate = self.sandbox.load(&wat)?;
-        let result = benchmark(&mut base, &mut candidate, Workload::Large, &self.stop)?;
+        let result = benchmark(&self.component, &mut base, &mut candidate, &self.stop)?;
         Ok(
-            json!({"profile": self.profile, "module": self.active_label(), "against":"baseline", "measurements":result}),
+            json!({"profile": self.profile, "module": label, "against":"baseline", "measurements":result}),
         )
     }
 
     pub fn interrupted_objective(&self) -> Result<Option<(i64, String)>> {
-        self.memory.resumable(&self.profile)
+        self.live.lock()?.memory.resumable(&self.profile)
     }
 
     pub fn adapt(
@@ -241,6 +168,46 @@ impl Core {
         attempts: u8,
         resumed_from: Option<i64>,
     ) -> Result<Value> {
+        self.adapt_with_feedback(objective, provider, attempts, resumed_from, None)
+    }
+
+    /// Continue the most recent rejected experiment if the agent asked to revise it.
+    pub fn retry_rejected(
+        &mut self,
+        provider: &mut Provider,
+        attempts: u8,
+        experiment_id: i64,
+    ) -> Result<Value> {
+        let previous = self
+            .history(50)?
+            .into_iter()
+            .find(|record| record.wat.is_some() || record.review.is_some())
+            .filter(|record| {
+                record.id == experiment_id
+                    && record.outcome == Outcome::Rejected
+                    && record.failure.is_some()
+                    && record.review.as_ref().is_some_and(|review| review.retry)
+            });
+        let Some(previous) = previous else {
+            bail!("el último experimento de este perfil no pidió un nuevo intento");
+        };
+        self.adapt_with_feedback(
+            &previous.objective,
+            provider,
+            attempts,
+            None,
+            Some(&previous),
+        )
+    }
+
+    fn adapt_with_feedback(
+        &mut self,
+        objective: &str,
+        provider: &mut Provider,
+        attempts: u8,
+        resumed_from: Option<i64>,
+        retry_from: Option<&Record>,
+    ) -> Result<Value> {
         ensure!(
             !objective.trim().is_empty() && objective.len() <= 240,
             "objetivo vacío o demasiado largo"
@@ -249,16 +216,23 @@ impl Core {
             (1..=2).contains(&attempts),
             "se permiten uno o dos experimentos por adaptación"
         );
-        let pid = process::id();
-        let running_input = (20_u8..=250).collect::<Vec<_>>();
-        let before = self.run_pixels(&running_input)?;
-        let before_module = self.active_label();
+        let before = self.live.run(&self.component.activation_input)?;
         let mut decisions = Vec::new();
+        let mut feedback = retry_from.map(Record::feedback);
+        let mut retry_of = retry_from.map(|record| record.id);
         for _ in 0..attempts {
             if self.stop.load(Ordering::Relaxed) {
                 break;
             }
             let start = Instant::now();
+            let (active_wat, baseline, snapshot_revision) = {
+                let state = self.live.lock()?;
+                (
+                    state.source(&self.component)?,
+                    state.module().to_owned(),
+                    state.checkpoint.revision,
+                )
+            };
             let mut record = Record {
                 id: 0,
                 profile: self.profile.clone(),
@@ -269,9 +243,12 @@ impl Core {
                 objective: objective.into(),
                 provider: provider.label().into(),
                 model: provider.model().into(),
-                baseline: self.active_label(),
+                baseline,
                 resumed_from,
+                retry_of,
                 plan: None,
+                investigation: Vec::new(),
+                failure: None,
                 wat: None,
                 hash: None,
                 correctness_cases: 0,
@@ -284,207 +261,335 @@ impl Core {
                 activation_ms: None,
                 outcome: Outcome::Running,
                 reason: String::new(),
-                checkpoint_revision: self.checkpoint.revision,
+                checkpoint_revision: snapshot_revision,
             };
-            self.memory.begin(&mut record)?;
+            self.live.lock()?.memory.begin(&mut record)?;
             eprintln!(
                 "Experimento {} | {} | {}",
                 record.id,
                 provider.label(),
                 provider.model()
             );
-            let result = self.evaluate(provider, &mut record);
-            let cancelled = self.stop.load(Ordering::Relaxed);
+            let result = self.evaluate(provider, &mut record, &active_wat, feedback.as_ref());
+            record.after = Some(process_sample());
+            let mut state = self.live.lock()?;
             let mut activation = None;
             let mut retry = false;
             match result {
-                _ if cancelled => {
+                _ if self.stop.load(Ordering::Relaxed) => {
                     record.outcome = Outcome::Cancelled;
                     record.reason = "El operador detuvo la adaptación.".into();
                 }
+                Ok(Some(_)) if state.checkpoint.revision != snapshot_revision => {
+                    record.outcome = Outcome::Rejected;
+                    record.fail(
+                        "activation",
+                        &anyhow::anyhow!("la revisión activa cambió durante la validación"),
+                    );
+                }
                 Ok(Some(guest)) => {
                     record.outcome = Outcome::Accepted;
-                    record.reason =
-                        "La salida fue exacta. Se alcanzó el umbral de latencia y de combustible."
-                            .into();
+                    record.reason = "La salida fue exacta y se alcanzó la política independiente de rendimiento.".into();
                     let checkpoint = Checkpoint {
                         active: record.hash.clone(),
-                        previous: self.checkpoint.active.clone(),
-                        revision: self.checkpoint.revision + 1,
+                        previous: state.checkpoint.active.clone(),
+                        revision: state.checkpoint.revision + 1,
                     };
                     record.checkpoint_revision = checkpoint.revision;
                     activation = Some((guest, checkpoint));
                 }
                 Ok(None) => {
                     record.outcome = Outcome::Rejected;
-                    if record.reason.is_empty() {
-                        record.reason = "El benchmark no superó el umbral acordado.".into();
-                    }
                     retry = record.review.as_ref().is_some_and(|review| review.retry);
                 }
                 Err(error) => {
                     record.outcome = Outcome::Rejected;
-                    record.reason = safe_reason(&error);
+                    record.reason = brief_error(&error);
+                    if record.failure.is_none() {
+                        record.fail("investigation_or_review", &error);
+                    }
                 }
             }
             record.duration_ms = start.elapsed().as_millis() as u64;
-            record.after = Some(process_sample());
-            self.memory.finish(
+            state.memory.finish(
                 &record,
                 activation.as_ref().map(|(_, checkpoint)| checkpoint),
             )?;
             if let Some((guest, checkpoint)) = activation {
-                (self.active, self.checkpoint) = (guest, checkpoint);
+                state.active = guest;
+                state.checkpoint = checkpoint;
             }
+            drop(state);
             eprintln!(
                 "Experimento {} | {:?} | {}",
                 record.id, record.outcome, record.reason
             );
             decisions.push(json!({
-                "id":record.id, "outcome":record.outcome, "reason":record.reason,
-                "candidate":record.hash, "benchmark":record.benchmark, "model_calls":record.model_calls
+                "id":record.id, "outcome":record.outcome, "reason":record.reason, "retry_of":record.retry_of,
+                "candidate":record.hash, "failure":record.failure, "benchmark":record.benchmark,
+                "model_calls":record.model_calls, "investigation_rounds":record.investigation.len(),
             }));
             if !retry {
                 break;
             }
+            retry_of = Some(record.id);
+            feedback = Some(record.feedback());
         }
         let after = if self.stop.load(Ordering::Relaxed) {
             None
         } else {
-            Some(self.run_pixels(&running_input)?)
+            Some(self.live.run(&self.component.activation_input)?)
         };
+        let state = self.live.lock()?;
         Ok(json!({
-            "process_id":pid, "before":{"module":before_module,"result":before},
-            "after":{"module":self.active_label(),"result":after}, "checkpoint":self.checkpoint, "decisions":decisions,
+            "process_id":std::process::id(), "component":self.component.name,
+            "before":{"module":before.module,"result":before.value},
+            "after":{"module":after.as_ref().map_or(state.module(), |response| response.module.as_str()),
+                "result":after.as_ref().map(|response| response.value),
+                "revision":after.as_ref().map(|response| response.revision)},
+            "checkpoint":state.checkpoint, "decisions":decisions,
         }))
     }
 
-    fn evaluate(&self, provider: &mut Provider, record: &mut Record) -> Result<Option<Guest>> {
-        let active_wat = self.active_source()?;
-        let plan: Plan = provider.ask(Stage::Plan, &json!({
-            "objective":record.objective, "component":"sum_u8", "allowed_workloads":"small, medium, large",
-            "available_observations":["environment","baseline","cases","experience"]
-        }), &mut record.model_calls)?;
-        validate_hypothesis(&plan)?;
-        eprintln!("Hipótesis | {}", clean(&plan.hypothesis));
-        let mut facts = serde_json::Map::new();
-        for choice in &plan.observations {
-            match choice {
-                Observation::Environment => facts.insert("environment".into(), json!({
-                    "architecture":self.environment.architecture, "cpu_features":self.environment.cpu_features,
-                    "adapter":self.environment.adapter,
-                })),
-                Observation::Baseline => facts.insert("baseline".into(), json!({"id":record.baseline,"wat":active_wat})),
-                Observation::Cases => facts.insert("cases".into(), json!({
-                    "lengths":"0..65536", "oracle":"unsigned sum", "include":"tails, empty, boundaries, varying input patterns"
-                })),
-                Observation::Experience => {
-                    let previous: Vec<_> = self.history(4)?.into_iter().filter(|row| row.id != record.id)
-                        .map(|row| json!({"outcome":row.outcome,"gain":row.benchmark.as_ref().map(|b| b.gain),
-                            "hypothesis":row.plan.map(|plan| plan.hypothesis),"reason":row.reason})).collect();
-                    facts.insert("previous".into(), previous.into())
-                }
-            };
-        }
-        record.plan = Some(plan);
-        self.memory.progress(record)?;
-        ensure!(!self.stop.load(Ordering::Relaxed), "adaptación detenida");
-        let proposal: Proposal = provider.ask(
+    fn evaluate(
+        &self,
+        provider: &mut Provider,
+        record: &mut Record,
+        active_wat: &str,
+        feedback: Option<&Value>,
+    ) -> Result<Option<Guest>> {
+        let contract = json!({
+            "name":self.component.name, "version":self.component.version,
+            "operation":self.component.operation, "restrictions":self.component.restrictions,
+            "input_type":"byte buffer", "output_type":"u32", "guest_permissions":[],
+            "performance_policy":self.component.performance, "candidate_fuel_must_not_exceed_baseline":true,
+        });
+        let evidence = self.investigate(provider, record, active_wat, &contract, feedback)?;
+        self.check_stop()?;
+        let proposal: Result<Proposal> = provider.ask(
             Stage::Propose,
             &json!({
-                "objective":record.objective, "plan":record.plan, "evidence":facts,
+                "objective":record.objective, "component":contract, "plan":record.plan,
+                "evidence":evidence, "previous_failure":feedback,
             }),
             &mut record.model_calls,
-        )?;
-        record.hash = Some(hash(&proposal.wat));
-        record.wat = Some(proposal.wat);
-        self.memory.progress(record)?;
-        ensure!(!self.stop.load(Ordering::Relaxed), "adaptación detenida");
-        let source = record.wat.as_deref().unwrap_or_default();
-        let mut candidate = match self.sandbox.load(source) {
-            Ok(candidate) => Some(candidate),
+        );
+        let candidate = match proposal {
+            Ok(proposal) => {
+                record.hash = Some(hash(&proposal.wat));
+                record.wat = Some(proposal.wat);
+                self.live.lock()?.memory.progress(record)?;
+                self.check_stop()?;
+                self.assess_candidate(record, active_wat)
+            }
             Err(error) => {
-                record.reason = safe_reason(&error);
+                record.fail("generation", &error);
                 None
             }
         };
-        if let Some(guest) = candidate.as_mut() {
-            match validate(guest, &self.stop) {
-                Ok(cases) => {
-                    record.correctness_cases = cases;
-                    eprintln!("Validación exacta | {cases} entradas");
-                    let mut baseline = self.sandbox.load(&active_wat)?;
-                    match benchmark(
-                        &mut baseline,
-                        guest,
-                        record.plan.as_ref().unwrap().workload,
-                        &self.stop,
-                    ) {
-                        Ok(metrics) => {
-                            eprintln!(
-                                "Benchmark | {} ns → {} ns | {} de 9 rondas",
-                                metrics.baseline_median_ns,
-                                metrics.candidate_median_ns,
-                                metrics.paired_wins
-                            );
-                            record.benchmark = Some(metrics);
-                        }
-                        Err(error) => record.reason = safe_reason(&error),
-                    }
-                }
-                Err(error) => record.reason = safe_reason(&error),
+        self.live.lock()?.memory.progress(record)?;
+        self.check_stop()?;
+        let mut review: Review = provider.ask(
+            Stage::Review,
+            &json!({
+                "objective":record.objective, "component":contract, "plan":record.plan,
+                "candidate_wat":record.wat, "correctness_cases":record.correctness_cases,
+                "failure":record.failure, "benchmark":record.benchmark,
+            }),
+            &mut record.model_calls,
+        )?;
+        normalize_review(&mut review)?;
+        eprintln!("Revisión del modelo | {}", review.conclusion);
+        record.review = Some(review);
+        Ok(candidate)
+    }
+
+    fn assess_candidate(&self, record: &mut Record, active_wat: &str) -> Option<Guest> {
+        let source = record.wat.as_deref().unwrap_or_default();
+        let mut candidate = match self.sandbox.load(source) {
+            Ok(guest) => guest,
+            Err(error) => {
+                record.fail("compilation", &error);
+                return None;
+            }
+        };
+        match validate(&self.component, &mut candidate, &self.stop) {
+            Ok(cases) => record.correctness_cases = cases,
+            Err(error) => {
+                record.fail("validation", &error);
+                return None;
             }
         }
-        self.memory.progress(record)?;
-        ensure!(!self.stop.load(Ordering::Relaxed), "adaptación detenida");
-        let review: Review = provider.ask(Stage::Review, &json!({
-            "plan":record.plan, "correctness_cases":record.correctness_cases, "reason":record.reason,
-            "benchmark":record.benchmark,
-        }), &mut record.model_calls)?;
-        validate_review(&review)?;
-        eprintln!("Revisión del modelo | {}", clean(&review.conclusion));
-        record.review = Some(review);
-        if !record
-            .benchmark
-            .as_ref()
-            .is_some_and(|result| result.qualifies)
-        {
-            return Ok(None);
+        let measured = self
+            .sandbox
+            .load(active_wat)
+            .and_then(|mut base| benchmark(&self.component, &mut base, &mut candidate, &self.stop));
+        match measured {
+            Ok(metrics) => {
+                if !metrics.qualifies {
+                    record.benchmark = Some(metrics);
+                    record.fail(
+                        "performance",
+                        &anyhow::anyhow!(
+                            "la carga independiente no superó la política de rendimiento"
+                        ),
+                    );
+                    return None;
+                }
+                record.benchmark = Some(metrics);
+            }
+            Err(error) => {
+                record.fail("benchmark", &error);
+                return None;
+            }
         }
         let started = Instant::now();
-        let mut guest = self.sandbox.load(source)?;
-        let canary = [5, 17, 0, 255, 11, 63, 155];
-        ensure!(
-            guest.run(&canary)?.0 == reference(&canary),
-            "la instancia nueva falló la comprobación de activación"
-        );
-        record.activation_ms = Some(started.elapsed().as_millis() as u64);
-        Ok(Some(guest))
-    }
-
-    fn active_source(&self) -> Result<String> {
-        match self.checkpoint.active.as_deref() {
-            Some(hash) => self.memory.artifact(hash),
-            None => Ok(BASELINE.into()),
+        let input = &self.component.activation_input;
+        let fresh = self.sandbox.load(source).and_then(|mut guest| {
+            checked_run(&mut guest, input, (self.component.reference)(input))?;
+            Ok(guest)
+        });
+        match fresh {
+            Ok(guest) => {
+                record.activation_ms = Some(started.elapsed().as_millis() as u64);
+                Some(guest)
+            }
+            Err(error) => {
+                record.fail("activation", &error);
+                None
+            }
         }
     }
 
-    fn active_label(&self) -> String {
-        self.checkpoint
-            .active
-            .clone()
-            .unwrap_or_else(|| "baseline".into())
+    fn investigate(
+        &self,
+        provider: &mut Provider,
+        record: &mut Record,
+        active_wat: &str,
+        contract: &Value,
+        feedback: Option<&Value>,
+    ) -> Result<Map<String, Value>> {
+        let mut tools = vec![
+            json!({"name":"environment","description":"Technical facts about this host and its permitted guest capabilities."}),
+            json!({"name":"baseline","description":"Source of the implementation currently serving the host."}),
+            json!({"name":"cases","description":"Summary of independently chosen correctness and performance cases."}),
+            json!({"name":"experience","description":"Recent results for this component and host profile."}),
+        ];
+        tools.extend(
+            self.component
+                .observations
+                .iter()
+                .map(|tool| json!({"name":tool.name,"description":tool.description})),
+        );
+        let mut evidence = Map::new();
+        for round in 1..=MAX_INVESTIGATION_ROUNDS {
+            self.check_stop()?;
+            let available: Vec<_> = tools
+                .iter()
+                .filter(|tool| {
+                    tool["name"]
+                        .as_str()
+                        .is_some_and(|name| !evidence.contains_key(name))
+                })
+                .collect();
+            let mut plan: Plan = provider.ask(Stage::Plan, &json!({
+                "objective":record.objective, "component":contract, "available_observations":available,
+                "round":round, "round_limit":MAX_INVESTIGATION_ROUNDS,
+                "prior_hypothesis":record.plan.as_ref().map(|plan| &plan.hypothesis),
+                "evidence":evidence, "previous_failure":feedback,
+            }), &mut record.model_calls)?;
+            normalize_plan(&mut plan)?;
+            let mut collected = Map::new();
+            for name in &plan.observations {
+                self.check_stop()?;
+                if !evidence.contains_key(name) {
+                    let observed = self.observe(name, record.id, active_wat);
+                    evidence.insert(name.clone(), observed.clone());
+                    collected.insert(name.clone(), observed);
+                }
+            }
+            let ready = plan.ready;
+            let still_investigating = !plan.observations.is_empty();
+            record.plan = Some(plan.clone());
+            record.investigation.push(InvestigationRound {
+                plan,
+                observations: collected,
+            });
+            self.live.lock()?.memory.progress(record)?;
+            if ready {
+                return Ok(evidence);
+            }
+            if !still_investigating {
+                break;
+            }
+        }
+        bail!("el agente no reunió evidencia suficiente para proponer un candidato")
+    }
+
+    fn observe(&self, name: &str, current_id: i64, active_wat: &str) -> Value {
+        match name {
+            "environment" => json!({
+                "architecture":self.environment.architecture, "cpu_features":self.environment.cpu_features,
+                "os":self.environment.os, "os_version":self.environment.os_version,
+                "adapter":self.environment.adapter, "guest_abi":"bytes_to_u32_wasm",
+                "cpu_features_are_host_facts":true,
+            }),
+            "baseline" => json!({"wat":active_wat}),
+            "cases" => json!({
+                "correctness_cases":self.component.correctness_inputs.len(),
+                "performance_sizes":self.component.performance_inputs.iter().map(Vec::len).collect::<Vec<_>>(),
+            }),
+            "experience" => match self.history(4) {
+                Ok(history) => json!(
+                    history
+                        .into_iter()
+                        .filter(|row| row.id != current_id)
+                        .map(
+                            |row| json!({"outcome":row.outcome,"gain":row.benchmark.map(|b| b.gain),
+                        "hypothesis":row.plan.map(|p| p.hypothesis),"reason":row.reason,
+                        "failure_phase":row.failure.as_ref().map(|failure| &failure.phase)})
+                        )
+                        .collect::<Vec<_>>()
+                ),
+                Err(error) => json!({"error":brief_error(&error)}),
+            },
+            _ => match self
+                .component
+                .observations
+                .iter()
+                .find(|tool| tool.name == name)
+            {
+                Some(tool) => match (tool.observe)() {
+                    Ok(value) if value.to_string().len() <= 1024 => value,
+                    Ok(_) => json!({"error":"la observación excedió su límite"}),
+                    Err(error) => json!({"error":brief_error(&error)}),
+                },
+                None => json!({"error":"observación no autorizada"}),
+            },
+        }
+    }
+
+    fn check_stop(&self) -> Result<()> {
+        ensure!(!self.stop.load(Ordering::Relaxed), "adaptación detenida");
+        Ok(())
     }
 }
 
-fn clean(message: &str) -> String {
-    message
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(480)
-        .collect()
-}
+impl Record {
+    fn feedback(&self) -> Value {
+        json!({
+            "experiment":self.id, "candidate_wat":self.wat, "failure":self.failure,
+            "benchmark":self.benchmark, "review":self.review,
+        })
+    }
 
-fn safe_reason(error: &anyhow::Error) -> String {
-    clean(&format!("{error:#}"))
+    fn fail(&mut self, phase: &str, error: &anyhow::Error) {
+        let technical_error = brief_error(error);
+        self.failure = Some(Failure {
+            phase: phase.into(),
+            technical_error: technical_error.clone(),
+            counterexample: error.downcast_ref::<Counterexample>().cloned(),
+        });
+        self.reason = technical_error;
+    }
 }
