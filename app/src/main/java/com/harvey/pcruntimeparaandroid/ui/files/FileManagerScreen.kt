@@ -85,6 +85,7 @@ fun FileManagerScreen(
     }
 
     Scaffold(
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             TgSubTopBar("Archivos", onBack = onBack, actions = {
                 IconButton(onClick = { viewModel.refresh() }) {

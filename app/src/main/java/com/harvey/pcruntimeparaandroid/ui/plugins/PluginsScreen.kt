@@ -67,6 +67,7 @@ fun PluginsScreen(
     var expandedId by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = { TgSubTopBar("Plugins", onBack = onBack) },
     ) { innerPadding ->
         LazyColumn(

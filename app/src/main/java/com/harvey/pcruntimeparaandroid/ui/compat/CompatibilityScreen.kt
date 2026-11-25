@@ -56,6 +56,7 @@ fun CompatibilityScreen(
     val state by viewModel.state.collectAsState()
 
     Scaffold(
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = { TgSubTopBar("Compatibilidad", onBack = onBack) },
         floatingActionButton = {
             ExtendedFloatingActionButton(

@@ -1,14 +1,17 @@
 package com.harvey.pcruntimeparaandroid.ui.common
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.TextButton
+import com.harvey.pcruntimeparaandroid.ui.theme.LiquidGlassBackdrop
+import com.harvey.pcruntimeparaandroid.ui.theme.LiquidGlassIconBadge
 import com.harvey.pcruntimeparaandroid.ui.theme.TgColors
+import com.harvey.pcruntimeparaandroid.ui.theme.liquidGlass
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -125,7 +127,7 @@ fun EmptyState(    title: String,
         verticalArrangement = Arrangement.Center,
     ) {
         Icon(
-            imageVector = Icons.Filled.Gamepad,
+            imageVector = Icons.Rounded.SportsEsports,
             contentDescription = null,
             modifier = Modifier.size(64.dp),
             tint = MaterialTheme.colorScheme.primary,
@@ -159,34 +161,30 @@ fun RuntimeMissingBanner(onDownload: () -> Unit, modifier: Modifier = Modifier) 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(TgColors.Accent.copy(alpha = 0.12f))
-            .border(1.dp, TgColors.Accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .liquidGlass(shape = RoundedCornerShape(18.dp), selected = true, fillAlpha = 0.18f)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = Icons.Filled.Memory,
-            contentDescription = null,
-            tint = TgColors.Accent,
-        )
-        Spacer(Modifier.width(10.dp))
+        LiquidGlassIconBadge(icon = Icons.Rounded.Memory, selected = true)
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 text = "Falta el runtime para jugar",
                 style = MaterialTheme.typography.titleSmall,
                 color = Color.White,
+                fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = "Pulsa el icono de arriba a la derecha (o toca Descargar): " +
-                    "se bajan Wine, rootfs y drivers.",
+                text = "Pulsa el icono de chip arriba (o toca Descargar): se bajan Wine, rootfs y drivers.",
                 style = MaterialTheme.typography.bodySmall,
                 color = TgColors.Secondary,
             )
         }
         Spacer(Modifier.width(8.dp))
-        TextButton(onClick = onDownload) { Text("Descargar") }
+        TextButton(onClick = onDownload) {
+            Text("Descargar", color = TgColors.Accent, fontWeight = FontWeight.SemiBold)
+        }
     }
 }
 /**
@@ -196,11 +194,11 @@ fun RuntimeMissingBanner(onDownload: () -> Unit, modifier: Modifier = Modifier) 
  */
 @Composable
 fun BrandSplash(modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier.fillMaxSize().background(TgColors.Background),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    LiquidGlassBackdrop(modifier = modifier) {
+        Column(
+            modifier = Modifier.align(Alignment.Center),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             Text(
                 text = "AndroidPC",
                 style = MaterialTheme.typography.headlineMedium,

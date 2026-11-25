@@ -102,6 +102,7 @@ fun EnginesScreen(
     }
 
     Scaffold(
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             TgSubTopBar("Motores y descargas", onBack = onBack, actions = {
                 IconButton(onClick = viewModel::refreshDevice, enabled = !detecting) {

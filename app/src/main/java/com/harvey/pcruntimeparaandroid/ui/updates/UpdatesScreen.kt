@@ -72,6 +72,7 @@ fun UpdatesScreen(
     }
 
     Scaffold(
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             TgSubTopBar("Actualizaciones", onBack = onBack, actions = {
                 IconButton(onClick = viewModel::refresh, enabled = !checking) {

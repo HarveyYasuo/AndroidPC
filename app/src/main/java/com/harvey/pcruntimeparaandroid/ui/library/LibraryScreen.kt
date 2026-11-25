@@ -23,19 +23,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.FileCopy
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -50,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -87,16 +84,21 @@ fun LibraryScreen(
 
     // Con una partida en marcha (aunque esté minimizada), "atrás" no cierra la
     // app: vuelve a la sesión en lugar de matar el juego.
-    androidx.activity.compose.BackHandler(enabled = state.runBusy) {
+    androidx.activity.compose.BackHandler(
+        enabled = state.runBusy && state.softwareFallbackPrompt == null,
+    ) {
         viewModel.restoreSession()
     }
 
     Scaffold(
+        containerColor = Color.Transparent,
         floatingActionButton = {
             if (state.runBusy && state.sessionHidden) {
                 androidx.compose.material3.ExtendedFloatingActionButton(
                     onClick = viewModel::restoreSession,
-                    icon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
+                    containerColor = TgColors.Accent,
+                    contentColor = Color(0xFF041320),
+                    icon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null) },
                     text = { Text("Ver juego") },
                 )
             }
@@ -146,13 +148,6 @@ fun LibraryScreen(
                                 BuildConfig.BUILD_TYPE == "qa"
                             ) ({ pendingPanvk = game }) else null,
                         )
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(start = 88.dp)
-                                .height(1.dp)
-                                .background(TgColors.Divider),
-                        )
                     }
                 }
             }
@@ -182,6 +177,38 @@ fun LibraryScreen(
                 }) { Text("Acepto: iniciar ${game.displayName}") }
             },
             dismissButton = { TextButton(onClick = { pendingPanvk = null }) { Text("Cancelar") } },
+        )
+    }
+
+    state.softwareFallbackPrompt?.let { prompt ->
+        AlertDialog(
+            onDismissRequest = { viewModel.answerSoftwareFallback(false) },
+            title = { Text("GPU no verificada") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "No se pudo confirmar que Wine pueda usar el renderizado por hardware " +
+                            "en este dispositivo. ¿Quieres intentar iniciar ${prompt.gameName} " +
+                            "con renderizado por CPU? Puede funcionar muy lento o no ser compatible " +
+                            "con este juego.",
+                    )
+                    Text(
+                        prompt.hardwareReason.take(320),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.answerSoftwareFallback(true) }) {
+                    Text("Iniciar con CPU")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.answerSoftwareFallback(false) }) {
+                    Text("Cancelar")
+                }
+            },
         )
     }
 

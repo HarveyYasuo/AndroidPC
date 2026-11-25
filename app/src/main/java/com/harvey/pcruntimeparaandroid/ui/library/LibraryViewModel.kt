@@ -27,6 +27,7 @@ import com.harvey.pcruntimeparaandroid.data.engine.EngineRepository
 import com.harvey.pcruntimeparaandroid.data.repo.GameRepository
 import com.harvey.pcruntimeparaandroid.data.repo.SettingsRepository
 import com.harvey.pcruntimeparaandroid.data.runtime.WineManager
+import com.harvey.pcruntimeparaandroid.data.runtime.SoftwareRendererDeclinedException
 import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeLog
 import com.harvey.pcruntimeparaandroid.data.scan.GameScanner
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteEngine
@@ -34,6 +35,7 @@ import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteLibraryPolicy
 import com.harvey.pcruntimeparaandroid.data.steamlite.SteamLiteQuickInstall
 import com.harvey.pcruntimeparaandroid.data.telemetry.TelemetryController
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Job
@@ -59,6 +61,11 @@ enum class LibraryFilter(val label: String) {
     BIT32("32 bits"),
 }
 
+data class SoftwareFallbackPrompt(
+    val gameName: String,
+    val hardwareReason: String,
+)
+
 data class LibraryUiState(
     val games: List<GameEntity> = emptyList(),
     val query: String = "",
@@ -76,6 +83,8 @@ data class LibraryUiState(
     val runBusy: Boolean = false,
     val runLog: List<String> = emptyList(),
     val runMessage: String? = null,
+    /** Awaiting user approval before falling back to software OpenGL. */
+    val softwareFallbackPrompt: SoftwareFallbackPrompt? = null,
     /** Servidor X embebido operativo para esta sesión. */
     val displayConfig: DisplayConfig? = null,
     /** Controles virtuales (overlay) del perfil activo. */
@@ -127,6 +136,7 @@ class LibraryViewModel(
     val state: StateFlow<LibraryUiState> = _state.asStateFlow()
     private var gameLaunchJob: Job? = null
     private var verifyingSteamLaunch = false
+    private var pendingSoftwareFallbackDecision: CompletableDeferred<Boolean>? = null
 
     /** Versiones de motores instaladas, para fijarlas en los perfiles. */
     val installedEngines: StateFlow<List<EngineVersionEntity>> =
@@ -497,6 +507,24 @@ class LibraryViewModel(
         startGame(game, launchArgs, testPanvk)
     }
 
+    fun answerSoftwareFallback(accept: Boolean) {
+        pendingSoftwareFallbackDecision?.complete(accept)
+    }
+
+    private suspend fun requestSoftwareFallback(game: GameEntity, reason: String): Boolean {
+        val decision = CompletableDeferred<Boolean>()
+        pendingSoftwareFallbackDecision = decision
+        _state.update {
+            it.copy(softwareFallbackPrompt = SoftwareFallbackPrompt(game.displayName, reason))
+        }
+        return try {
+            decision.await()
+        } finally {
+            if (pendingSoftwareFallbackDecision === decision) pendingSoftwareFallbackDecision = null
+            _state.update { it.copy(softwareFallbackPrompt = null) }
+        }
+    }
+
     internal fun launchQaDoom64(game: GameEntity, openTurnipAsset: (String) -> InputStream): Job =
         checkNotNull(startGame(game, emptyList(), false, openTurnipAsset))
 
@@ -624,6 +652,7 @@ class LibraryViewModel(
             )
             var exitCode: Int? = null
             var launchError: String? = null
+            var launchDeclined = false
             var lastFps = 0.0
             try {
                 if (openTurnipAsset != null) check(displayReady) { "No se pudo iniciar Xvfb para DOOM 64." }
@@ -660,12 +689,18 @@ class LibraryViewModel(
                             prefixName = prefix, exeHost = exe, is64Bit = game.is64Bit,
                             args = launchArgs, profile = profile, displayConfig = displayConfig,
                             testPanvk = testPanvk, onLog = onLog,
+                            confirmSoftwareFallback = { reason -> requestSoftwareFallback(game, reason) },
                         )
                     }
                 } finally {
                     sampler.cancel()
                 }
                 _state.update { it.copy(runBusy = false, runMessage = "Proceso terminado (código $exitCode)") }
+            } catch (e: SoftwareRendererDeclinedException) {
+                launchDeclined = true
+                _state.update {
+                    it.copy(runTarget = null, runBusy = false, runMessage = null)
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if (testPanvk) android.util.Log.w("AndroidPC-GPU", "[PANVK-QA] ${e.message}")
@@ -678,9 +713,9 @@ class LibraryViewModel(
                 }
             }
             if (started) {
-                launchError?.let { telemetry.recordError("launch", it) }
+                if (!launchDeclined) launchError?.let { telemetry.recordError("launch", it) }
                 telemetry.endSession(
-                    ok = launchError == null && (exitCode == null || exitCode == 0),
+                    ok = !launchDeclined && launchError == null && (exitCode == null || exitCode == 0),
                     exitCode = exitCode,
                 )
             }

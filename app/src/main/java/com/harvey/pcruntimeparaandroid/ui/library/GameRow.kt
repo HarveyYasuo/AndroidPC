@@ -10,15 +10,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.Gamepad
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -40,8 +40,9 @@ import androidx.compose.ui.unit.sp
 import com.harvey.pcruntimeparaandroid.data.db.GameEntity
 import com.harvey.pcruntimeparaandroid.ui.common.GameIcon
 import com.harvey.pcruntimeparaandroid.ui.theme.TgColors
+import com.harvey.pcruntimeparaandroid.ui.theme.liquidGlass
 
-/** Fila de juego estilo Telegram: carátula circular + nombre/detalles + acciones. */
+/** Fila de juego Liquid Glass: tarjeta translúcida + carátula + acciones redondeadas. */
 @Composable
 fun TgGameRow(
     game: GameEntity,
@@ -59,28 +60,33 @@ fun TgGameRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 5.dp)
+            .liquidGlass(shape = RoundedCornerShape(18.dp), fillAlpha = 0.44f)
             .clickable(onClick = onOpen)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
-                .size(56.dp)
-                .clip(CircleShape),
+                .size(54.dp)
+                .liquidGlass(shape = RoundedCornerShape(15.dp), fillAlpha = 0.36f)
+                .padding(4.dp),
         ) {
             GameIcon(
                 iconPath = game.iconPath,
                 name = game.displayName,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(12.dp)),
             )
         }
-        Spacer(Modifier.width(16.dp))
+        Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 text = game.displayName,
                 color = Color.White,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Medium,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -90,7 +96,7 @@ fun TgGameRow(
                     if (game.folderPath.isNotEmpty()) append("  ·  ${game.folderPath}")
                 },
                 color = TgColors.Secondary,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -98,7 +104,7 @@ fun TgGameRow(
                 Text(
                     text = "Perfil: $activeProfileName",
                     color = TgColors.Accent,
-                    fontSize = 13.sp,
+                    fontSize = 12.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -112,7 +118,7 @@ fun TgGameRow(
                         com.harvey.pcruntimeparaandroid.data.db.OnlineStatus.BLOCKED -> Color(0xFFF87171)
                         else -> TgColors.Secondary
                     },
-                    fontSize = 13.sp,
+                    fontSize = 12.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -120,19 +126,19 @@ fun TgGameRow(
         }
         IconButton(onClick = onToggleFavorite) {
             Icon(
-                imageVector = if (game.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                imageVector = if (game.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                 contentDescription = "Favorito",
                 tint = if (game.isFavorite) TgColors.Accent else TgColors.Secondary,
             )
         }
         Box {
             IconButton(onClick = { menuExpanded = true }) {
-                Icon(Icons.Filled.MoreVert, contentDescription = "Más opciones", tint = TgColors.Secondary)
+                Icon(Icons.Rounded.MoreVert, contentDescription = "Más opciones", tint = TgColors.Secondary)
             }
             DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                 DropdownMenuItem(
                     text = { Text("Iniciar") },
-                    leadingIcon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
+                    leadingIcon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null) },
                     onClick = {
                         menuExpanded = false
                         onLaunch()
@@ -140,7 +146,7 @@ fun TgGameRow(
                 )
                 DropdownMenuItem(
                     text = { Text("Ver log") },
-                    leadingIcon = { Icon(Icons.Filled.Schedule, contentDescription = null) },
+                    leadingIcon = { Icon(Icons.Rounded.History, contentDescription = null) },
                     onClick = {
                         menuExpanded = false
                         onViewLog()
@@ -157,29 +163,15 @@ fun TgGameRow(
                 }
                 DropdownMenuItem(
                     text = { Text("Controles") },
-                    leadingIcon = { Icon(Icons.Filled.Gamepad, contentDescription = null) },
+                    leadingIcon = { Icon(Icons.Rounded.SportsEsports, contentDescription = null) },
                     onClick = {
                         menuExpanded = false
                         onControls()
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Perfiles y ejecución") },
-                    onClick = {
-                        menuExpanded = false
-                        onOpen()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text(if (game.isFavorite) "Quitar de favoritos" else "Marcar favorito") },
-                    onClick = {
-                        menuExpanded = false
-                        onToggleFavorite()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text("Eliminar de biblioteca") },
-                    leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null) },
+                    text = { Text("Eliminar") },
+                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
                     onClick = {
                         menuExpanded = false
                         onDelete()

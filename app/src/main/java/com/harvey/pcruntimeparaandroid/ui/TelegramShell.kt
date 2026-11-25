@@ -1,7 +1,9 @@
 package com.harvey.pcruntimeparaandroid.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,15 +21,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -43,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -50,13 +54,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.harvey.pcruntimeparaandroid.R
+import com.harvey.pcruntimeparaandroid.ui.theme.LiquidGlassIconBadge
 import com.harvey.pcruntimeparaandroid.ui.theme.TgColors
-import androidx.compose.foundation.Image
+import com.harvey.pcruntimeparaandroid.ui.theme.liquidGlass
 
 /** Abre una URL externa (repositorio, Play, etc.) de forma tolerante a fallos. */
 fun openExternal(context: android.content.Context, url: String) {
@@ -70,36 +75,49 @@ fun openExternal(context: android.content.Context, url: String) {
     }
 }
 
-/** Pestañas de la navegación inferior. */
+/** Pestañas de la navegación inferior con iconografía redondeada moderna. */
 enum class TgTab(val label: String, val icon: ImageVector) {
-    JUEGOS("Juegos", Icons.Filled.SportsEsports),
-    BIBLIOTECA("Biblioteca", Icons.AutoMirrored.Filled.List),
-    AJUSTES("Ajustes", Icons.Filled.Settings),
-    PERFIL("Perfil", Icons.Filled.Person),
+    JUEGOS("Juegos", Icons.Rounded.SportsEsports),
+    BIBLIOTECA("Biblioteca", Icons.Rounded.GridView),
+    AJUSTES("Ajustes", Icons.Rounded.Tune),
+    PERFIL("Perfil", Icons.Rounded.Person),
 }
 
-/** Avatar circular con el logo de la app sobre fondo azul (estilo Telegram). */
+/** Avatar circular con el logo de la app y borde especular de vidrio. */
 @Composable
 fun TgAvatar(size: Int = 40) {
     Box(
         modifier = Modifier
             .size(size.dp)
             .clip(CircleShape)
-            .background(TgColors.Avatar),
+            .background(TgColors.Avatar)
+            .border(
+                width = 1.2.dp,
+                brush = Brush.linearGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0.55f),
+                        TgColors.Accent.copy(alpha = 0.35f),
+                        Color.White.copy(alpha = 0.12f),
+                    ),
+                ),
+                shape = CircleShape,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Image(
             painter = painterResource(id = R.drawable.app_logo),
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize().clip(CircleShape),
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape),
         )
     }
 }
 
 /**
- * Barra superior estilo Telegram: avatar + título + buscador y acciones.
- * Si [searchActive] muestra un campo de texto en lugar del título.
+ * Barra superior flotante Liquid Glass: avatar + título/buscador y botones en
+ * cápsulas translúcidas.
  */
 @Composable
 fun TgTopBar(
@@ -114,79 +132,240 @@ fun TgTopBar(
     /** Opens the existing AndroidPC file manager. */
     onManageFiles: () -> Unit,
     manageSelected: Boolean,
+    onOpenChat: () -> Unit = {},
+    chatSelected: Boolean = false,
     menuItems: List<Pair<String, () -> Unit>>,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(TgColors.TopBar)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
-        TgAvatar()
-        Spacer(Modifier.width(12.dp))
-        if (searchActive) {
-            BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                singleLine = true,
-                textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 18.sp),
-                cursorBrush = SolidColor(TgColors.Accent),
-                modifier = Modifier.weight(1f),
-                decorationBox = { inner ->
-                    if (query.isEmpty()) {
-                        Text("Buscar juegos…", color = TgColors.Secondary, fontSize = 18.sp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .liquidGlass(shape = RoundedCornerShape(24.dp), fillAlpha = 0.62f)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TgAvatar(size = 36)
+            Spacer(Modifier.width(10.dp))
+            if (searchActive) {
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 17.sp),
+                    cursorBrush = SolidColor(TgColors.Accent),
+                    modifier = Modifier.weight(1f),
+                    decorationBox = { inner ->
+                        if (query.isEmpty()) {
+                            Text("Buscar juegos…", color = TgColors.Secondary, fontSize = 17.sp)
+                        }
+                        inner()
+                    },
+                )
+            } else {
+                Text(
+                    text = title,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 19.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            GlassActionIcon(
+                icon = Icons.Rounded.Search,
+                contentDescription = "Buscar",
+                selected = searchActive,
+                onClick = onSearchToggle,
+            )
+            Spacer(Modifier.width(4.dp))
+            GlassActionIcon(
+                icon = Icons.Rounded.FolderOpen,
+                contentDescription = "Gestionar archivos y almacenamiento",
+                selected = manageSelected,
+                onClick = onManageFiles,
+            )
+            Spacer(Modifier.width(4.dp))
+            GlassActionIcon(
+                icon = Icons.Rounded.Memory,
+                contentDescription = if (ready) "Listo para jugar" else "Configurar runtime",
+                selected = ready,
+                tint = if (ready) Color(0xFF4ADE80) else TgColors.Secondary,
+                selectedTint = Color(0xFF22C55E),
+                onClick = onConfigure,
+            )
+            Spacer(Modifier.width(4.dp))
+            GlassActionIcon(
+                icon = Icons.AutoMirrored.Rounded.Chat,
+                contentDescription = "Chat general",
+                selected = chatSelected,
+                onClick = onOpenChat,
+            )
+            Spacer(Modifier.width(2.dp))
+            Box {
+                GlassActionIcon(
+                    icon = Icons.Rounded.MoreVert,
+                    contentDescription = "Menú",
+                    selected = menuOpen,
+                    onClick = { menuOpen = true },
+                )
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    menuItems.forEach { (label, action) ->
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            onClick = {
+                                menuOpen = false
+                                action()
+                            },
+                        )
                     }
-                    inner()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlassActionIcon(
+    icon: ImageVector,
+    contentDescription: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    tint: Color = if (selected) TgColors.Accent else Color.White.copy(alpha = 0.9f),
+    selectedTint: Color = TgColors.Accent,
+) {
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .then(
+                if (selected) {
+                    Modifier.liquidGlass(
+                        shape = CircleShape,
+                        selected = true,
+                        tint = selectedTint,
+                        fillAlpha = 0.24f,
+                    )
+                } else {
+                    Modifier
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.05f))
                 },
             )
-        } else {
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+/** Cabecera flotante Liquid Glass para subpantallas. */
+@Composable
+fun TgSubTopBar(
+    title: String,
+    onBack: (() -> Unit)? = null,
+    actions: @Composable () -> Unit = {},
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .liquidGlass(shape = RoundedCornerShape(22.dp), fillAlpha = 0.60f)
+                .padding(start = if (onBack != null) 6.dp else 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onBack != null) {
+                IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Atrás",
+                        tint = Color.White,
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+            }
             Text(
                 text = title,
                 color = Color.White,
                 fontWeight = FontWeight.Bold,
-                fontSize = 20.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                fontSize = 19.sp,
                 modifier = Modifier.weight(1f),
             )
+            actions()
         }
-        IconButton(onClick = onSearchToggle, modifier = Modifier.size(44.dp)) {
-            Icon(Icons.Filled.Search, contentDescription = "Buscar", tint = Color.White)
-        }
-        // Icono de arquitectura: configura TODO de un toque. Verde = listo.
-        IconButton(onClick = onConfigure, modifier = Modifier.size(44.dp)) {
-            Icon(
-                Icons.Filled.Memory,
-                contentDescription = if (ready) "Listo para jugar" else "Configurar runtime",
-                tint = if (ready) Color(0xFF22C55E) else TgColors.Secondary,
-            )
-        }
-        // File management moved to the toolbar. The Games-tab shortcut now opens Steam Lite.
-        IconButton(
-            onClick = onManageFiles,
-            modifier = Modifier.size(44.dp),
+    }
+}
+
+/** Dock flotante Liquid Glass con cápsula iluminada para la pestaña activa. */
+@Composable
+fun TgBottomNav(
+    current: TgTab,
+    onSelect: (TgTab) -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .liquidGlass(shape = RoundedCornerShape(28.dp), fillAlpha = 0.66f)
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = Icons.Filled.FolderOpen,
-                contentDescription = "Gestionar archivos y almacenamiento",
-                modifier = Modifier.size(24.dp),
-                tint = if (manageSelected) TgColors.Accent else Color.White,
-            )
-        }
-        Box {
-            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(44.dp)) {
-                Icon(Icons.Filled.MoreVert, contentDescription = "Menú", tint = Color.White)
-            }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                menuItems.forEach { (label, action) ->
-                    DropdownMenuItem(
-                        text = { Text(label) },
-                        onClick = {
-                            menuOpen = false
-                            action()
-                        },
+            TgTab.entries.forEach { t ->
+                val selected = t == current
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(
+                            if (selected) {
+                                Modifier.liquidGlass(
+                                    shape = RoundedCornerShape(22.dp),
+                                    selected = true,
+                                    fillAlpha = 0.24f,
+                                )
+                            } else {
+                                Modifier.clip(RoundedCornerShape(22.dp))
+                            },
+                        )
+                        .clickable { onSelect(t) }
+                        .padding(vertical = 7.dp, horizontal = 4.dp),
+                ) {
+                    if (t == TgTab.PERFIL) {
+                        TgAvatar(size = 24)
+                    } else {
+                        Icon(
+                            imageVector = t.icon,
+                            contentDescription = t.label,
+                            tint = if (selected) TgColors.Accent else Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(23.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = t.label,
+                        color = if (selected) TgColors.Accent else TgColors.Secondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     )
                 }
             }
@@ -194,98 +373,7 @@ fun TgTopBar(
     }
 }
 
-/** Cabecera de subpantalla estilo Telegram: botón atrás + título + acciones. */
-@Composable
-fun TgSubTopBar(
-    title: String,
-    onBack: (() -> Unit)? = null,
-    actions: @Composable () -> Unit = {},
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(TgColors.TopBar)
-            .padding(start = if (onBack != null) 4.dp else 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (onBack != null) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Atrás",
-                    tint = Color.White,
-                )
-            }
-        }
-        Text(
-            text = title,
-            color = Color.White,
-            fontWeight = FontWeight.Bold,
-            fontSize = 20.sp,
-            modifier = Modifier.weight(1f),
-        )
-        actions()
-    }
-}
-
-/** Barra de navegación inferior con esquinas redondeadas y subrayado del activo. */
-@Composable
-fun TgBottomNav(
-    current: TgTab,
-    onSelect: (TgTab) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(TgColors.NavBar, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
-            .navigationBarsPadding()
-            .padding(top = 8.dp, bottom = 8.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        TgTab.entries.forEach { t ->
-            val selected = t == current
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable { onSelect(t) }
-                    .padding(vertical = 2.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    if (t == TgTab.PERFIL) {
-                        TgAvatar(size = 26)
-                    } else {
-                        Icon(
-                            imageVector = t.icon,
-                            contentDescription = t.label,
-                            tint = if (selected) TgColors.Accent else Color.White,
-                            modifier = Modifier.size(26.dp),
-                        )
-                    }
-                }
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    text = t.label,
-                    color = if (selected) TgColors.Accent else Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                )
-                Spacer(Modifier.height(3.dp))
-                // Subrayado del elemento activo (estilo Telegram).
-                Box(
-                    modifier = Modifier
-                        .height(3.dp)
-                        .width(26.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(if (selected) TgColors.Accent else Color.Transparent),
-                )
-            }
-        }
-    }
-}
-
-/** Fila de lista estilo Telegram: icono + título/subtítulo + acción. */
+/** Fila en cápsula de vidrio con icono en badge squircle moderno. */
 @Composable
 fun TgRow(
     icon: ImageVector,
@@ -297,16 +385,18 @@ fun TgRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .liquidGlass(shape = RoundedCornerShape(18.dp), fillAlpha = 0.44f)
             .clickable(enabled = onClick != null) { onClick?.invoke() }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, contentDescription = null, tint = TgColors.Accent, modifier = Modifier.size(26.dp))
-        Spacer(Modifier.width(16.dp))
+        LiquidGlassIconBadge(icon = icon)
+        Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+            Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             if (subtitle != null) {
-                Text(subtitle, color = TgColors.Secondary, fontSize = 14.sp)
+                Text(subtitle, color = TgColors.Secondary, fontSize = 13.sp)
             }
         }
         trailing?.invoke()
@@ -314,7 +404,7 @@ fun TgRow(
 }
 
 /**
- * Estado vacío estilo Telegram: círculo con el logo, destellos y textos.
+ * Estado vacío Liquid Glass: orbe translúcido con destellos luminosos y texto.
  */
 @Composable
 fun TgEmptyState(
@@ -327,20 +417,28 @@ fun TgEmptyState(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Box(Modifier.size(220.dp), contentAlignment = Alignment.Center) {
-            // Destellos alrededor (8 rayas cortas, como en la referencia).
+        Box(Modifier.size(210.dp), contentAlignment = Alignment.Center) {
             Canvas(Modifier.fillMaxSize()) {
                 val c = center
                 val rCircle = size.minDimension * 0.29f
                 val rIn = rCircle + size.minDimension * 0.06f
                 val rOut = rCircle + size.minDimension * 0.13f
                 val stroke = size.minDimension * 0.012f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        listOf(TgColors.Accent.copy(alpha = 0.22f), Color.Transparent),
+                        center = c,
+                        radius = size.minDimension * 0.46f,
+                    ),
+                    radius = size.minDimension * 0.46f,
+                    center = c,
+                )
                 for (i in 0 until 8) {
                     val a = Math.toRadians((i * 45).toDouble())
                     val dx = kotlin.math.cos(a).toFloat()
                     val dy = kotlin.math.sin(a).toFloat()
                     drawLine(
-                        color = TgColors.Accent,
+                        color = TgColors.Accent.copy(alpha = 0.75f),
                         start = Offset(c.x + dx * rIn, c.y + dy * rIn),
                         end = Offset(c.x + dx * rOut, c.y + dy * rOut),
                         strokeWidth = stroke,
@@ -350,24 +448,25 @@ fun TgEmptyState(
             }
             Box(
                 modifier = Modifier
-                    .size(128.dp)
-                    .clip(CircleShape)
-                    .background(TgColors.EmptyCircle),
+                    .size(124.dp)
+                    .liquidGlass(shape = CircleShape, selected = true, fillAlpha = 0.22f),
                 contentAlignment = Alignment.Center,
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.app_logo),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(78.dp).clip(CircleShape),
+                    modifier = Modifier
+                        .size(76.dp)
+                        .clip(CircleShape),
                 )
             }
         }
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(18.dp))
         Text(
             text = title,
             color = Color.White,
-            fontSize = 24.sp,
+            fontSize = 23.sp,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
         )
@@ -375,7 +474,7 @@ fun TgEmptyState(
         Text(
             text = subtitle,
             color = TgColors.Secondary,
-            fontSize = 17.sp,
+            fontSize = 16.sp,
             textAlign = TextAlign.Center,
         )
     }

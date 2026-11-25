@@ -12,10 +12,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 
-/** Esquema oscuro estilo Telegram (colores muestreados de la referencia). */
+/** Esquema oscuro translúcido Liquid Glass. */
 private val DarkColorScheme = darkColorScheme(
     primary = TgColors.Accent,
-    onPrimary = Color.White,
+    onPrimary = Color(0xFF041320),
     secondary = TgColors.Accent,
     background = TgColors.Background,
     onBackground = Color.White,
@@ -25,12 +25,12 @@ private val DarkColorScheme = darkColorScheme(
     onSurfaceVariant = TgColors.Secondary,
     surfaceContainerLowest = TgColors.Background,
     surfaceContainerLow = TgColors.NavBar,
-    surfaceContainer = TgColors.NavBar,
+    surfaceContainer = Color(0xFF102235),
     surfaceContainerHigh = TgColors.RowPressed,
-    surfaceContainerHighest = TgColors.RowPressed,
+    surfaceContainerHighest = Color(0xFF1C3550),
     surfaceTint = TgColors.Accent,
-    primaryContainer = TgColors.Accent,
-    onPrimaryContainer = Color.White,
+    primaryContainer = Color(0xFF184973),
+    onPrimaryContainer = Color(0xFFE0F2FE),
     secondaryContainer = TgColors.RowPressed,
     onSecondaryContainer = TgColors.Accent,
     tertiaryContainer = TgColors.RowPressed,
@@ -38,7 +38,7 @@ private val DarkColorScheme = darkColorScheme(
     error = Color(0xFFFF6B63),
     errorContainer = Color(0xFF5C2B29),
     onErrorContainer = Color(0xFFFFDAD6),
-    outline = TgColors.Divider,
+    outline = Color(0x28FFFFFF),
 )
 
 private val LightColorScheme = lightColorScheme(

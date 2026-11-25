@@ -62,6 +62,7 @@ fun SettingsScreen(
     var showClearLogsDialog by remember { mutableStateOf(false) }
 
     Scaffold(
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = { TgSubTopBar("Ajustes", onBack = onBack) },
     ) { innerPadding ->
         LazyColumn(

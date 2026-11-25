@@ -36,20 +36,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Insights
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shop
-import androidx.compose.material.icons.filled.SportsEsports
-import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Insights
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shop
+import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -89,6 +88,7 @@ import com.harvey.pcruntimeparaandroid.BuildConfig
 import com.harvey.pcruntimeparaandroid.data.repo.LauncherSettings
 import com.harvey.pcruntimeparaandroid.data.repo.ThemeMode
 import kotlinx.coroutines.delay
+import com.harvey.pcruntimeparaandroid.ui.chat.ChatScreen
 import com.harvey.pcruntimeparaandroid.ui.common.RuntimeMissingBanner
 import com.harvey.pcruntimeparaandroid.ui.compat.CompatibilityScreen
 import com.harvey.pcruntimeparaandroid.ui.controls.ControlEditorScreen
@@ -100,8 +100,10 @@ import com.harvey.pcruntimeparaandroid.data.steam.SteamClientManager
 import com.harvey.pcruntimeparaandroid.ui.steam.SteamScreen
 import com.harvey.pcruntimeparaandroid.ui.plugins.PluginsScreen
 import com.harvey.pcruntimeparaandroid.ui.settings.SettingsScreen
+import com.harvey.pcruntimeparaandroid.ui.theme.LiquidGlassBackdrop
 import com.harvey.pcruntimeparaandroid.ui.theme.PCRuntimeParaAndroidTheme
 import com.harvey.pcruntimeparaandroid.ui.theme.TgColors
+import com.harvey.pcruntimeparaandroid.ui.theme.liquidGlass
 import com.harvey.pcruntimeparaandroid.ui.updates.UpdatesScreen
 
 // Pestañas: `TgTab` (en TelegramShell.kt) — Juegos, Biblioteca, Ajustes, Perfil.
@@ -130,6 +132,7 @@ fun LauncherApp(container: AppContainer) {
     // Editor de controles (movido al menú de la barra superior).
     var controlsOpen by remember { mutableStateOf(false) }
     var steamOpen by remember { mutableStateOf(false) }
+    var chatOpen by remember { mutableStateOf(false) }
     // Buscador de la barra superior (filtra la biblioteca).
     var searchActive by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -161,9 +164,10 @@ fun LauncherApp(container: AppContainer) {
     //   BackHandler (minimizar), por eso aquí se desactiva con `gameActive`.
     androidx.activity.compose.BackHandler(
         enabled = !gameActive &&
-            (filesOpen || controlsOpen || steamOpen || searchActive || tab != TgTab.JUEGOS),
+            (filesOpen || controlsOpen || steamOpen || chatOpen || searchActive || tab != TgTab.JUEGOS),
     ) {
         when {
+            chatOpen -> chatOpen = false
             filesOpen -> filesOpen = false
             controlsOpen -> controlsOpen = false
             steamOpen -> steamOpen = false
@@ -186,15 +190,15 @@ fun LauncherApp(container: AppContainer) {
         }
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(TgColors.Background)
-            // Protege controles del cutout, barras visibles (incluida la de
-            // título en multiventana) y teclado. Consume los insets para que
-            // los Scaffold y la navegación inferior no dupliquen el espacio.
-            .windowInsetsPadding(WindowInsets.safeDrawing),
-    ) {
+    LiquidGlassBackdrop {
+        Column(
+            Modifier
+                .fillMaxSize()
+                // Protege controles del cutout, barras visibles (incluida la de
+                // título en multiventana) y teclado. Consume los insets para que
+                // los Scaffold y la navegación inferior no dupliquen el espacio.
+                .windowInsetsPadding(WindowInsets.safeDrawing),
+        ) {
         if (!gameActive) {
             TgTopBar(
                 title = "AndroidPC",
@@ -206,6 +210,7 @@ fun LauncherApp(container: AppContainer) {
                     libraryViewModel.setQuery(it)
                 },
                 onSearchToggle = {
+                    chatOpen = false
                     searchActive = !searchActive
                     if (searchActive) {
                         tab = TgTab.BIBLIOTECA
@@ -215,10 +220,25 @@ fun LauncherApp(container: AppContainer) {
                     }
                 },
                 onConfigure = { enginesViewModel.configureRuntimeAutomatically() },
-                onManageFiles = { filesOpen = true },
+                onManageFiles = {
+                    chatOpen = false
+                    controlsOpen = false
+                    steamOpen = false
+                    filesOpen = true
+                },
                 manageSelected = filesOpen,
+                onOpenChat = {
+                    filesOpen = false
+                    controlsOpen = false
+                    steamOpen = false
+                    chatOpen = !chatOpen
+                },
+                chatSelected = chatOpen,
                 menuItems = listOf(
                     "Controles" to {
+                        chatOpen = false
+                        filesOpen = false
+                        steamOpen = false
                         tab = TgTab.BIBLIOTECA
                         controlsOpen = true
                     },
@@ -230,6 +250,7 @@ fun LauncherApp(container: AppContainer) {
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
             when {
+                chatOpen -> ChatScreen(onBack = { chatOpen = false })
                 steamOpen -> SteamScreen(
                     manager = steamClientManager,
                     runtimeReady = ready,
@@ -253,7 +274,7 @@ fun LauncherApp(container: AppContainer) {
                             .align(Alignment.BottomStart)
                             .padding(12.dp),
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Atrás")
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Atrás")
                     }
                 }
                 controlsOpen -> Box(Modifier.fillMaxSize()) {
@@ -264,7 +285,7 @@ fun LauncherApp(container: AppContainer) {
                             .align(Alignment.BottomStart)
                             .padding(12.dp),
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Atrás")
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Atrás")
                     }
                 }
                 tab == TgTab.JUEGOS -> JuegosTab(
@@ -302,11 +323,12 @@ fun LauncherApp(container: AppContainer) {
             }
 
         }
-        if (!gameActive && !filesOpen && !controlsOpen && !steamOpen) {
+        if (!gameActive && !filesOpen && !controlsOpen && !steamOpen && !chatOpen) {
             TgBottomNav(
                 current = tab,
                 onSelect = { tab = it },
             )
+        }
         }
     }
 
@@ -453,16 +475,16 @@ private fun SettingsMenu(onOpen: (Int) -> Unit, onWineTest: () -> Unit) {
             .verticalScroll(rememberScrollState())
             .padding(vertical = 8.dp),
     ) {
-        MenuRow(Icons.Filled.FolderOpen, "Archivos y almacenamiento", "Importar, mover, exportar y eliminar carpetas internas") { onOpen(7) }
-        MenuRow(Icons.Filled.Memory, "Motores (DXVK / VKD3D)", "Descargar y gestionar motores gráficos") { onOpen(2) }
-        MenuRow(Icons.Filled.Refresh, "Actualizaciones", "Manifiesto remoto y plugins") { onOpen(3) }
-        MenuRow(Icons.Filled.Extension, "Plugins", "FPS, traductor, grabador, mods e IA") { onOpen(4) }
-        MenuRow(Icons.Filled.Shop, "Descubre juegos para PC", "Abre en Google Play la app de biblioteca de juegos") {
+        MenuRow(Icons.Rounded.FolderOpen, "Archivos y almacenamiento", "Importar, mover, exportar y eliminar carpetas internas") { onOpen(7) }
+        MenuRow(Icons.Rounded.Memory, "Motores (DXVK / VKD3D)", "Descargar y gestionar motores gráficos") { onOpen(2) }
+        MenuRow(Icons.Rounded.Refresh, "Actualizaciones", "Manifiesto remoto y plugins") { onOpen(3) }
+        MenuRow(Icons.Rounded.Extension, "Plugins", "FPS, traductor, grabador, mods e IA") { onOpen(4) }
+        MenuRow(Icons.Rounded.Shop, "Descubre juegos para PC", "Abre en Google Play la app de biblioteca de juegos") {
             openGamesPc(context)
         }
-        MenuRow(Icons.Filled.Insights, "Base de compatibilidad", "Informes por juego") { onOpen(5) }
-        MenuRow(Icons.Filled.Settings, "Ajustes", "Tema, cachés y acerca de") { onOpen(6) }
-        MenuRow(Icons.Filled.PlayArrow, "Probar Wine (escritorio)", "Arranca Wine sin juego para probar ratón/controles") { onWineTest() }
+        MenuRow(Icons.Rounded.Insights, "Base de compatibilidad", "Informes por juego") { onOpen(5) }
+        MenuRow(Icons.Rounded.Settings, "Ajustes", "Tema, cachés y acerca de") { onOpen(6) }
+        MenuRow(Icons.Rounded.PlayArrow, "Probar Wine (escritorio)", "Arranca Wine sin juego para probar ratón/controles") { onWineTest() }
     }
 }
 
@@ -487,18 +509,11 @@ private fun MenuRow(
         onClick = onClick,
         trailing = {
             Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
                 tint = TgColors.Secondary,
             )
         },
-    )
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .padding(start = 58.dp)
-            .height(1.dp)
-            .background(TgColors.Divider),
     )
 }
 
@@ -527,24 +542,34 @@ private fun JuegosTab(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            androidx.compose.material3.Button(
-                onClick = { showWarning = true },
-                modifier = Modifier.weight(1f),
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .liquidGlass(shape = RoundedCornerShape(16.dp), selected = true, fillAlpha = 0.28f)
+                    .clickable { showWarning = true }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Importar")
+                Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Importar", color = Color.White, fontWeight = FontWeight.SemiBold)
             }
-            androidx.compose.material3.OutlinedButton(
-                onClick = onOpenSteamLite,
-                modifier = Modifier.weight(1f),
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .liquidGlass(shape = RoundedCornerShape(16.dp), fillAlpha = 0.50f)
+                    .clickable(onClick = onOpenSteamLite)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Steam Lite")
+                Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = TgColors.Accent, modifier = Modifier.size(19.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Steam Lite", color = Color.White, fontWeight = FontWeight.SemiBold)
             }
         }
         if (isScanning) {

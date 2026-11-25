@@ -3,28 +3,27 @@ package com.harvey.pcruntimeparaandroid.ui.theme
 import androidx.compose.ui.graphics.Color
 
 /**
- * Paleta del estilo tipo Telegram (tema oscuro), muestreada de la imagen de
- * referencia `Nuevo_Estilo_AndroidPC.png`.
+ * Paleta base de AndroidPC (tema oscuro translúcido estilo Liquid Glass).
  */
 object TgColors {
     /** Fondo general (cuerpo). */
-    val Background = Color(0xFF131F2D)
-    /** Barra superior. */
-    val TopBar = Color(0xFF14212F)
+    val Background = Color(0xFF08121E)
+    /** Barra superior flotante. */
+    val TopBar = Color(0xFF102134)
     /** Contenedor de la barra de navegación inferior. */
-    val NavBar = Color(0xFF162534)
-    /** Azul de acento (seleccionado, subrayado, botones). */
-    val Accent = Color(0xFF2EADFF)
+    val NavBar = Color(0xFF112337)
+    /** Azul cian luminoso de acento (seleccionado, cápsulas, botones). */
+    val Accent = Color(0xFF38BDF8)
     /** Azul del avatar. */
-    val Avatar = Color(0xFF2B9EF0)
+    val Avatar = Color(0xFF0EA5E9)
     /** Texto secundario. */
-    val Secondary = Color(0xFF7A90A7)
+    val Secondary = Color(0xFF8CA3BA)
     /** Círculo del estado vacío. */
-    val EmptyCircle = Color(0xFF26476F)
+    val EmptyCircle = Color(0xFF1A3858)
     /** Icono del estado vacío (más claro). */
-    val EmptyIcon = Color(0xFF66B3FD)
-    /** Separador sutil de lista. */
-    val Divider = Color(0xFF1E2C3A)
-    /** Fondo de fila pulsada. */
-    val RowPressed = Color(0xFF1B2A3A)
+    val EmptyIcon = Color(0xFF7DD3FC)
+    /** Separador sutil de vidrio. */
+    val Divider = Color(0x18FFFFFF)
+    /** Fondo de fila/cápsula pulsada. */
+    val RowPressed = Color(0xFF172D44)
 }

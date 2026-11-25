@@ -87,6 +87,7 @@ private val GRAPHICS_MODES = listOf(
     "OpenGL" to "OpenGL (GPU)",
     "DXVK" to "Vulkan + DXVK",
     "VKD3D" to "Vulkan + VKD3D",
+    "SOFTWARE" to "Software (CPU)",
 )
 
 private val BOX64_LOG_OPTIONS = listOf(
@@ -414,7 +415,7 @@ private fun ProfileEditorForm(
     var ram by remember(profile) { mutableStateOf(profile?.virtualRamGb ?: 6) }
     var renderer by remember(profile) {
         mutableStateOf(
-            profile?.renderer?.takeUnless { it.equals("Software", ignoreCase = true) } ?: "Auto"
+        profile?.renderer?.takeIf { it.isNotBlank() } ?: "Auto"
         )
     }
     var wine by remember(profile) { mutableStateOf(profile?.wineVersion.orEmpty()) }
@@ -493,8 +494,8 @@ private fun ProfileEditorForm(
             renderer = GRAPHICS_MODES.firstOrNull { it.second == label }?.first ?: "Auto"
         }
         Text(
-            text = "Solo GPU real: se prueba Vulkan primero y OpenGL acelerado después. " +
-                "Si el driver no supera la comprobación, el juego no arrancará.",
+            text = "Automático prueba la GPU y, si Wine no puede usarla, intenta OpenGL por CPU. " +
+                "El modo CPU puede funcionar mucho más lento.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
