@@ -37,8 +37,8 @@ Todo lo de abajo está pensado para subirlo tal cual.
 |---|---|
 | Nombre visible | **AndroidPC** |
 | `applicationId` | `com.harvey.androidpc` |
-| `versionName` | `0.3.4` |
-| `versionCode` | `15` (subir +1 en cada entrega) |
+| `versionName` | `0.9.0` |
+| `versionCode` | `25` (subir +1 en cada entrega) |
 | `minSdk` / `targetSdk` | 26 / 36 |
 | ABI | **arm64-v8a** (fijado con `ndk.abiFilters`; el runtime es arm64) |
 | Alineación nativa | **16 KB** (PT_LOAD y RELRO), verificada también en los ELF del AAB; ver `docs/AUDIO_16KB.md` |
@@ -139,11 +139,26 @@ Rutas ya generadas en este repo:
 |---|---|---|
 | Icono | 512×512 PNG (32 bits) | `docs/play/play-icon-512.png` |
 | Gráfico destacado | 1024×500 PNG/JPEG | `docs/play/play-feature-1024x500.png` |
-| Capturas de teléfono | mín. 2 (recom. 4-8), 320–3840 px | `docs/play/captura-*.png` (5) |
+| Capturas de teléfono | mín. 2 (recom. 4-8), 320–3840 px | `docs/play/androidpc-0.9.0/` (5) |
 | Capturas de tablet (opcional) | 7"/10" | — |
 | Vídeo promocional (opcional) | YouTube | — |
 
-Capturas ya generadas (720×1280, 9:16, sin transparencia) en `docs/play/`:
+### Set vigente — 0.9.0 (liquid glass)
+
+Cinco capturas **1080×1920 (16:9 vertical)**, opacas, del rediseño actual. Detalle en
+[`docs/play/androidpc-0.9.0/README.md`](play/androidpc-0.9.0/README.md):
+
+- `captura-inicio.png` — pantalla Juegos (barra glass, aviso de runtime, Importar / Steam Lite).
+- `captura-biblioteca.png` — Biblioteca con estado vacío.
+- `captura-ajustes-menu.png` — menú de Ajustes (archivos, motores, actualizaciones, plugins).
+- `captura-ajustes-tema.png` — Apariencia: tema, controles y sensibilidad.
+- `captura-perfil.png` — Perfil con la versión 0.9.0 (25).
+
+### Set anterior — 0.8.0 e inicial (histórico)
+
+`docs/play/androidpc-0.8.0/` (1080×2340 + variantes `-play` 1080×1920) y las antiguas
+720×1280 de `docs/play/`:
+
 - `captura-1_juegos.png` — importar carpeta de juego.
 - `captura-4_config.png` — menú de configuración.
 - `captura-5_ajustes.png` — apariencia/controles/sensibilidad.
