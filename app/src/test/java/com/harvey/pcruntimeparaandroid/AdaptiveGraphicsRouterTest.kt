@@ -34,7 +34,11 @@ class AdaptiveGraphicsRouterTest {
             feature.timelineSemaphore=1
             feature.textureCompressionASTC_LDR=1
             ext.VK_KHR_external_memory=1
-            cap.externalMemoryFd=1
+            ahb.buffer.importable=1
+            ahb.buffer.exportable=1
+            ahb.buffer.features=0x6
+            ahb.buffer.compatibleHandles=0x400
+            ext.VK_KHR_external_memory_fd=1
             cap.externalSemaphoreFd=1
             """.trimIndent(),
         ),
@@ -75,14 +79,14 @@ class AdaptiveGraphicsRouterTest {
     }
 
     @Test
-    fun `agb is blocked without external memory`() {
+    fun `agb is blocked without verified external memory`() {
         val profile = maliProfile { text ->
-            text.replace("cap.externalMemoryFd=1", "cap.externalMemoryFd=0")
+            text.replace("ahb.buffer.importable=1", "ahb.buffer.importable=0")
         }
         val agb = AdaptiveGraphicsRouter.plan(profile).routes.first { it.kind == GraphicsRouteKind.AGB_NATIVE }
 
         assertEquals(RouteReadiness.BLOCKED, agb.readiness)
-        assertTrue(agb.blockers.any { it.contains("memoria externa") })
+        assertTrue(agb.blockers.any { it.contains("AHardwareBuffer") })
     }
 
     @Test

@@ -222,19 +222,68 @@ Java_com_harvey_pcruntimeparaandroid_data_graphics_AgbVulkanProfiler_runNative(
     app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app.pApplicationName = "AndroidPC AGB capability profiler";
     app.applicationVersion = AGB_PROFILER_VERSION;
-    app.apiVersion = VK_API_VERSION_1_1; // Request 1.1; fall back to 1.0 if refused.
+
+    // Negotiate the instance version against what the loader advertises. The
+    // profile only needs 1.0/1.1 core; 1.2/1.3 are queried per device only
+    // when the driver itself reports them.
+    uint32_t loader_api = VK_API_VERSION_1_0;
+    PFN_vkEnumerateInstanceVersion pfn_instance_version =
+            (PFN_vkEnumerateInstanceVersion) vkGetInstanceProcAddr(NULL, "vkEnumerateInstanceVersion");
+    if (pfn_instance_version) {
+        uint32_t reported = 0;
+        if (pfn_instance_version(&reported) == VK_SUCCESS && reported != 0) {
+            loader_api = reported;
+        }
+    }
+    uint32_t request_api = loader_api < VK_API_VERSION_1_1 ? loader_api : VK_API_VERSION_1_1;
+    if (request_api < VK_API_VERSION_1_0) request_api = VK_API_VERSION_1_0;
+    app.apiVersion = request_api;
+    agb_line(&out, "instance.loaderApi=%u.%u.%u", VK_VERSION_MAJOR(loader_api),
+             VK_VERSION_MINOR(loader_api), VK_VERSION_PATCH(loader_api));
+
+    // VK_KHR_get_physical_device_properties2 is only needed on a 1.0
+    // instance; on 1.1 the query entry points are core.
+    int props2_ext_available = 0;
+    {
+        uint32_t n = 0;
+        if (vkEnumerateInstanceExtensionProperties(NULL, &n, NULL) == VK_SUCCESS && n) {
+            VkExtensionProperties list[64];
+            if (n > 64) n = 64;
+            if (vkEnumerateInstanceExtensionProperties(NULL, &n, list) == VK_SUCCESS) {
+                for (uint32_t i = 0; i < n; ++i) {
+                    if (strcmp(list[i].extensionName,
+                               VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME) == 0) {
+                        props2_ext_available = 1;
+                        break;
+                    }
+                }
+            }
+        }
+    }
 
     const char *instance_exts[] = { VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME };
     VkInstanceCreateInfo create = {0};
     create.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     create.pApplicationInfo = &app;
-    create.enabledExtensionCount = 1;
-    create.ppEnabledExtensionNames = instance_exts;
+    const int use_props2_ext = props2_ext_available && request_api < VK_API_VERSION_1_1;
+    if (use_props2_ext) {
+        create.enabledExtensionCount = 1;
+        create.ppEnabledExtensionNames = instance_exts;
+    }
 
     VkInstance instance = VK_NULL_HANDLE;
     VkResult rc = vkCreateInstance(&create, NULL, &instance);
-    if (rc != VK_SUCCESS) {
+    if (rc != VK_SUCCESS && app.apiVersion > VK_API_VERSION_1_0) {
+        // Loader refused the negotiated version: retry at 1.0, keeping the
+        // properties2 extension when the loader offers it.
         app.apiVersion = VK_API_VERSION_1_0;
+        if (props2_ext_available) {
+            create.enabledExtensionCount = 1;
+            create.ppEnabledExtensionNames = instance_exts;
+        }
+        rc = vkCreateInstance(&create, NULL, &instance);
+    }
+    if (rc != VK_SUCCESS) {
         create.enabledExtensionCount = 0;
         create.ppEnabledExtensionNames = NULL;
         rc = vkCreateInstance(&create, NULL, &instance);
@@ -244,6 +293,10 @@ Java_com_harvey_pcruntimeparaandroid_data_graphics_AgbVulkanProfiler_runNative(
         agb_line(&out, "error=%d", (int) rc);
         return (*env)->NewStringUTF(env, out.buf);
     }
+
+    const uint32_t instance_api = app.apiVersion;
+    agb_line(&out, "instance.api=%u.%u.%u", VK_VERSION_MAJOR(instance_api),
+             VK_VERSION_MINOR(instance_api), VK_VERSION_PATCH(instance_api));
 
     uint32_t count = 0;
     rc = vkEnumeratePhysicalDevices(instance, &count, NULL);
@@ -325,12 +378,17 @@ Java_com_harvey_pcruntimeparaandroid_data_graphics_AgbVulkanProfiler_runNative(
         pfn_properties2 = (PFN_vkGetPhysicalDeviceProperties2) vkGetInstanceProcAddr(
                 instance, "vkGetPhysicalDeviceProperties2KHR");
     }
-    const uint32_t api11 = VK_VERSION_MAJOR(props.apiVersion) > 1 ||
-            (VK_VERSION_MAJOR(props.apiVersion) == 1 && VK_VERSION_MINOR(props.apiVersion) >= 1);
-    const uint32_t api12 = VK_VERSION_MAJOR(props.apiVersion) > 1 ||
-            (VK_VERSION_MAJOR(props.apiVersion) == 1 && VK_VERSION_MINOR(props.apiVersion) >= 2);
-    const uint32_t api13 = VK_VERSION_MAJOR(props.apiVersion) > 1 ||
-            (VK_VERSION_MAJOR(props.apiVersion) == 1 && VK_VERSION_MINOR(props.apiVersion) >= 3);
+    // Effective API: the lower of instance and device. A 1.1 instance talking
+    // to a 1.2 driver must not chain 1.2 core structs, and a 1.2 instance on a
+    // 1.1 driver must not either.
+    const uint32_t effective_api = instance_api < props.apiVersion ? instance_api : props.apiVersion;
+    const uint32_t api11 = VK_VERSION_MAJOR(effective_api) > 1 ||
+            (VK_VERSION_MAJOR(effective_api) == 1 && VK_VERSION_MINOR(effective_api) >= 1);
+    const uint32_t api12 = VK_VERSION_MAJOR(effective_api) > 1 ||
+            (VK_VERSION_MAJOR(effective_api) == 1 && VK_VERSION_MINOR(effective_api) >= 2);
+    const uint32_t api13 = VK_VERSION_MAJOR(effective_api) > 1 ||
+            (VK_VERSION_MAJOR(effective_api) == 1 && VK_VERSION_MINOR(effective_api) >= 3);
+    const int features2_available = (instance_api >= VK_API_VERSION_1_1) || use_props2_ext;
 
     // ---- device extensions ------------------------------------------------
     static char ext_names[AGB_MAX_EXT][AGB_MAX_EXT_NAME];
@@ -409,7 +467,12 @@ Java_com_harvey_pcruntimeparaandroid_data_graphics_AgbVulkanProfiler_runNative(
     agb_emit_core_features(&out, &features);
 
     // ---- 1.1+ features/properties ----------------------------------------
-    if (api11 && pfn_features2) {
+    const int timeline_ext = agb_has_ext(ext_names, ext_count, "VK_KHR_timeline_semaphore");
+    if (api11 && pfn_features2 && features2_available) {
+        VkPhysicalDeviceFeatures2 f2;
+        memset(&f2, 0, sizeof(f2));
+        f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+
         VkPhysicalDeviceVulkan11Features f11;
         memset(&f11, 0, sizeof(f11));
         f11.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
@@ -422,22 +485,64 @@ Java_com_harvey_pcruntimeparaandroid_data_graphics_AgbVulkanProfiler_runNative(
         memset(&f13, 0, sizeof(f13));
         f13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
 
-        VkPhysicalDeviceFeatures2 f2;
-        memset(&f2, 0, sizeof(f2));
-        f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-        f2.pNext = &f11;
-        if (api12) { f11.pNext = &f12; }
-        if (api13) { f12.pNext = &f13; }
+        // Vulkan 1.1 core features, queried through the individual promoted
+        // structs. VkPhysicalDeviceVulkan11Features was introduced with 1.2,
+        // so it is only chained when the effective API is 1.2 or newer.
+        VkPhysicalDevice16BitStorageFeatures f16;
+        VkPhysicalDeviceMultiviewFeatures fmv;
+        VkPhysicalDeviceVariablePointersFeatures fvp;
+        VkPhysicalDeviceSamplerYcbcrConversionFeatures fycbcr;
+        VkPhysicalDeviceShaderDrawParametersFeatures fdraw;
+        memset(&f16, 0, sizeof(f16));       f16.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES;
+        memset(&fmv, 0, sizeof(fmv));       fmv.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES;
+        memset(&fvp, 0, sizeof(fvp));       fvp.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES;
+        memset(&fycbcr, 0, sizeof(fycbcr)); fycbcr.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES;
+        memset(&fdraw, 0, sizeof(fdraw));   fdraw.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES;
+
+        // Timeline semaphores are core in 1.2 but only an extension in 1.1;
+        // querying the extension struct is the only way to know the real
+        // feature bit on a 1.1 driver.
+        VkPhysicalDeviceTimelineSemaphoreFeatures ftimeline;
+        memset(&ftimeline, 0, sizeof(ftimeline));
+        ftimeline.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
+        int timeline_queried = 0;
+
+        if (api12) {
+            f2.pNext = &f11;
+            f11.pNext = &f12;
+            if (api13) f12.pNext = &f13;
+        } else {
+            f2.pNext = &f16;
+            f16.pNext = &fmv;
+            fmv.pNext = &fvp;
+            fvp.pNext = &fycbcr;
+            fycbcr.pNext = &fdraw;
+            if (timeline_ext) {
+                fdraw.pNext = &ftimeline;
+                timeline_queried = 1;
+            }
+        }
         pfn_features2(device, &f2);
 
-        agb_bool(&out, "feature.storageBuffer16BitAccess", f11.storageBuffer16BitAccess);
-        agb_bool(&out, "feature.uniformAndStorageBuffer16BitAccess", f11.uniformAndStorageBuffer16BitAccess);
-        agb_bool(&out, "feature.storagePushConstant16", f11.storagePushConstant16);
-        agb_bool(&out, "feature.storageInputOutput16", f11.storageInputOutput16);
-        agb_bool(&out, "feature.multiview", f11.multiview);
-        agb_bool(&out, "feature.samplerYcbcrConversion", f11.samplerYcbcrConversion);
-        agb_bool(&out, "feature.variablePointers", f11.variablePointers);
-        agb_bool(&out, "feature.shaderDrawParameters", f11.shaderDrawParameters);
+        if (api12) {
+            agb_bool(&out, "feature.storageBuffer16BitAccess", f11.storageBuffer16BitAccess);
+            agb_bool(&out, "feature.uniformAndStorageBuffer16BitAccess", f11.uniformAndStorageBuffer16BitAccess);
+            agb_bool(&out, "feature.storagePushConstant16", f11.storagePushConstant16);
+            agb_bool(&out, "feature.storageInputOutput16", f11.storageInputOutput16);
+            agb_bool(&out, "feature.multiview", f11.multiview);
+            agb_bool(&out, "feature.samplerYcbcrConversion", f11.samplerYcbcrConversion);
+            agb_bool(&out, "feature.variablePointers", f11.variablePointers);
+            agb_bool(&out, "feature.shaderDrawParameters", f11.shaderDrawParameters);
+        } else {
+            agb_bool(&out, "feature.storageBuffer16BitAccess", f16.storageBuffer16BitAccess);
+            agb_bool(&out, "feature.uniformAndStorageBuffer16BitAccess", f16.uniformAndStorageBuffer16BitAccess);
+            agb_bool(&out, "feature.storagePushConstant16", f16.storagePushConstant16);
+            agb_bool(&out, "feature.storageInputOutput16", f16.storageInputOutput16);
+            agb_bool(&out, "feature.multiview", fmv.multiview);
+            agb_bool(&out, "feature.samplerYcbcrConversion", fycbcr.samplerYcbcrConversion);
+            agb_bool(&out, "feature.variablePointers", fvp.variablePointers);
+            agb_bool(&out, "feature.shaderDrawParameters", fdraw.shaderDrawParameters);
+        }
 
         if (api12) {
             agb_bool(&out, "feature.drawIndirectCount", f12.drawIndirectCount);
@@ -459,6 +564,8 @@ Java_com_harvey_pcruntimeparaandroid_data_graphics_AgbVulkanProfiler_runNative(
             agb_bool(&out, "feature.vulkanMemoryModel", f12.vulkanMemoryModel);
             agb_bool(&out, "feature.samplerFilterMinmax", f12.samplerFilterMinmax);
             agb_bool(&out, "feature.shaderSubgroupExtendedTypes", f12.shaderSubgroupExtendedTypes);
+        } else if (timeline_queried) {
+            agb_bool(&out, "feature.timelineSemaphore", ftimeline.timelineSemaphore);
         }
         if (api13) {
             agb_bool(&out, "feature.dynamicRendering", f13.dynamicRendering);
@@ -470,15 +577,11 @@ Java_com_harvey_pcruntimeparaandroid_data_graphics_AgbVulkanProfiler_runNative(
             agb_bool(&out, "feature.shaderDemoteToHelperInvocation", f13.shaderDemoteToHelperInvocation);
             agb_bool(&out, "feature.shaderIntegerDotProduct", f13.shaderIntegerDotProduct);
         }
-        agb_bool(&out, "feature.dynamicRenderingKhr",
-                 agb_has_ext(ext_names, ext_count, "VK_KHR_dynamic_rendering") ? VK_TRUE : VK_FALSE);
-        agb_bool(&out, "feature.graphicsPipelineLibrary",
-                 agb_has_ext(ext_names, ext_count, "VK_EXT_graphics_pipeline_library") ? VK_TRUE : VK_FALSE);
     } else {
         agb_line(&out, "feature.features2=0");
     }
 
-    if (api11 && pfn_properties2) {
+    if (api11 && pfn_properties2 && features2_available) {
         VkPhysicalDeviceIDProperties id;
         memset(&id, 0, sizeof(id));
         id.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
@@ -525,26 +628,15 @@ Java_com_harvey_pcruntimeparaandroid_data_graphics_AgbVulkanProfiler_runNative(
     agb_emit_formats(&out, device);
 
     // ---- external memory / sync / AHB ------------------------------------
-    agb_bool(&out, "cap.ahardwarebuffer",
-             agb_has_ext(ext_names, ext_count, "VK_ANDROID_external_memory_android_hardware_buffer")
-                     ? VK_TRUE : VK_FALSE);
-    agb_bool(&out, "cap.externalMemory",
-             agb_has_ext(ext_names, ext_count, "VK_KHR_external_memory") ? VK_TRUE : VK_FALSE);
-    agb_bool(&out, "cap.externalMemoryFd",
-             agb_has_ext(ext_names, ext_count, "VK_KHR_external_memory_fd") ? VK_TRUE : VK_FALSE);
-    agb_bool(&out, "cap.externalSemaphoreFd",
-             agb_has_ext(ext_names, ext_count, "VK_KHR_external_semaphore_fd") ? VK_TRUE : VK_FALSE);
-    agb_bool(&out, "cap.externalFenceFd",
-             agb_has_ext(ext_names, ext_count, "VK_KHR_external_fence_fd") ? VK_TRUE : VK_FALSE);
-    agb_bool(&out, "cap.swapchain",
-             agb_has_ext(ext_names, ext_count, "VK_KHR_swapchain") ? VK_TRUE : VK_FALSE);
-    agb_bool(&out, "cap.presentId",
-             agb_has_ext(ext_names, ext_count, "VK_KHR_present_id") ? VK_TRUE : VK_FALSE);
-    agb_bool(&out, "cap.presentWait",
-             agb_has_ext(ext_names, ext_count, "VK_KHR_present_wait") ? VK_TRUE : VK_FALSE);
+    // An advertised extension is only a declaration. The cap.* keys below are
+    // emitted exclusively from a real properties query (verified), while the
+    // announced names remain visible in the ext.* extension list.
+    const int ahb_announced = agb_has_ext(
+            ext_names, ext_count, "VK_ANDROID_external_memory_android_hardware_buffer");
+    agb_bool(&out, "ext.ahardwarebuffer", ahb_announced ? VK_TRUE : VK_FALSE);
 
-    // AHardwareBuffer external memory properties (only if the extension exists).
-    if (agb_has_ext(ext_names, ext_count, "VK_ANDROID_external_memory_android_hardware_buffer")) {
+    // AHardwareBuffer *buffer* external properties.
+    if (ahb_announced && features2_available) {
         PFN_vkGetPhysicalDeviceExternalBufferProperties pfn_buffer =
                 (PFN_vkGetPhysicalDeviceExternalBufferProperties) vkGetInstanceProcAddr(
                         instance, "vkGetPhysicalDeviceExternalBufferProperties");
@@ -563,24 +655,72 @@ Java_com_harvey_pcruntimeparaandroid_data_graphics_AgbVulkanProfiler_runNative(
             memset(&bufferProps, 0, sizeof(bufferProps));
             bufferProps.sType = VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES;
             pfn_buffer(device, &info, &bufferProps);
-            agb_line(&out, "ahb.compatibleHandles=0x%08X",
-                     (unsigned) bufferProps.externalMemoryProperties.compatibleHandleTypes);
-            agb_line(&out, "ahb.features=0x%08X",
-                     (unsigned) bufferProps.externalMemoryProperties.externalMemoryFeatures);
-            agb_bool(&out, "ahb.importable",
-                     (bufferProps.externalMemoryProperties.externalMemoryFeatures &
-                      VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) ? VK_TRUE : VK_FALSE);
-            agb_bool(&out, "ahb.exportable",
-                     (bufferProps.externalMemoryProperties.externalMemoryFeatures &
-                      VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) ? VK_TRUE : VK_FALSE);
-            agb_bool(&out, "ahb.dedicatedOnly",
-                     (bufferProps.externalMemoryProperties.externalMemoryFeatures &
-                      VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT) ? VK_TRUE : VK_FALSE);
+            const VkExternalMemoryProperties *p = &bufferProps.externalMemoryProperties;
+            agb_line(&out, "ahb.buffer.compatibleHandles=0x%08X", (unsigned) p->compatibleHandleTypes);
+            agb_line(&out, "ahb.buffer.features=0x%08X", (unsigned) p->externalMemoryFeatures);
+            agb_bool(&out, "ahb.buffer.importable",
+                     (p->externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) ? VK_TRUE : VK_FALSE);
+            agb_bool(&out, "ahb.buffer.exportable",
+                     (p->externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) ? VK_TRUE : VK_FALSE);
+            agb_bool(&out, "ahb.buffer.dedicatedOnly",
+                     (p->externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT) ? VK_TRUE : VK_FALSE);
+            // Verified capability: the driver answered a real importability query.
+            agb_bool(&out, "cap.ahardwarebuffer",
+                     (p->externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) ? VK_TRUE : VK_FALSE);
         }
     }
 
-    // ---- external semaphore (opaque fd) -----------------------------------
-    if (api11) {
+    // AHardwareBuffer *image* external properties (a different query from the
+    // buffer one; they must not be conflated).
+    if (ahb_announced && features2_available) {
+        PFN_vkGetPhysicalDeviceImageFormatProperties2 pfn_image2 =
+                (PFN_vkGetPhysicalDeviceImageFormatProperties2) vkGetInstanceProcAddr(
+                        instance, "vkGetPhysicalDeviceImageFormatProperties2");
+        if (!pfn_image2) {
+            pfn_image2 = (PFN_vkGetPhysicalDeviceImageFormatProperties2) vkGetInstanceProcAddr(
+                    instance, "vkGetPhysicalDeviceImageFormatProperties2KHR");
+        }
+        if (pfn_image2) {
+            VkPhysicalDeviceExternalImageFormatInfo ext_info;
+            memset(&ext_info, 0, sizeof(ext_info));
+            ext_info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO;
+            ext_info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
+
+            VkPhysicalDeviceImageFormatInfo2 info;
+            memset(&info, 0, sizeof(info));
+            info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2;
+            info.format = VK_FORMAT_R8G8B8A8_UNORM;
+            info.type = VK_IMAGE_TYPE_2D;
+            info.tiling = VK_IMAGE_TILING_OPTIMAL;
+            info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+            info.pNext = &ext_info;
+
+            VkExternalImageFormatProperties ext_props;
+            memset(&ext_props, 0, sizeof(ext_props));
+            ext_props.sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES;
+
+            VkImageFormatProperties2 image2;
+            memset(&image2, 0, sizeof(image2));
+            image2.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2;
+            image2.pNext = &ext_props;
+
+            VkResult irc = pfn_image2(device, &info, &image2);
+            if (irc == VK_SUCCESS) {
+                const VkExternalMemoryProperties *ip = &ext_props.externalMemoryProperties;
+                agb_line(&out, "ahb.image.compatibleHandles=0x%08X", (unsigned) ip->compatibleHandleTypes);
+                agb_line(&out, "ahb.image.features=0x%08X", (unsigned) ip->externalMemoryFeatures);
+                agb_bool(&out, "ahb.image.importable",
+                         (ip->externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) ? VK_TRUE : VK_FALSE);
+                agb_bool(&out, "ahb.image.exportable",
+                         (ip->externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) ? VK_TRUE : VK_FALSE);
+            } else {
+                agb_line(&out, "ahb.image.queryError=%d", (int) irc);
+            }
+        }
+    }
+
+    // ---- external semaphore / fence (opaque fd) ---------------------------
+    if (features2_available) {
         PFN_vkGetPhysicalDeviceExternalSemaphoreProperties pfn_sem =
                 (PFN_vkGetPhysicalDeviceExternalSemaphoreProperties) vkGetInstanceProcAddr(
                         instance, "vkGetPhysicalDeviceExternalSemaphoreProperties");
@@ -595,6 +735,32 @@ Java_com_harvey_pcruntimeparaandroid_data_graphics_AgbVulkanProfiler_runNative(
             pfn_sem(device, &info, &semProps);
             agb_line(&out, "sync.semaphoreFdHandles=0x%08X", (unsigned) semProps.compatibleHandleTypes);
             agb_line(&out, "sync.semaphoreFdFeatures=0x%08X", (unsigned) semProps.externalSemaphoreFeatures);
+            agb_bool(&out, "cap.externalSemaphoreFd",
+                     (semProps.externalSemaphoreFeatures &
+                      VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT) ? VK_TRUE : VK_FALSE);
+        }
+
+        PFN_vkGetPhysicalDeviceExternalFenceProperties pfn_fence =
+                (PFN_vkGetPhysicalDeviceExternalFenceProperties) vkGetInstanceProcAddr(
+                        instance, "vkGetPhysicalDeviceExternalFenceProperties");
+        if (!pfn_fence) {
+            pfn_fence = (PFN_vkGetPhysicalDeviceExternalFenceProperties) vkGetInstanceProcAddr(
+                    instance, "vkGetPhysicalDeviceExternalFencePropertiesKHR");
+        }
+        if (pfn_fence) {
+            VkPhysicalDeviceExternalFenceInfo info;
+            memset(&info, 0, sizeof(info));
+            info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_FENCE_INFO;
+            info.handleType = VK_EXTERNAL_FENCE_HANDLE_TYPE_OPAQUE_FD_BIT;
+            VkExternalFenceProperties fenceProps;
+            memset(&fenceProps, 0, sizeof(fenceProps));
+            fenceProps.sType = VK_STRUCTURE_TYPE_EXTERNAL_FENCE_PROPERTIES;
+            pfn_fence(device, &info, &fenceProps);
+            agb_line(&out, "sync.fenceFdHandles=0x%08X", (unsigned) fenceProps.compatibleHandleTypes);
+            agb_line(&out, "sync.fenceFdFeatures=0x%08X", (unsigned) fenceProps.externalFenceFeatures);
+            agb_bool(&out, "cap.externalFenceFd",
+                     (fenceProps.externalFenceFeatures &
+                      VK_EXTERNAL_FENCE_FEATURE_IMPORTABLE_BIT) ? VK_TRUE : VK_FALSE);
         }
     }
 

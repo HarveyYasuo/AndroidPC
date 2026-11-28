@@ -59,9 +59,8 @@ data class GpuCapabilityProfile(
         if (feature("storageBuffer16BitAccess")) add("FP16 storage")
         if (feature("shaderInt16")) add("INT16 shaders")
         if (feature("computeFullSubgroups")) add("full subgroups")
-        if (capability("ahardwarebuffer")) add("AHardwareBuffer")
-        if (capability("externalMemoryFd")) add("external memory (fd)")
-        if (capability("externalSemaphoreFd")) add("external semaphore (fd)")
+        if (capability("ahardwarebuffer")) add("AHardwareBuffer (importación de buffers verificada)")
+        if (capability("externalSemaphoreFd")) add("external semaphore (fd, verificado)")
         if (feature("graphicsPipelineLibrary")) add("graphics pipeline library")
     }
 
@@ -164,6 +163,11 @@ data class AhbCapability(
     val dedicatedOnly: Boolean = false,
     val compatibleHandles: Long = 0,
     val features: Long = 0,
+    /** Buffer and image external properties are separate driver queries. */
+    val imageImportable: Boolean = false,
+    val imageExportable: Boolean = false,
+    val imageCompatibleHandles: Long = 0,
+    val imageFeatures: Long = 0,
 )
 
 /**

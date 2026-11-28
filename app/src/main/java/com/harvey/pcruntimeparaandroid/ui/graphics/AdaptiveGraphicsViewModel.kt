@@ -33,6 +33,7 @@ data class AdaptiveGraphicsUi(
 
 class AdaptiveGraphicsViewModel(
     private val repository: AdaptiveGraphicsRepository,
+    private val appContext: android.content.Context,
 ) : ViewModel() {
 
     private val _ui = MutableStateFlow(AdaptiveGraphicsUi())
@@ -142,6 +143,25 @@ class AdaptiveGraphicsViewModel(
         }
     }
 
+    /** Starts the AGB host and renders one frame through the real wire protocol. */
+    fun testBridge() {
+        if (_ui.value.busy) return
+        viewModelScope.launch {
+            _ui.update { it.copy(busy = true, message = null) }
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    com.harvey.pcruntimeparaandroid.data.graphics.AgbTestRunner.run(appContext)
+                }
+                android.util.Log.i("AndroidPC-AGB", "[AGB] puente: $result")
+                _ui.update { it.copy(busy = false, message = result) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _ui.update { it.copy(busy = false, message = "Puente fallido: ${error.javaClass.simpleName}") }
+            }
+        }
+    }
+
     fun restoreStable() {
         val state = _ui.value
         if (state.profile == null && state.staleReasons == null) {
@@ -171,7 +191,7 @@ class AdaptiveGraphicsViewModel(
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as PCLauncherApplication
-                AdaptiveGraphicsViewModel(app.container.adaptiveGraphicsRepository)
+                AdaptiveGraphicsViewModel(app.container.adaptiveGraphicsRepository, app)
             }
         }
     }

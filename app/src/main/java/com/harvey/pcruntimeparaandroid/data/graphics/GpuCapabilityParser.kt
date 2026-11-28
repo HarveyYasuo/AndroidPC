@@ -108,13 +108,20 @@ object GpuCapabilityParser {
             )
         }
 
-        val ahb = if (fields.containsKey("ahb.features") || pseudo["ahardwarebuffer"] == true) {
+        // ahb.buffer.* is the verified buffer query; ahb.* is kept as a
+        // fallback for profiles captured before the buffer/image split.
+        val ahbFeatures = fields["ahb.buffer.features"] ?: fields["ahb.features"]
+        val ahb = if (ahbFeatures != null || pseudo["ahardwarebuffer"] == true) {
             AhbCapability(
-                importable = fields["ahb.importable"] == "1",
-                exportable = fields["ahb.exportable"] == "1",
-                dedicatedOnly = fields["ahb.dedicatedOnly"] == "1",
-                compatibleHandles = parseNumber(fields["ahb.compatibleHandles"]) ?: 0L,
-                features = parseNumber(fields["ahb.features"]) ?: 0L,
+                importable = (fields["ahb.buffer.importable"] ?: fields["ahb.importable"]) == "1",
+                exportable = (fields["ahb.buffer.exportable"] ?: fields["ahb.exportable"]) == "1",
+                dedicatedOnly = (fields["ahb.buffer.dedicatedOnly"] ?: fields["ahb.dedicatedOnly"]) == "1",
+                compatibleHandles = parseNumber(fields["ahb.buffer.compatibleHandles"] ?: fields["ahb.compatibleHandles"]) ?: 0L,
+                features = parseNumber(ahbFeatures) ?: 0L,
+                imageImportable = fields["ahb.image.importable"] == "1",
+                imageExportable = fields["ahb.image.exportable"] == "1",
+                imageCompatibleHandles = parseNumber(fields["ahb.image.compatibleHandles"]) ?: 0L,
+                imageFeatures = parseNumber(fields["ahb.image.features"]) ?: 0L,
             )
         } else null
 

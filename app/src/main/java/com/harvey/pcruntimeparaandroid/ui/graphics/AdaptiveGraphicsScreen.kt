@@ -105,6 +105,11 @@ fun AdaptiveGraphicsScreen(
                     Text("Restaurar")
                 }
             }
+            OutlinedButton(
+                onClick = viewModel::testBridge,
+                enabled = !state.busy && profile != null,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Probar puente AGB (frame real)") }
 
             if (state.busy) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

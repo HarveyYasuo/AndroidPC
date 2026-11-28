@@ -71,24 +71,29 @@ object AdaptiveGraphicsRouter {
         }
 
         val notes = mutableListOf<String>()
+        notes += "Android Vulkan Profiles oficiales: integración pendiente; todavía no clasifican rutas."
         val hasGraphicsQueue = profile.queues.any { it.graphics }
         val hasComputeQueue = profile.queues.any { it.compute }
 
         // ---- AGB native host bridge --------------------------------------
+        // Only a verified importability answer counts here: an advertised
+        // extension or a declared fd handle type does not prove the transport.
         val agbBlockers = mutableListOf<String>()
         if (!profile.supportsAtLeast(1, 1)) agbBlockers += "requiere Vulkan 1.1 (tiene ${profile.device.apiVersion})"
         if (!hasGraphicsQueue) agbBlockers += "sin cola gráfica"
-        val externalMemory = profile.capability("ahardwarebuffer") || profile.capability("externalMemoryFd")
-        if (!externalMemory) agbBlockers += "sin memoria externa (AHardwareBuffer o fd)"
+        val ahbVerified = profile.ahb?.importable == true
+        if (!ahbVerified) agbBlockers += "AHardwareBuffer sin importación de buffers verificada"
         val externalSync = profile.feature("timelineSemaphore") || profile.capability("externalSemaphoreFd")
         if (!externalSync) agbBlockers += "sin semáforos externos ni timeline semaphores"
-        if (profile.capability("ahardwarebuffer") && profile.ahb?.importable != true) {
-            agbBlockers += "AHardwareBuffer anunciado pero no importable"
-        }
         val agbEvidence = buildList {
             add("Vulkan ${profile.device.apiVersion} · ${profile.device.name}")
-            profile.ahb?.takeIf { it.importable }?.let { add("AHardwareBuffer importable (handles 0x%08X)".format(it.compatibleHandles)) }
-            if (profile.capability("externalSemaphoreFd")) add("semáforo opaco por fd")
+            profile.ahb?.takeIf { it.importable }?.let {
+                add("AHardwareBuffer importable verificado (buffers 0x%08X)".format(it.compatibleHandles))
+            }
+            profile.ahb?.takeIf { it.imageImportable }?.let {
+                add("AHardwareBuffer importable verificado (imágenes 0x%08X)".format(it.imageCompatibleHandles))
+            }
+            if (profile.capability("externalSemaphoreFd")) add("semáforo opaco por fd verificado")
             if (profile.feature("timelineSemaphore")) add("timeline semaphores")
             if (profile.feature("dynamicRendering")) add("dynamic rendering")
             if (hasComputeQueue) add("cola de cómputo separada disponible")
@@ -143,6 +148,7 @@ object AdaptiveGraphicsRouter {
             },
             evidence = buildList {
                 add("${profile.vendor.label} · ${profile.family.label}")
+                add("compatibilidad por arquitectura; pendiente de prueba física en este equipo")
                 add("driver ${profile.device.driverVersion}")
                 profile.formats["ASTC_8x8_UNORM_BLOCK"]?.let { add(if (it) "ASTC nativo" else "sin ASTC nativo") }
             },
@@ -170,6 +176,7 @@ object AdaptiveGraphicsRouter {
             } else "No aplicable a esta GPU",
             evidence = buildList {
                 add("${profile.vendor.label} · ${profile.family.label}")
+                add("compatibilidad por arquitectura; pendiente de prueba física en este equipo")
                 if (profile.feature("textureCompressionASTC_LDR")) add("ASTC nativo")
                 if (profile.feature("shaderFloat16")) add("FP16")
             },
