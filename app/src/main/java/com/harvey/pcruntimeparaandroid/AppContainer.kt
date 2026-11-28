@@ -42,6 +42,17 @@ class AppContainer(context: Context) {
         SettingsRepository(context)
     }
 
+    /** AGB - perfiles persistentes de capacidades graficas y rutas candidatas. */
+    val adaptiveGraphicsRepository: com.harvey.pcruntimeparaandroid.data.graphics.AdaptiveGraphicsRepository by lazy {
+        com.harvey.pcruntimeparaandroid.data.graphics.AdaptiveGraphicsRepository(
+            com.harvey.pcruntimeparaandroid.data.graphics.GraphicsCapabilityStore(
+                context,
+                runtimeId = "prort+wine+box64:" + BuildConfig.VERSION_NAME,
+                backendId = "android-vulkan-native",
+            ),
+        )
+    }
+
     val compatibilityRepository: CompatibilityRepository by lazy {
         CompatibilityRepository(database.compatibilityDao())
     }

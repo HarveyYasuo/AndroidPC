@@ -462,6 +462,7 @@ private fun SettingsHost(onExit: () -> Unit, onWineTest: () -> Unit) {
             5 -> CompatibilityScreen(onBack = { section = 0 })
             6 -> SettingsScreen(onBack = { section = 0 })
             7 -> com.harvey.pcruntimeparaandroid.ui.files.FileManagerScreen(onBack = { section = 0 })
+            8 -> com.harvey.pcruntimeparaandroid.ui.graphics.AdaptiveGraphicsScreen(onBack = { section = 0 })
         }
     }
 }
@@ -477,6 +478,11 @@ private fun SettingsMenu(onOpen: (Int) -> Unit, onWineTest: () -> Unit) {
     ) {
         MenuRow(Icons.Rounded.FolderOpen, "Archivos y almacenamiento", "Importar, mover, exportar y eliminar carpetas internas") { onOpen(7) }
         MenuRow(Icons.Rounded.Memory, "Motores (DXVK / VKD3D)", "Descargar y gestionar motores gráficos") { onOpen(2) }
+        MenuRow(
+            Icons.Rounded.Tune,
+            "Motor gráfico adaptativo",
+            "Capacidades Vulkan, rutas y calibración de la GPU",
+        ) { onOpen(8) }
         MenuRow(Icons.Rounded.Refresh, "Actualizaciones", "Manifiesto remoto y plugins") { onOpen(3) }
         MenuRow(Icons.Rounded.Extension, "Plugins", "FPS, traductor, grabador, mods e IA") { onOpen(4) }
         MenuRow(Icons.Rounded.Shop, "Descubre juegos para PC", "Abre en Google Play la app de biblioteca de juegos") {
