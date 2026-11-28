@@ -88,7 +88,7 @@ hito; si algo no está probado en hardware físico, se dice explícitamente.
 
 | Commit | Contenido |
 |---|---|
-| _(este hito)_ | Perfilador AGB nativo + parser + persistencia + router + UI + tests + evidencia física |
+| `ff00981` | Perfilador AGB nativo + parser + persistencia + router + UI + tests + evidencia física |
 
 ---
 
