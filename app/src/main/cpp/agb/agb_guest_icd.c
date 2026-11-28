@@ -37,6 +37,15 @@ extern void *malloc(size_t size);
 extern void free(void *ptr);
 extern char *getenv(const char *name);
 extern long write(int fd, const void *buf, unsigned long len);
+extern int snprintf(char *str, size_t size, const char *format, ...);
+
+/* glibc's gettimeofday, declared here because the NDK sysroot headers are
+   Bionic and cannot be included in this aarch64-linux-gnu build. */
+struct agb_timeval {
+    long tv_sec;
+    long tv_usec;
+};
+extern int gettimeofday(struct agb_timeval *tv, void *tz);
 
 #define AGB_ICD_MAGIC 0x41474249u /* "AGBI" */
 #define AGB_ICD_SHADER_OFFSET (64u * 1024u)
@@ -59,6 +68,13 @@ static VkPhysicalDevice g_physical;
 
 static void icd_log(const char *text) {
     if (g_instance && g_instance->client.log) agb_log(&g_instance->client, text);
+}
+
+/* Monotonic-enough nanoseconds for the present cost counters (glibc guest). */
+static uint64_t agb_now_ns(void) {
+    struct agb_timeval tv;
+    if (gettimeofday(&tv, NULL) != 0) return 0;
+    return (uint64_t) tv.tv_sec * 1000000000ull + (uint64_t) tv.tv_usec * 1000ull;
 }
 
 /* BC formats are virtual sampled textures here: the bridge decodes them into
@@ -145,6 +161,13 @@ typedef struct agb_icd_swapchain {
     unsigned long window;
     unsigned char *pixels; /* W*H*4, both XPutImage source and download target */
     uint32_t next;
+    /* Measured present cost, logged when the swapchain is destroyed. */
+    uint64_t frames;
+    uint64_t wait_ns;
+    uint64_t blit_ns;
+    uint64_t download_ns;
+    uint64_t xput_ns;
+    uint64_t present_bytes;
 } agb_icd_swapchain;
 
 typedef struct agb_icd_device {
@@ -2510,6 +2533,20 @@ VKAPI_ATTR void VKAPI_CALL vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR
     agb_icd_swapchain *sc = (agb_icd_swapchain *) swapchain;
     (void) pAllocator;
     if (!sc || sc->magic != AGB_ICD_MAGIC) return;
+    if (sc->frames) {
+        char line[256];
+        uint64_t n = sc->frames;
+        snprintf(line, sizeof(line),
+                 "[agb-wsi] present stats: frames=%llu bytes=%llu wait_ms=%llu "
+                 "blit_ms=%llu download_ms=%llu xput_ms=%llu",
+                 (unsigned long long) n,
+                 (unsigned long long) sc->present_bytes,
+                 (unsigned long long) (sc->wait_ns / 1000000ull),
+                 (unsigned long long) (sc->blit_ns / 1000000ull),
+                 (unsigned long long) (sc->download_ns / 1000000ull),
+                 (unsigned long long) (sc->xput_ns / 1000000ull));
+        icd_log(line);
+    }
     for (uint32_t i = 0; i < AGB_WSI_MAX_IMAGES; ++i) {
         if (sc->image_memory[i]) vkFreeMemory(device, sc->image_memory[i], NULL);
         if (sc->images[i]) vkDestroyImage(device, sc->images[i], NULL);
@@ -2568,6 +2605,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(VkDevice device, VkSwapchai
 VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pInfo) {
     agb_icd_swapchain *sc;
     uint32_t index;
+    uint64_t t_wait, t_blit, t_download, t_xput;
     VkImageMemoryBarrier barrier;
     VkBufferImageCopy region;
     VkCommandBufferBeginInfo begin;
@@ -2585,8 +2623,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresentI
 
     /* The frame's commands were submitted to this queue (or a queue of the same
        device): serialise before reading the image back. */
+    t_wait = agb_now_ns();
     rc = vkQueueWaitIdle(queue);
+    sc->wait_ns += agb_now_ns() - t_wait;
     if (rc != VK_SUCCESS) return rc;
+    t_blit = agb_now_ns();
     rc = vkResetCommandBuffer(sc->cmd, 0);
     if (rc != VK_SUCCESS) return rc;
     memset(&begin, 0, sizeof(begin));
@@ -2645,13 +2686,17 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresentI
     if (rc == VK_SUCCESS) rc = vkWaitForFences(g_device_token, 1, &fence, VK_TRUE, 5000000000ull);
     vkDestroyFence(g_device_token, fence, NULL);
     if (rc != VK_SUCCESS) return rc;
+    sc->blit_ns += agb_now_ns() - t_blit;
 
     /* Pull the frame into the X11 buffer and blit it into the window. */
+    t_download = agb_now_ns();
     rc = (VkResult) agb_download(&g_instance->client,
                                  ((agb_icd_object *) sc->readback_memory)->host_id, 0,
                                  sc->pixels,
                                  (uint64_t) sc->width * sc->height * 4u);
+    sc->download_ns += agb_now_ns() - t_download;
     if (rc != VK_SUCCESS) return rc;
+    t_xput = agb_now_ns();
     wsi_lock();
     if (sc->x11_display && sc->x11_gc && sc->x11_image) {
         XPutImage((Display *) sc->x11_display, (Drawable) sc->window, (GC) sc->x11_gc,
@@ -2659,6 +2704,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresentI
         XFlush((Display *) sc->x11_display);
     }
     wsi_unlock();
+    sc->xput_ns += agb_now_ns() - t_xput;
+    sc->frames += 1;
+    sc->present_bytes += (uint64_t) sc->width * sc->height * 4u;
     return VK_SUCCESS;
 }
 

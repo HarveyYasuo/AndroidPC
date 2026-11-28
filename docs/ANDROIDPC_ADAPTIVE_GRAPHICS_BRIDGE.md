@@ -433,6 +433,49 @@ create-image 16x16 fmt=143->97 mips=3
 
 ---
 
+## 3 septies. Hito 4: costes reales medidos
+
+La instrumentación cuenta, por sesión de cliente, peticiones y bytes de socket, bytes de memoria
+compartida, llamadas por operación, bloques/bytes/tiempo de decodificación BC y memoria de
+staging viva; el invitado mide además el coste de presentar (espera de cola, copia GPU,
+`agb_download` y `XPutImage`). El resumen se emite al desconectar el invitado y al destruir la
+swapchain. No se declara ninguna mejora sin estas cifras.
+
+Triángulo Bionic 128x128 (autoprueba de la app):
+
+```
+stats: req=50 sock_in=2856 sock_out=3520 shm_in=60 shm_out=65536
+stats ops: image=1 shader=2 pipe=1 draw=1 submit=1 waitfence=1 qidle=0 didle=0 write=1 read=1 b2i=0
+```
+
+WSI real, 3 frames de 160x160 presentados en X11:
+
+```
+stats: req=103 sock_in=6584 sock_out=7884 shm_in=0 shm_out=307200
+stats ops: image=3 shader=0 pipe=0 draw=0 submit=6 waitfence=6 qidle=3 didle=1 write=0 read=3 b2i=0
+[agb-wsi] present stats: frames=3 bytes=307200 wait_ms=0 blit_ms=6 download_ms=1 xput_ms=1
+```
+
+`shm_out=307200` son exactamente 3 × 160×160×4: cada frame cuesta una lectura completa, sin
+trucos de compresión. La copia GPU + fence domina (~2 ms por frame de 160x160 en este equipo);
+`agb_download` y `XPutImage` suman ~0,7 ms por frame. Es el coste del present actual, que se
+conserva como referencia.
+
+Demo BC (7 texturas 16x16 con 3 mips, subida y muestreo de mip 0/1):
+
+```
+stats: req=517 sock_in=38232 sock_out=31080 shm_in=919584 shm_out=919584
+stats ops: image=8 shader=2 pipe=1 draw=14 submit=14 waitfence=14 qidle=0 didle=1 write=23 read=23 b2i=42
+stats bc: blocks=294 src=4032 dst=18144 us=998 staging_live=0 staging_peak_bufs=42 staging_bytes=18144
+```
+
+294 bloques BC (4.032 B comprimidos) se expanden a 18.144 B en **998 µs** en total, con 42
+staging buffers vivos en el pico y liberados en `vkDeviceWaitIdle`. A este tamaño el decodificador
+no es el cuello de botella; el coste real de DXVK vendrá de texturas mayores y de cuántas copias
+lleguen antes de un idle, que es justo lo que el contador `staging_peak_bufs` vigila.
+
+---
+
 ## 4. Commits
 
 | Commit | Contenido |

@@ -22,6 +22,7 @@
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "agb_host.h"
@@ -67,6 +68,73 @@ typedef struct agb_vk_state {
 static agb_vk_state g_vk;
 static int g_vk_ready = 0;
 static agb_acv_report g_acv;
+
+/* ------------------------------------------------------------ cost counters --
+ *
+ * Real measured cost per client session: wire bytes, shared-memory bytes,
+ * per-operation calls, BC decode output and the staging memory it pins. The
+ * numbers are logged when the guest disconnects, so no claim about cost is
+ * made without evidence from a real run.
+ */
+typedef struct agb_stats {
+    uint64_t requests;
+    uint64_t ops[AGB_OP_LAST];
+    uint64_t sock_in;
+    uint64_t sock_out;
+    uint64_t shm_in;
+    uint64_t shm_out;
+    uint64_t bc_blocks;
+    uint64_t bc_src_bytes;
+    uint64_t bc_dst_bytes;
+    uint64_t bc_ns;
+    uint64_t staging_live;
+    uint64_t staging_peak;
+    uint64_t staging_bytes;
+} agb_stats;
+
+static agb_stats g_stats;
+
+static uint64_t mono_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t) ts.tv_sec * 1000000000ull + (uint64_t) ts.tv_nsec;
+}
+
+static void stats_reset(void) {
+    memset(&g_stats, 0, sizeof(g_stats));
+}
+
+static void stats_log(void) {
+    if (!g_stats.requests) return;
+    LOGI("stats: req=%llu sock_in=%llu sock_out=%llu shm_in=%llu shm_out=%llu",
+         (unsigned long long) g_stats.requests,
+         (unsigned long long) g_stats.sock_in,
+         (unsigned long long) g_stats.sock_out,
+         (unsigned long long) g_stats.shm_in,
+         (unsigned long long) g_stats.shm_out);
+    LOGI("stats ops: image=%llu shader=%llu pipe=%llu draw=%llu submit=%llu "
+         "waitfence=%llu qidle=%llu didle=%llu write=%llu read=%llu b2i=%llu",
+         (unsigned long long) g_stats.ops[AGB_OP_CREATE_IMAGE],
+         (unsigned long long) g_stats.ops[AGB_OP_CREATE_SHADER],
+         (unsigned long long) g_stats.ops[AGB_OP_CREATE_PIPELINE],
+         (unsigned long long) g_stats.ops[AGB_OP_CMD_DRAW],
+         (unsigned long long) g_stats.ops[AGB_OP_QUEUE_SUBMIT],
+         (unsigned long long) g_stats.ops[AGB_OP_WAIT_FENCE],
+         (unsigned long long) g_stats.ops[AGB_OP_QUEUE_WAIT_IDLE],
+         (unsigned long long) g_stats.ops[AGB_OP_DEVICE_WAIT_IDLE],
+         (unsigned long long) g_stats.ops[AGB_OP_WRITE_MEMORY],
+         (unsigned long long) g_stats.ops[AGB_OP_READ_MEMORY],
+         (unsigned long long) g_stats.ops[AGB_OP_CMD_COPY_BUFFER_TO_IMAGE]);
+    LOGI("stats bc: blocks=%llu src=%llu dst=%llu us=%llu staging_live=%llu "
+         "staging_peak_bufs=%llu staging_bytes=%llu",
+         (unsigned long long) g_stats.bc_blocks,
+         (unsigned long long) g_stats.bc_src_bytes,
+         (unsigned long long) g_stats.bc_dst_bytes,
+         (unsigned long long) (g_stats.bc_ns / 1000ull),
+         (unsigned long long) g_stats.staging_live,
+         (unsigned long long) g_stats.staging_peak,
+         (unsigned long long) g_stats.staging_bytes);
+}
 
 static agb_obj *g_objects = NULL;
 static uint32_t g_object_count = 0;
@@ -135,6 +203,7 @@ static void object_remove(uint64_t id, uint32_t kind) {
 typedef struct agb_pending_upload {
     VkBuffer buffer;
     VkDeviceMemory memory;
+    uint64_t size;
     struct agb_pending_upload *next;
 } agb_pending_upload;
 
@@ -204,13 +273,19 @@ static int staging_create(VkDeviceSize size, VkBuffer *buffer, VkDeviceMemory *m
     return AGB_OK;
 }
 
-static void pending_upload_add(VkBuffer buffer, VkDeviceMemory memory) {
+static void pending_upload_add(VkBuffer buffer, VkDeviceMemory memory, uint64_t size) {
     agb_pending_upload *entry = (agb_pending_upload *) malloc(sizeof(*entry));
     if (!entry) return;
     entry->buffer = buffer;
     entry->memory = memory;
+    entry->size = size;
     entry->next = g_pending_uploads;
     g_pending_uploads = entry;
+    g_stats.staging_live += 1;
+    g_stats.staging_bytes += size;
+    if (g_stats.staging_live > g_stats.staging_peak) {
+        g_stats.staging_peak = g_stats.staging_live;
+    }
 }
 
 static void pending_upload_release(void) {
@@ -219,6 +294,7 @@ static void pending_upload_release(void) {
         g_pending_uploads = entry->next;
         vkDestroyBuffer(g_vk.device, entry->buffer, NULL);
         vkFreeMemory(g_vk.device, entry->memory, NULL);
+        if (g_stats.staging_live) g_stats.staging_live -= 1;
         free(entry);
     }
 }
@@ -555,6 +631,7 @@ static int send_all(int fd, const void *buf, size_t len) {
     while (len) {
         ssize_t n = send(fd, p, len, 0);
         if (n <= 0) return -1;
+        g_stats.sock_out += (uint64_t) n;
         p += n;
         len -= (size_t) n;
     }
@@ -566,6 +643,7 @@ static int recv_all(int fd, void *buf, size_t len) {
     while (len) {
         ssize_t n = recv(fd, p, len, 0);
         if (n <= 0) return -1;
+        g_stats.sock_in += (uint64_t) n;
         p += n;
         len -= (size_t) n;
     }
@@ -637,6 +715,8 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
         rep->status = AGB_ERR_PROTOCOL;
         return;
     }
+    g_stats.requests += 1;
+    g_stats.ops[req->op] += 1;
     memset(payload, 0, sizeof(payload));
     if (req->len) {
         if (req->len > AGB_MAX_PAYLOAD || recv_all(fd, payload, req->len) != 0) {
@@ -1747,6 +1827,7 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
                 rep->status = AGB_ERR_RANGE;
                 return;
             }
+            g_stats.shm_in += size;
             rep->status = ensure_mapped(memory, offset + size);
             if (rep->status != AGB_OK) return;
             memcpy((uint8_t *) memory->map + offset, (const uint8_t *) shm + shm_offset, size);
@@ -1772,6 +1853,7 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
                 rep->status = AGB_ERR_RANGE;
                 return;
             }
+            g_stats.shm_out += size;
             rep->status = ensure_mapped(memory, offset + size);
             if (rep->status != AGB_OK) return;
             if (!(memory->flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
@@ -2198,14 +2280,21 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
                     return;
                 }
                 src = (const uint8_t *) memory->map + buffer->memory_offset + req->d;
-                if (agb_bc_decode_image(&plan, (VkFormat) image->orig_format, src,
-                                        b->width, b->height, staging_map,
-                                        b->width * plan.bpp) != 0) {
-                    vkDestroyBuffer(g_vk.device, staging, NULL);
-                    vkFreeMemory(g_vk.device, staging_memory, NULL);
-                    rep->status = AGB_ERR_RANGE;
-                    return;
+                {
+                    uint64_t bc_start = mono_ns();
+                    if (agb_bc_decode_image(&plan, (VkFormat) image->orig_format, src,
+                                            b->width, b->height, staging_map,
+                                            b->width * plan.bpp) != 0) {
+                        vkDestroyBuffer(g_vk.device, staging, NULL);
+                        vkFreeMemory(g_vk.device, staging_memory, NULL);
+                        rep->status = AGB_ERR_RANGE;
+                        return;
+                    }
+                    g_stats.bc_ns += mono_ns() - bc_start;
                 }
+                g_stats.bc_blocks += (uint64_t) (b->width / 4u) * (b->height / 4u);
+                g_stats.bc_src_bytes += src_bytes;
+                g_stats.bc_dst_bytes += dst_bytes;
                 memset(&region, 0, sizeof(region));
                 region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
                 region.imageSubresource.mipLevel = b->mip_level;
@@ -2219,7 +2308,7 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
                 vkCmdCopyBufferToImage((VkCommandBuffer) cmd->ptr, staging,
                                        (VkImage) image->ptr,
                                        (VkImageLayout) b->image_layout, 1, &region);
-                pending_upload_add(staging, staging_memory);
+                pending_upload_add(staging, staging_memory, dst_bytes);
                 LOGI("bc-decode fmt=%d->%d mip=%u %ux%u src=%llu bytes",
                      (int) image->orig_format, (int) image->target_format,
                      b->mip_level, b->width, b->height,
@@ -2472,6 +2561,7 @@ static void serve_client(int fd) {
         close(fd);
         return;
     }
+    stats_reset();
     LOGI("guest connected");
 
     for (;;) {
@@ -2483,6 +2573,7 @@ static void serve_client(int fd) {
         if (send_reply(fd, &rep, reply_payload) != 0) break;
     }
 
+    stats_log();
     LOGI("guest disconnected");
     munmap(shm, AGB_SHM_SIZE);
     close(shm_fd);

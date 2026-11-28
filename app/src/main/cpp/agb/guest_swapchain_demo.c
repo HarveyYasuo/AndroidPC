@@ -460,6 +460,10 @@ int main(void) {
     }
 
     vkDeviceWaitIdle(device);
+    vkDestroySwapchainKHR(device, swapchain, NULL);
+    if (surface) vkDestroySurfaceKHR(instance, surface, NULL);
+    vkDestroyDevice(device, NULL);
+    vkDestroyInstance(instance, NULL);
     printf("[agb-wsi] OK\n");
     return 0;
 }
