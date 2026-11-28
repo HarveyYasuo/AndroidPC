@@ -529,50 +529,104 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
         }
 
         case AGB_OP_CREATE_RENDER_PASS: {
-            VkAttachmentDescription attachment;
-            memset(&attachment, 0, sizeof(attachment));
-            attachment.format = (VkFormat) req->a;
-            attachment.samples = VK_SAMPLE_COUNT_1_BIT;
-            attachment.loadOp = (VkAttachmentLoadOp) req->b;
-            attachment.storeOp = (VkAttachmentStoreOp) req->c;
-            attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-            attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-            attachment.initialLayout = (VkImageLayout) req->d;
-            attachment.finalLayout = (VkImageLayout) req->e;
-
-            VkAttachmentReference reference;
-            memset(&reference, 0, sizeof(reference));
-            reference.attachment = 0;
-            reference.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            if (req->len == 0) {
+                /* Legacy fixed-field form: one colour attachment, no dependency. */
+                VkAttachmentDescription attachment;
+                memset(&attachment, 0, sizeof(attachment));
+                attachment.format = (VkFormat) req->a;
+                attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+                attachment.loadOp = (VkAttachmentLoadOp) req->b;
+                attachment.storeOp = (VkAttachmentStoreOp) req->c;
+                attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+                attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+                attachment.initialLayout = (VkImageLayout) req->d;
+                attachment.finalLayout = (VkImageLayout) req->e;
+                VkAttachmentReference reference;
+                memset(&reference, 0, sizeof(reference));
+                reference.attachment = 0;
+                reference.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                VkSubpassDescription subpass;
+                memset(&subpass, 0, sizeof(subpass));
+                subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+                subpass.colorAttachmentCount = 1;
+                subpass.pColorAttachments = &reference;
+                VkRenderPassCreateInfo info;
+                memset(&info, 0, sizeof(info));
+                info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+                info.attachmentCount = 1;
+                info.pAttachments = &attachment;
+                info.subpassCount = 1;
+                info.pSubpasses = &subpass;
+                VkRenderPass pass = VK_NULL_HANDLE;
+                rep->status = (int32_t) vkCreateRenderPass(g_vk.device, &info, NULL, &pass);
+                LOGI("create-render-pass (legacy) format=%d rc=%d", (int) req->a, rep->status);
+                if (rep->status == VK_SUCCESS) rep->a = object_add(AGB_OBJ_RENDER_PASS, pass);
+                return;
+            }
+            if (req->len != sizeof(agb_render_pass_blob)) { rep->status = AGB_ERR_RANGE; return; }
+            const agb_render_pass_blob *b = (const agb_render_pass_blob *) body;
+            if (b->attachment_count < 1 || b->attachment_count > AGB_MAX_ATTACHMENTS ||
+                b->color_count < 1 || b->color_count > AGB_MAX_ATTACHMENTS ||
+                b->dependency_count > AGB_MAX_ATTACHMENTS) {
+                rep->status = AGB_ERR_RANGE;
+                return;
+            }
+            VkAttachmentDescription attachments[AGB_MAX_ATTACHMENTS];
+            memset(attachments, 0, sizeof(attachments));
+            for (uint32_t i = 0; i < b->attachment_count; ++i) {
+                attachments[i].format = (VkFormat) b->attachments[i].format;
+                attachments[i].samples = (VkSampleCountFlagBits) b->attachments[i].samples;
+                attachments[i].loadOp = (VkAttachmentLoadOp) b->attachments[i].load_op;
+                attachments[i].storeOp = (VkAttachmentStoreOp) b->attachments[i].store_op;
+                attachments[i].stencilLoadOp = (VkAttachmentLoadOp) b->attachments[i].stencil_load_op;
+                attachments[i].stencilStoreOp = (VkAttachmentStoreOp) b->attachments[i].stencil_store_op;
+                attachments[i].initialLayout = (VkImageLayout) b->attachments[i].initial_layout;
+                attachments[i].finalLayout = (VkImageLayout) b->attachments[i].final_layout;
+            }
+            VkAttachmentReference colors[AGB_MAX_ATTACHMENTS];
+            memset(colors, 0, sizeof(colors));
+            for (uint32_t i = 0; i < b->color_count; ++i) {
+                colors[i].attachment = (uint32_t) b->color_refs[i];
+                colors[i].layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            }
+            VkAttachmentReference depth;
+            memset(&depth, 0, sizeof(depth));
+            depth.attachment = VK_ATTACHMENT_UNUSED;
+            depth.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            if (b->depth_ref >= 0) depth.attachment = (uint32_t) b->depth_ref;
 
             VkSubpassDescription subpass;
             memset(&subpass, 0, sizeof(subpass));
             subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-            subpass.colorAttachmentCount = 1;
-            subpass.pColorAttachments = &reference;
+            subpass.colorAttachmentCount = b->color_count;
+            subpass.pColorAttachments = colors;
+            if (b->depth_ref >= 0) subpass.pDepthStencilAttachment = &depth;
 
-            VkSubpassDependency dependency;
-            memset(&dependency, 0, sizeof(dependency));
-            dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
-            dependency.dstSubpass = 0;
-            dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-            dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-            dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            VkSubpassDependency dependencies[AGB_MAX_ATTACHMENTS];
+            memset(dependencies, 0, sizeof(dependencies));
+            for (uint32_t i = 0; i < b->dependency_count; ++i) {
+                dependencies[i].srcSubpass = b->dependencies[i].src_subpass;
+                dependencies[i].dstSubpass = b->dependencies[i].dst_subpass;
+                dependencies[i].srcStageMask = b->dependencies[i].src_stage_mask;
+                dependencies[i].dstStageMask = b->dependencies[i].dst_stage_mask;
+                dependencies[i].srcAccessMask = b->dependencies[i].src_access_mask;
+                dependencies[i].dstAccessMask = b->dependencies[i].dst_access_mask;
+                dependencies[i].dependencyFlags = b->dependencies[i].dependency_flags;
+            }
 
             VkRenderPassCreateInfo info;
             memset(&info, 0, sizeof(info));
             info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-            info.attachmentCount = 1;
-            info.pAttachments = &attachment;
+            info.attachmentCount = b->attachment_count;
+            info.pAttachments = attachments;
             info.subpassCount = 1;
             info.pSubpasses = &subpass;
-            info.dependencyCount = 1;
-            info.pDependencies = &dependency;
+            info.dependencyCount = b->dependency_count;
+            info.pDependencies = b->dependency_count ? dependencies : NULL;
             VkRenderPass pass = VK_NULL_HANDLE;
             rep->status = (int32_t) vkCreateRenderPass(g_vk.device, &info, NULL, &pass);
-            LOGI("create-render-pass fmt=%d load=%d store=%d init=%d final=%d rc=%d",
-                 (int) attachment.format, (int) attachment.loadOp, (int) attachment.storeOp,
-                 (int) attachment.initialLayout, (int) attachment.finalLayout, rep->status);
+            LOGI("create-render-pass attachments=%u colors=%u depth=%d rc=%d",
+                 b->attachment_count, b->color_count, b->depth_ref, rep->status);
             if (rep->status == VK_SUCCESS) rep->a = object_add(AGB_OBJ_RENDER_PASS, pass);
             return;
         }
@@ -603,29 +657,240 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
 
         case AGB_OP_CREATE_FRAMEBUFFER: {
             agb_obj *pass = object_get(req->a, AGB_OBJ_RENDER_PASS);
-            agb_obj *view = object_get(req->b, AGB_OBJ_VIEW);
-            if (!pass || !view) { rep->status = AGB_ERR_STATE; return; }
-            VkImageView attachments[1];
-            attachments[0] = (VkImageView) view->ptr;
+            if (!pass) { rep->status = AGB_ERR_STATE; return; }
+            uint64_t legacy_id = req->b;
+            uint32_t count;
+            const uint64_t *ids;
+            if (req->len == 0) {
+                /* Legacy single-attachment form (Bionic self-test). */
+                count = 1;
+                ids = &legacy_id;
+            } else {
+                count = (uint32_t) req->b;
+                ids = (const uint64_t *) body;
+                if (count < 1 || count > AGB_MAX_ATTACHMENTS ||
+                    req->len != count * sizeof(uint64_t)) {
+                    rep->status = AGB_ERR_RANGE;
+                    return;
+                }
+            }
+            VkImageView views[AGB_MAX_ATTACHMENTS];
+            memset(views, 0, sizeof(views));
+            for (uint32_t i = 0; i < count; ++i) {
+                agb_obj *view = object_get(ids[i], AGB_OBJ_VIEW);
+                if (!view) { rep->status = AGB_ERR_STATE; return; }
+                views[i] = (VkImageView) view->ptr;
+            }
             VkFramebufferCreateInfo info;
             memset(&info, 0, sizeof(info));
             info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
             info.renderPass = (VkRenderPass) pass->ptr;
-            info.attachmentCount = 1;
-            info.pAttachments = attachments;
+            info.attachmentCount = count;
+            info.pAttachments = views;
             info.width = (uint32_t) req->c;
             info.height = (uint32_t) req->d;
             info.layers = 1;
             VkFramebuffer framebuffer = VK_NULL_HANDLE;
             rep->status = (int32_t) vkCreateFramebuffer(g_vk.device, &info, NULL, &framebuffer);
-            LOGI("create-framebuffer pass=%llu view=%llu %ux%u rc=%d",
-                 (unsigned long long) req->a, (unsigned long long) req->b,
+            LOGI("create-framebuffer pass=%llu views=%u %ux%u rc=%d",
+                 (unsigned long long) req->a, count,
                  info.width, info.height, rep->status);
             if (rep->status == VK_SUCCESS) rep->a = object_add(AGB_OBJ_FRAMEBUFFER, framebuffer);
             return;
         }
 
         case AGB_OP_CREATE_PIPELINE: {
+            if (req->len == sizeof(agb_pipeline_blob)) {
+                const agb_pipeline_blob *b = (const agb_pipeline_blob *) body;
+                agb_obj *vs = object_get(b->vs, AGB_OBJ_SHADER);
+                agb_obj *fs = object_get(b->fs, AGB_OBJ_SHADER);
+                agb_obj *pass = object_get(b->render_pass, AGB_OBJ_RENDER_PASS);
+                agb_obj *layout = b->layout ? object_get(b->layout, AGB_OBJ_PIPELINE_LAYOUT) : NULL;
+                if (!vs || !fs || !pass || (b->layout && !layout)) {
+                    rep->status = AGB_ERR_STATE;
+                    return;
+                }
+                if (b->color_attachment_count > AGB_MAX_ATTACHMENTS ||
+                    b->vertex_binding_count > AGB_MAX_VERTEX_BINDINGS ||
+                    b->vertex_attribute_count > AGB_MAX_VERTEX_ATTRIBS ||
+                    b->dynamic_state_count > AGB_MAX_DYNAMIC_STATES ||
+                    b->viewport_count < 1 || b->viewport_count > 8 ||
+                    b->scissor_count < 1 || b->scissor_count > 8) {
+                    rep->status = AGB_ERR_RANGE;
+                    return;
+                }
+
+                VkPipelineShaderStageCreateInfo stages[2];
+                memset(stages, 0, sizeof(stages));
+                stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+                stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+                stages[0].module = (VkShaderModule) vs->ptr;
+                stages[0].pName = "main";
+                stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+                stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+                stages[1].module = (VkShaderModule) fs->ptr;
+                stages[1].pName = "main";
+
+                VkVertexInputBindingDescription bindings[AGB_MAX_VERTEX_BINDINGS];
+                memset(bindings, 0, sizeof(bindings));
+                for (uint32_t i = 0; i < b->vertex_binding_count; ++i) {
+                    bindings[i].binding = b->vertex_bindings[i].binding;
+                    bindings[i].stride = b->vertex_bindings[i].stride;
+                    bindings[i].inputRate = (VkVertexInputRate) b->vertex_bindings[i].input_rate;
+                }
+                VkVertexInputAttributeDescription attributes[AGB_MAX_VERTEX_ATTRIBS];
+                memset(attributes, 0, sizeof(attributes));
+                for (uint32_t i = 0; i < b->vertex_attribute_count; ++i) {
+                    attributes[i].location = b->vertex_attributes[i].location;
+                    attributes[i].binding = b->vertex_attributes[i].reserved;
+                    attributes[i].format = (VkFormat) b->vertex_attributes[i].format;
+                    attributes[i].offset = b->vertex_attributes[i].offset;
+                }
+                VkPipelineVertexInputStateCreateInfo vertex_input;
+                memset(&vertex_input, 0, sizeof(vertex_input));
+                vertex_input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+                vertex_input.vertexBindingDescriptionCount = b->vertex_binding_count;
+                vertex_input.pVertexBindingDescriptions = bindings;
+                vertex_input.vertexAttributeDescriptionCount = b->vertex_attribute_count;
+                vertex_input.pVertexAttributeDescriptions = attributes;
+
+                VkPipelineInputAssemblyStateCreateInfo input_assembly;
+                memset(&input_assembly, 0, sizeof(input_assembly));
+                input_assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+                input_assembly.topology = (VkPrimitiveTopology) b->topology;
+                input_assembly.primitiveRestartEnable =
+                    b->primitive_restart ? VK_TRUE : VK_FALSE;
+
+                VkViewport viewport;
+                memset(&viewport, 0, sizeof(viewport));
+                viewport.width = 1.0f;
+                viewport.height = 1.0f;
+                viewport.maxDepth = 1.0f;
+                VkRect2D scissor;
+                memset(&scissor, 0, sizeof(scissor));
+                scissor.extent.width = 1;
+                scissor.extent.height = 1;
+                VkPipelineViewportStateCreateInfo viewport_state;
+                memset(&viewport_state, 0, sizeof(viewport_state));
+                viewport_state.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+                viewport_state.viewportCount = b->viewport_count;
+                viewport_state.pViewports = &viewport;
+                viewport_state.scissorCount = b->scissor_count;
+                viewport_state.pScissors = &scissor;
+
+                VkPipelineRasterizationStateCreateInfo raster;
+                memset(&raster, 0, sizeof(raster));
+                raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+                raster.depthClampEnable = b->depth_clamp_enable ? VK_TRUE : VK_FALSE;
+                raster.rasterizerDiscardEnable = b->rasterizer_discard ? VK_TRUE : VK_FALSE;
+                raster.polygonMode = (VkPolygonMode) b->polygon_mode;
+                raster.cullMode = (VkCullModeFlags) b->cull_mode;
+                raster.frontFace = (VkFrontFace) b->front_face;
+                raster.depthBiasEnable = b->depth_bias_enable ? VK_TRUE : VK_FALSE;
+                memcpy(&raster.depthBiasConstantFactor, &b->depth_bias_constant_bits, 4);
+                memcpy(&raster.depthBiasSlopeFactor, &b->depth_bias_slope_bits, 4);
+                memcpy(&raster.depthBiasClamp, &b->depth_bias_clamp_bits, 4);
+                memcpy(&raster.lineWidth, &b->line_width_bits, 4);
+
+                VkPipelineMultisampleStateCreateInfo multisample;
+                memset(&multisample, 0, sizeof(multisample));
+                multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+                multisample.rasterizationSamples =
+                    b->rasterization_samples ? (VkSampleCountFlagBits) b->rasterization_samples
+                                             : VK_SAMPLE_COUNT_1_BIT;
+                multisample.sampleShadingEnable = b->sample_shading_enable ? VK_TRUE : VK_FALSE;
+                memcpy(&multisample.minSampleShading, &b->min_sample_shading_bits, 4);
+                multisample.alphaToCoverageEnable = b->alpha_to_coverage_enable ? VK_TRUE : VK_FALSE;
+                multisample.alphaToOneEnable = b->alpha_to_one_enable ? VK_TRUE : VK_FALSE;
+
+                VkPipelineDepthStencilStateCreateInfo depth_stencil;
+                memset(&depth_stencil, 0, sizeof(depth_stencil));
+                depth_stencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+                depth_stencil.depthTestEnable = b->depth_test_enable ? VK_TRUE : VK_FALSE;
+                depth_stencil.depthWriteEnable = b->depth_write_enable ? VK_TRUE : VK_FALSE;
+                depth_stencil.depthCompareOp = (VkCompareOp) b->depth_compare_op;
+                depth_stencil.depthBoundsTestEnable = b->depth_bounds_test_enable ? VK_TRUE : VK_FALSE;
+                depth_stencil.stencilTestEnable = b->stencil_test_enable ? VK_TRUE : VK_FALSE;
+                memcpy(&depth_stencil.minDepthBounds, &b->depth_bounds_min_bits, 4);
+                memcpy(&depth_stencil.maxDepthBounds, &b->depth_bounds_max_bits, 4);
+                depth_stencil.front.failOp = (VkStencilOp) b->stencil_front.fail_op;
+                depth_stencil.front.passOp = (VkStencilOp) b->stencil_front.pass_op;
+                depth_stencil.front.depthFailOp = (VkStencilOp) b->stencil_front.depth_fail_op;
+                depth_stencil.front.compareOp = (VkCompareOp) b->stencil_front.compare_op;
+                depth_stencil.front.compareMask = b->stencil_front.compare_mask;
+                depth_stencil.front.writeMask = b->stencil_front.write_mask;
+                depth_stencil.front.reference = b->stencil_front.reference;
+                depth_stencil.back.failOp = (VkStencilOp) b->stencil_back.fail_op;
+                depth_stencil.back.passOp = (VkStencilOp) b->stencil_back.pass_op;
+                depth_stencil.back.depthFailOp = (VkStencilOp) b->stencil_back.depth_fail_op;
+                depth_stencil.back.compareOp = (VkCompareOp) b->stencil_back.compare_op;
+                depth_stencil.back.compareMask = b->stencil_back.compare_mask;
+                depth_stencil.back.writeMask = b->stencil_back.write_mask;
+                depth_stencil.back.reference = b->stencil_back.reference;
+
+                VkPipelineColorBlendAttachmentState blend_attachments[AGB_MAX_ATTACHMENTS];
+                memset(blend_attachments, 0, sizeof(blend_attachments));
+                for (uint32_t i = 0; i < b->color_attachment_count; ++i) {
+                    const agb_blend_attachment_blob *src = &b->blends[i];
+                    blend_attachments[i].blendEnable = src->blend_enable ? VK_TRUE : VK_FALSE;
+                    blend_attachments[i].srcColorBlendFactor = (VkBlendFactor) src->src_color;
+                    blend_attachments[i].dstColorBlendFactor = (VkBlendFactor) src->dst_color;
+                    blend_attachments[i].colorBlendOp = (VkBlendOp) src->color_op;
+                    blend_attachments[i].srcAlphaBlendFactor = (VkBlendFactor) src->src_alpha;
+                    blend_attachments[i].dstAlphaBlendFactor = (VkBlendFactor) src->dst_alpha;
+                    blend_attachments[i].alphaBlendOp = (VkBlendOp) src->alpha_op;
+                    blend_attachments[i].colorWriteMask = (VkColorComponentFlags) src->write_mask;
+                }
+                VkPipelineColorBlendStateCreateInfo blend;
+                memset(&blend, 0, sizeof(blend));
+                blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+                blend.logicOpEnable = b->logic_op_enable ? VK_TRUE : VK_FALSE;
+                blend.logicOp = (VkLogicOp) b->logic_op;
+                blend.attachmentCount = b->color_attachment_count;
+                blend.pAttachments = blend_attachments;
+                memcpy(blend.blendConstants, b->blend_constant_bits, sizeof(blend.blendConstants));
+
+                VkDynamicState dynamics[AGB_MAX_DYNAMIC_STATES];
+                memset(dynamics, 0, sizeof(dynamics));
+                for (uint32_t i = 0; i < b->dynamic_state_count; ++i) {
+                    dynamics[i] = (VkDynamicState) b->dynamic_states[i];
+                }
+                VkPipelineDynamicStateCreateInfo dynamic;
+                memset(&dynamic, 0, sizeof(dynamic));
+                dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+                dynamic.dynamicStateCount = b->dynamic_state_count;
+                dynamic.pDynamicStates = dynamics;
+
+                VkGraphicsPipelineCreateInfo info;
+                memset(&info, 0, sizeof(info));
+                info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+                info.stageCount = 2;
+                info.pStages = stages;
+                info.pVertexInputState = &vertex_input;
+                info.pInputAssemblyState = &input_assembly;
+                info.pViewportState = &viewport_state;
+                info.pRasterizationState = &raster;
+                info.pMultisampleState = &multisample;
+                info.pDepthStencilState = &depth_stencil;
+                info.pColorBlendState = &blend;
+                info.pDynamicState = &dynamic;
+                info.layout = (VkPipelineLayout) layout->ptr;
+                info.renderPass = (VkRenderPass) pass->ptr;
+                info.subpass = b->subpass;
+
+                VkPipeline pipeline = VK_NULL_HANDLE;
+                VkResult prc = vkCreateGraphicsPipelines(g_vk.device, VK_NULL_HANDLE, 1,
+                                                         &info, NULL, &pipeline);
+                LOGI("create-pipeline(blob) rc=%d bindings=%u attrs=%u topo=%u cull=%u "
+                     "depth=%d blend=%u dyn=%u rt=%u",
+                     (int) prc, b->vertex_binding_count, b->vertex_attribute_count,
+                     b->topology, b->cull_mode, b->depth_test_enable,
+                     blend_attachments[0].blendEnable, b->dynamic_state_count,
+                     b->color_attachment_count);
+                rep->status = (int32_t) prc;
+                if (prc == VK_SUCCESS) rep->a = object_add(AGB_OBJ_PIPELINE, pipeline);
+                return;
+            }
             agb_obj *vs = object_get(req->a, AGB_OBJ_SHADER);
             agb_obj *fs = object_get(req->b, AGB_OBJ_SHADER);
             agb_obj *pass = object_get(req->c, AGB_OBJ_RENDER_PASS);
@@ -801,21 +1066,43 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
             agb_obj *cmd = object_get(req->a, AGB_OBJ_CMD);
             agb_obj *pass = object_get(req->b, AGB_OBJ_RENDER_PASS);
             agb_obj *fb = object_get(req->c, AGB_OBJ_FRAMEBUFFER);
-            if (!cmd || !pass || !fb || req->len != sizeof(agb_begin_rp)) {
+            if (!cmd || !pass || !fb ||
+                (req->len != sizeof(agb_begin_rp) && req->len != sizeof(agb_begin_rp2))) {
                 rep->status = AGB_ERR_STATE;
                 return;
             }
-            const agb_begin_rp *begin = (const agb_begin_rp *) body;
-            LOGI("begin-rp cmd=%llu pass=%llu fb=%llu %ux%u clear=%.2f,%.2f,%.2f",
+            uint32_t width, height, clear_count = 1;
+            VkClearValue clears[AGB_MAX_ATTACHMENTS];
+            memset(clears, 0, sizeof(clears));
+            if (req->len == sizeof(agb_begin_rp2)) {
+                const agb_begin_rp2 *begin = (const agb_begin_rp2 *) body;
+                width = begin->width;
+                height = begin->height;
+                clear_count = begin->clear_count;
+                if (clear_count < 1 || clear_count > AGB_MAX_ATTACHMENTS) {
+                    rep->status = AGB_ERR_RANGE;
+                    return;
+                }
+                for (uint32_t i = 0; i < clear_count; ++i) {
+                    clears[i].color.float32[0] = begin->clear[i][0];
+                    clears[i].color.float32[1] = begin->clear[i][1];
+                    clears[i].color.float32[2] = begin->clear[i][2];
+                    clears[i].color.float32[3] = begin->clear[i][3];
+                }
+            } else {
+                const agb_begin_rp *begin = (const agb_begin_rp *) body;
+                width = begin->width;
+                height = begin->height;
+                clears[0].color.float32[0] = begin->clear[0];
+                clears[0].color.float32[1] = begin->clear[1];
+                clears[0].color.float32[2] = begin->clear[2];
+                clears[0].color.float32[3] = begin->clear[3];
+            }
+            LOGI("begin-rp cmd=%llu pass=%llu fb=%llu %ux%u clears=%u clear0=%.2f,%.2f,%.2f",
                  (unsigned long long) req->a, (unsigned long long) req->b,
-                 (unsigned long long) req->c, begin->width, begin->height,
-                 (double) begin->clear[0], (double) begin->clear[1], (double) begin->clear[2]);
-            VkClearValue clear;
-            memset(&clear, 0, sizeof(clear));
-            clear.color.float32[0] = begin->clear[0];
-            clear.color.float32[1] = begin->clear[1];
-            clear.color.float32[2] = begin->clear[2];
-            clear.color.float32[3] = begin->clear[3];
+                 (unsigned long long) req->c, width, height, clear_count,
+                 (double) clears[0].color.float32[0], (double) clears[0].color.float32[1],
+                 (double) clears[0].color.float32[2]);
             VkRenderPassBeginInfo info;
             memset(&info, 0, sizeof(info));
             info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
@@ -823,25 +1110,25 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
             info.framebuffer = (VkFramebuffer) fb->ptr;
             info.renderArea.offset.x = 0;
             info.renderArea.offset.y = 0;
-            info.renderArea.extent.width = begin->width;
-            info.renderArea.extent.height = begin->height;
-            info.clearValueCount = 1;
-            info.pClearValues = &clear;
+            info.renderArea.extent.width = width;
+            info.renderArea.extent.height = height;
+            info.clearValueCount = clear_count;
+            info.pClearValues = clears;
             vkCmdBeginRenderPass((VkCommandBuffer) cmd->ptr, &info, VK_SUBPASS_CONTENTS_INLINE);
 
             VkViewport viewport;
             memset(&viewport, 0, sizeof(viewport));
             viewport.x = 0.0f;
             viewport.y = 0.0f;
-            viewport.width = (float) begin->width;
-            viewport.height = (float) begin->height;
+            viewport.width = (float) width;
+            viewport.height = (float) height;
             viewport.minDepth = 0.0f;
             viewport.maxDepth = 1.0f;
             vkCmdSetViewport((VkCommandBuffer) cmd->ptr, 0, 1, &viewport);
             VkRect2D scissor;
             memset(&scissor, 0, sizeof(scissor));
-            scissor.extent.width = begin->width;
-            scissor.extent.height = begin->height;
+            scissor.extent.width = width;
+            scissor.extent.height = height;
             vkCmdSetScissor((VkCommandBuffer) cmd->ptr, 0, 1, &scissor);
             return;
         }
@@ -892,13 +1179,37 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
             VkImageMemoryBarrier barrier;
             memset(&barrier, 0, sizeof(barrier));
             barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image = (VkImage) image->ptr;
+            if (req->len == sizeof(agb_image_barrier_blob)) {
+                const agb_image_barrier_blob *b = (const agb_image_barrier_blob *) body;
+                barrier.oldLayout = (VkImageLayout) b->old_layout;
+                barrier.newLayout = (VkImageLayout) b->new_layout;
+                barrier.srcAccessMask = b->src_access_mask;
+                barrier.dstAccessMask = b->dst_access_mask;
+                barrier.subresourceRange.aspectMask = b->aspect_mask ? b->aspect_mask
+                                                                    : VK_IMAGE_ASPECT_COLOR_BIT;
+                barrier.subresourceRange.baseMipLevel = b->base_mip;
+                barrier.subresourceRange.levelCount = b->mip_count ? b->mip_count : 1;
+                barrier.subresourceRange.baseArrayLayer = b->base_layer;
+                barrier.subresourceRange.layerCount = b->layer_count ? b->layer_count : 1;
+                vkCmdPipelineBarrier((VkCommandBuffer) cmd->ptr,
+                                     (VkPipelineStageFlags) b->src_stage_mask,
+                                     (VkPipelineStageFlags) b->dst_stage_mask,
+                                     (VkDependencyFlags) b->dependency_flags,
+                                     0, NULL, 0, NULL, 1, &barrier);
+                LOGI("image-barrier image=%llu %d->%d", (unsigned long long) req->b,
+                     (int) barrier.oldLayout, (int) barrier.newLayout);
+                return;
+            }
+            /* Legacy form: the colour-attachment -> transfer dependency the
+               Mali driver needs before vkCmdCopyImageToBuffer. */
+            if (req->len != 0) { rep->status = AGB_ERR_RANGE; return; }
             barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
             barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
             barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
             barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-            barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            barrier.image = (VkImage) image->ptr;
             barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
             barrier.subresourceRange.levelCount = 1;
             barrier.subresourceRange.layerCount = 1;
@@ -906,6 +1217,22 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
                                  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                                  VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
                                  0, NULL, 0, NULL, 1, &barrier);
+            return;
+        }
+
+        case AGB_OP_CMD_MEMORY_BARRIER: {
+            agb_obj *cmd = object_get(req->a, AGB_OBJ_CMD);
+            if (!cmd) { rep->status = AGB_ERR_STATE; return; }
+            VkMemoryBarrier barrier;
+            memset(&barrier, 0, sizeof(barrier));
+            barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            barrier.srcAccessMask = (VkAccessFlags) req->d;
+            barrier.dstAccessMask = (VkAccessFlags) req->e;
+            vkCmdPipelineBarrier((VkCommandBuffer) cmd->ptr,
+                                 (VkPipelineStageFlags) req->b,
+                                 (VkPipelineStageFlags) req->c,
+                                 (VkDependencyFlags) req->f,
+                                 1, &barrier, 0, NULL, 0, NULL);
             return;
         }
 
@@ -1044,6 +1371,423 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
             return;
         }
 
+        case AGB_OP_CREATE_PIPELINE_LAYOUT: {
+            if (req->len != sizeof(agb_pipeline_layout_blob)) { rep->status = AGB_ERR_RANGE; return; }
+            const agb_pipeline_layout_blob *b = (const agb_pipeline_layout_blob *) body;
+            if (b->set_layout_count > AGB_MAX_DESCRIPTOR_BINDINGS ||
+                b->push_range_count > AGB_MAX_PUSH_RANGES) {
+                rep->status = AGB_ERR_RANGE;
+                return;
+            }
+            VkDescriptorSetLayout set_layouts[AGB_MAX_DESCRIPTOR_BINDINGS];
+            memset(set_layouts, 0, sizeof(set_layouts));
+            for (uint32_t i = 0; i < b->set_layout_count; ++i) {
+                agb_obj *dsl = object_get(b->set_layouts[i], AGB_OBJ_DSL);
+                if (!dsl) { rep->status = AGB_ERR_STATE; return; }
+                set_layouts[i] = (VkDescriptorSetLayout) dsl->ptr;
+            }
+            VkPushConstantRange ranges[AGB_MAX_PUSH_RANGES];
+            memset(ranges, 0, sizeof(ranges));
+            for (uint32_t i = 0; i < b->push_range_count; ++i) {
+                ranges[i].stageFlags = b->push_ranges[i].stage_flags;
+                ranges[i].offset = b->push_ranges[i].offset;
+                ranges[i].size = b->push_ranges[i].size;
+            }
+            VkPipelineLayoutCreateInfo info;
+            memset(&info, 0, sizeof(info));
+            info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+            info.setLayoutCount = b->set_layout_count;
+            info.pSetLayouts = b->set_layout_count ? set_layouts : NULL;
+            info.pushConstantRangeCount = b->push_range_count;
+            info.pPushConstantRanges = b->push_range_count ? ranges : NULL;
+            VkPipelineLayout layout = VK_NULL_HANDLE;
+            rep->status = (int32_t) vkCreatePipelineLayout(g_vk.device, &info, NULL, &layout);
+            LOGI("create-pipeline-layout sets=%u push=%u rc=%d",
+                 b->set_layout_count, b->push_range_count, rep->status);
+            if (rep->status == VK_SUCCESS) {
+                rep->a = object_add(AGB_OBJ_PIPELINE_LAYOUT, layout);
+            }
+            return;
+        }
+
+        case AGB_OP_CREATE_DSL: {
+            uint32_t count = req->len / (uint32_t) sizeof(agb_binding_blob);
+            if (count > AGB_MAX_DESCRIPTOR_BINDINGS ||
+                req->len != count * (uint32_t) sizeof(agb_binding_blob)) {
+                rep->status = AGB_ERR_RANGE;
+                return;
+            }
+            const agb_binding_blob *src = (const agb_binding_blob *) body;
+            VkDescriptorSetLayoutBinding bindings[AGB_MAX_DESCRIPTOR_BINDINGS];
+            memset(bindings, 0, sizeof(bindings));
+            for (uint32_t i = 0; i < count; ++i) {
+                bindings[i].binding = src[i].binding;
+                bindings[i].descriptorType = (VkDescriptorType) src[i].descriptor_type;
+                bindings[i].descriptorCount = src[i].descriptor_count;
+                bindings[i].stageFlags = src[i].stage_flags;
+                bindings[i].pImmutableSamplers = NULL;
+            }
+            VkDescriptorSetLayoutCreateInfo info;
+            memset(&info, 0, sizeof(info));
+            info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+            info.bindingCount = count;
+            info.pBindings = count ? bindings : NULL;
+            VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+            rep->status = (int32_t) vkCreateDescriptorSetLayout(g_vk.device, &info, NULL, &layout);
+            LOGI("create-dsl bindings=%u rc=%d", count, rep->status);
+            if (rep->status == VK_SUCCESS) rep->a = object_add(AGB_OBJ_DSL, layout);
+            return;
+        }
+
+        case AGB_OP_CREATE_DS_POOL: {
+            uint32_t count = req->len / (uint32_t) sizeof(agb_pool_size_blob);
+            if (count > AGB_MAX_POOL_SIZES ||
+                req->len != count * (uint32_t) sizeof(agb_pool_size_blob)) {
+                rep->status = AGB_ERR_RANGE;
+                return;
+            }
+            const agb_pool_size_blob *src = (const agb_pool_size_blob *) body;
+            VkDescriptorPoolSize sizes[AGB_MAX_POOL_SIZES];
+            memset(sizes, 0, sizeof(sizes));
+            for (uint32_t i = 0; i < count; ++i) {
+                sizes[i].type = (VkDescriptorType) src[i].descriptor_type;
+                sizes[i].descriptorCount = src[i].descriptor_count;
+            }
+            VkDescriptorPoolCreateInfo info;
+            memset(&info, 0, sizeof(info));
+            info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+            info.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+            info.maxSets = (uint32_t) req->a;
+            info.poolSizeCount = count;
+            info.pPoolSizes = count ? sizes : NULL;
+            VkDescriptorPool pool = VK_NULL_HANDLE;
+            rep->status = (int32_t) vkCreateDescriptorPool(g_vk.device, &info, NULL, &pool);
+            LOGI("create-ds-pool max_sets=%u types=%u rc=%d",
+                 info.maxSets, count, rep->status);
+            if (rep->status == VK_SUCCESS) rep->a = object_add(AGB_OBJ_DS_POOL, pool);
+            return;
+        }
+
+        case AGB_OP_ALLOC_DS: {
+            agb_obj *pool = object_get(req->a, AGB_OBJ_DS_POOL);
+            agb_obj *dsl = object_get(req->b, AGB_OBJ_DSL);
+            if (!pool || !dsl) { rep->status = AGB_ERR_STATE; return; }
+            VkDescriptorSetAllocateInfo info;
+            memset(&info, 0, sizeof(info));
+            info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            info.descriptorPool = (VkDescriptorPool) pool->ptr;
+            info.descriptorSetCount = 1;
+            VkDescriptorSetLayout layouts[1] = { (VkDescriptorSetLayout) dsl->ptr };
+            info.pSetLayouts = layouts;
+            VkDescriptorSet set = VK_NULL_HANDLE;
+            rep->status = (int32_t) vkAllocateDescriptorSets(g_vk.device, &info, &set);
+            if (rep->status == VK_SUCCESS) rep->a = object_add(AGB_OBJ_DS, set);
+            return;
+        }
+
+        case AGB_OP_UPDATE_DS: {
+            uint32_t count = req->len / (uint32_t) sizeof(agb_descriptor_write_blob);
+            if (count < 1 || count > AGB_MAX_DESCRIPTOR_WRITES ||
+                req->len != count * (uint32_t) sizeof(agb_descriptor_write_blob)) {
+                rep->status = AGB_ERR_RANGE;
+                return;
+            }
+            const agb_descriptor_write_blob *w = (const agb_descriptor_write_blob *) body;
+            VkWriteDescriptorSet writes[AGB_MAX_DESCRIPTOR_WRITES];
+            VkDescriptorBufferInfo buffers[AGB_MAX_DESCRIPTOR_WRITES];
+            VkDescriptorImageInfo images[AGB_MAX_DESCRIPTOR_WRITES];
+            memset(writes, 0, sizeof(writes));
+            memset(buffers, 0, sizeof(buffers));
+            memset(images, 0, sizeof(images));
+            for (uint32_t i = 0; i < count; ++i) {
+                agb_obj *set = object_get(w[i].set, AGB_OBJ_DS);
+                if (!set) { rep->status = AGB_ERR_STATE; return; }
+                writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                writes[i].dstSet = (VkDescriptorSet) set->ptr;
+                writes[i].dstBinding = w[i].binding;
+                writes[i].dstArrayElement = w[i].array_element;
+                writes[i].descriptorCount = 1;
+                writes[i].descriptorType = (VkDescriptorType) w[i].descriptor_type;
+                switch (w[i].descriptor_type) {
+                    case VK_DESCRIPTOR_TYPE_SAMPLER:
+                    case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+                    case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+                    case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: {
+                        if (w[i].sampler) {
+                            agb_obj *sampler = object_get(w[i].sampler, AGB_OBJ_SAMPLER);
+                            if (!sampler) { rep->status = AGB_ERR_STATE; return; }
+                            images[i].sampler = (VkSampler) sampler->ptr;
+                        }
+                        if (w[i].image_view) {
+                            agb_obj *view = object_get(w[i].image_view, AGB_OBJ_VIEW);
+                            if (!view) { rep->status = AGB_ERR_STATE; return; }
+                            images[i].imageView = (VkImageView) view->ptr;
+                        }
+                        images[i].imageLayout = (VkImageLayout) w[i].image_layout;
+                        writes[i].pImageInfo = &images[i];
+                        break;
+                    }
+                    default: {
+                        agb_obj *buffer = object_get(w[i].buffer, AGB_OBJ_BUFFER);
+                        if (!buffer) { rep->status = AGB_ERR_STATE; return; }
+                        buffers[i].buffer = (VkBuffer) buffer->ptr;
+                        buffers[i].offset = w[i].offset;
+                        buffers[i].range = w[i].range;
+                        writes[i].pBufferInfo = &buffers[i];
+                        break;
+                    }
+                }
+            }
+            vkUpdateDescriptorSets(g_vk.device, count, writes, 0, NULL);
+            LOGI("update-ds writes=%u type0=%u", count, w[0].descriptor_type);
+            return;
+        }
+
+        case AGB_OP_CREATE_SAMPLER: {
+            if (req->len != sizeof(agb_sampler_blob)) { rep->status = AGB_ERR_RANGE; return; }
+            const agb_sampler_blob *b = (const agb_sampler_blob *) body;
+            VkSamplerCreateInfo info;
+            memset(&info, 0, sizeof(info));
+            info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+            info.magFilter = (VkFilter) b->mag_filter;
+            info.minFilter = (VkFilter) b->min_filter;
+            info.mipmapMode = (VkSamplerMipmapMode) b->mipmap_mode;
+            info.addressModeU = (VkSamplerAddressMode) b->address_u;
+            info.addressModeV = (VkSamplerAddressMode) b->address_v;
+            info.addressModeW = (VkSamplerAddressMode) b->address_w;
+            info.anisotropyEnable = b->anisotropy_enable ? VK_TRUE : VK_FALSE;
+            memcpy(&info.maxAnisotropy, &b->max_anisotropy_bits, 4);
+            info.compareEnable = b->compare_enable ? VK_TRUE : VK_FALSE;
+            info.compareOp = (VkCompareOp) b->compare_op;
+            memcpy(&info.minLod, &b->min_lod_bits, 4);
+            memcpy(&info.maxLod, &b->max_lod_bits, 4);
+            memcpy(&info.mipLodBias, &b->mip_lod_bias_bits, 4);
+            info.borderColor = (VkBorderColor) b->border_color;
+            info.unnormalizedCoordinates =
+                b->unnormalized_coordinates ? VK_TRUE : VK_FALSE;
+            VkSampler sampler = VK_NULL_HANDLE;
+            rep->status = (int32_t) vkCreateSampler(g_vk.device, &info, NULL, &sampler);
+            if (rep->status == VK_SUCCESS) rep->a = object_add(AGB_OBJ_SAMPLER, sampler);
+            return;
+        }
+
+        case AGB_OP_CREATE_SEMAPHORE: {
+            VkSemaphoreCreateInfo info;
+            memset(&info, 0, sizeof(info));
+            info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+            VkSemaphore semaphore = VK_NULL_HANDLE;
+            rep->status = (int32_t) vkCreateSemaphore(g_vk.device, &info, NULL, &semaphore);
+            if (rep->status == VK_SUCCESS) rep->a = object_add(AGB_OBJ_SEMAPHORE, semaphore);
+            return;
+        }
+
+        case AGB_OP_CMD_BIND_DS: {
+            agb_obj *cmd = object_get(req->a, AGB_OBJ_CMD);
+            agb_obj *layout = object_get(req->b, AGB_OBJ_PIPELINE_LAYOUT);
+            if (!cmd || !layout) { rep->status = AGB_ERR_STATE; return; }
+            uint32_t count = (uint32_t) req->d;
+            if (count < 1 || count > AGB_MAX_DESCRIPTOR_BINDINGS ||
+                req->len != count * sizeof(uint64_t)) {
+                rep->status = AGB_ERR_RANGE;
+                return;
+            }
+            const uint64_t *ids = (const uint64_t *) body;
+            VkDescriptorSet sets[AGB_MAX_DESCRIPTOR_BINDINGS];
+            memset(sets, 0, sizeof(sets));
+            for (uint32_t i = 0; i < count; ++i) {
+                agb_obj *set = object_get(ids[i], AGB_OBJ_DS);
+                if (!set) { rep->status = AGB_ERR_STATE; return; }
+                sets[i] = (VkDescriptorSet) set->ptr;
+            }
+            vkCmdBindDescriptorSets((VkCommandBuffer) cmd->ptr,
+                                    (VkPipelineBindPoint) req->e,
+                                    (VkPipelineLayout) layout->ptr,
+                                    (uint32_t) req->c, count, sets, 0, NULL);
+            return;
+        }
+
+        case AGB_OP_CMD_PUSH_CONSTANTS: {
+            agb_obj *cmd = object_get(req->a, AGB_OBJ_CMD);
+            agb_obj *layout = object_get(req->b, AGB_OBJ_PIPELINE_LAYOUT);
+            if (!cmd || !layout) { rep->status = AGB_ERR_STATE; return; }
+            if (req->len != (uint32_t) req->e || req->len > AGB_MAX_PAYLOAD) {
+                rep->status = AGB_ERR_RANGE;
+                return;
+            }
+            vkCmdPushConstants((VkCommandBuffer) cmd->ptr,
+                               (VkPipelineLayout) layout->ptr,
+                               (VkShaderStageFlags) req->c, (uint32_t) req->d,
+                               req->len, req->len ? body : NULL);
+            return;
+        }
+
+        case AGB_OP_CMD_BIND_IB: {
+            agb_obj *cmd = object_get(req->a, AGB_OBJ_CMD);
+            agb_obj *buffer = object_get(req->b, AGB_OBJ_BUFFER);
+            if (!cmd || !buffer) { rep->status = AGB_ERR_STATE; return; }
+            vkCmdBindIndexBuffer((VkCommandBuffer) cmd->ptr, (VkBuffer) buffer->ptr,
+                                 (VkDeviceSize) req->c, (VkIndexType) req->d);
+            return;
+        }
+
+        case AGB_OP_CMD_DRAW_INDEXED: {
+            agb_obj *cmd = object_get(req->a, AGB_OBJ_CMD);
+            if (!cmd) { rep->status = AGB_ERR_STATE; return; }
+            vkCmdDrawIndexed((VkCommandBuffer) cmd->ptr, (uint32_t) req->b,
+                             (uint32_t) req->c, (uint32_t) req->d,
+                             (int32_t) req->e, (uint32_t) req->f);
+            return;
+        }
+
+        case AGB_OP_CMD_SET_VIEWPORT: {
+            agb_obj *cmd = object_get(req->a, AGB_OBJ_CMD);
+            if (!cmd || req->len != sizeof(agb_viewport_blob)) { rep->status = AGB_ERR_RANGE; return; }
+            const agb_viewport_blob *b = (const agb_viewport_blob *) body;
+            VkViewport viewport;
+            viewport.x = b->x;
+            viewport.y = b->y;
+            viewport.width = b->width;
+            viewport.height = b->height;
+            viewport.minDepth = b->min_depth;
+            viewport.maxDepth = b->max_depth;
+            vkCmdSetViewport((VkCommandBuffer) cmd->ptr, (uint32_t) req->b, 1, &viewport);
+            return;
+        }
+
+        case AGB_OP_CMD_SET_SCISSOR: {
+            agb_obj *cmd = object_get(req->a, AGB_OBJ_CMD);
+            if (!cmd || req->len != sizeof(agb_scissor_blob)) { rep->status = AGB_ERR_RANGE; return; }
+            const agb_scissor_blob *b = (const agb_scissor_blob *) body;
+            VkRect2D scissor;
+            scissor.offset.x = b->x;
+            scissor.offset.y = b->y;
+            scissor.extent.width = b->width;
+            scissor.extent.height = b->height;
+            vkCmdSetScissor((VkCommandBuffer) cmd->ptr, (uint32_t) req->b, 1, &scissor);
+            return;
+        }
+
+        case AGB_OP_CMD_SET_BLEND_CONSTANTS: {
+            agb_obj *cmd = object_get(req->a, AGB_OBJ_CMD);
+            if (!cmd || req->len != 4 * sizeof(float)) { rep->status = AGB_ERR_RANGE; return; }
+            vkCmdSetBlendConstants((VkCommandBuffer) cmd->ptr, (const float *) body);
+            return;
+        }
+
+        case AGB_OP_CMD_SET_DEPTH_BIAS: {
+            agb_obj *cmd = object_get(req->a, AGB_OBJ_CMD);
+            if (!cmd || req->len != 3 * sizeof(float)) { rep->status = AGB_ERR_RANGE; return; }
+            const float *f = (const float *) body;
+            vkCmdSetDepthBias((VkCommandBuffer) cmd->ptr, f[0], f[1], f[2]);
+            return;
+        }
+
+        case AGB_OP_CMD_SET_STENCIL: {
+            agb_obj *cmd = object_get(req->a, AGB_OBJ_CMD);
+            if (!cmd) { rep->status = AGB_ERR_STATE; return; }
+            switch (req->b) {
+                case 0: vkCmdSetStencilCompareMask((VkCommandBuffer) cmd->ptr,
+                                                   (VkStencilFaceFlags) req->c, (uint32_t) req->d); break;
+                case 1: vkCmdSetStencilWriteMask((VkCommandBuffer) cmd->ptr,
+                                                 (VkStencilFaceFlags) req->c, (uint32_t) req->d); break;
+                case 2: vkCmdSetStencilReference((VkCommandBuffer) cmd->ptr,
+                                                 (VkStencilFaceFlags) req->c, (uint32_t) req->d); break;
+                default: rep->status = AGB_ERR_RANGE; return;
+            }
+            return;
+        }
+
+        case AGB_OP_CMD_SET_LINE_WIDTH: {
+            agb_obj *cmd = object_get(req->a, AGB_OBJ_CMD);
+            if (!cmd || req->len != sizeof(float)) { rep->status = AGB_ERR_RANGE; return; }
+            float width;
+            memcpy(&width, body, sizeof(width));
+            vkCmdSetLineWidth((VkCommandBuffer) cmd->ptr, width);
+            return;
+        }
+
+        case AGB_OP_CMD_SET_DEPTH_BOUNDS: {
+            agb_obj *cmd = object_get(req->a, AGB_OBJ_CMD);
+            if (!cmd || req->len != 2 * sizeof(float)) { rep->status = AGB_ERR_RANGE; return; }
+            const float *f = (const float *) body;
+            vkCmdSetDepthBounds((VkCommandBuffer) cmd->ptr, f[0], f[1]);
+            return;
+        }
+
+        case AGB_OP_CMD_COPY_BUFFER: {
+            agb_obj *cmd = object_get(req->a, AGB_OBJ_CMD);
+            agb_obj *src = object_get(req->b, AGB_OBJ_BUFFER);
+            agb_obj *dst = object_get(req->c, AGB_OBJ_BUFFER);
+            if (!cmd || !src || !dst) { rep->status = AGB_ERR_STATE; return; }
+            VkBufferCopy region;
+            region.srcOffset = req->d;
+            region.dstOffset = req->e;
+            region.size = req->f;
+            vkCmdCopyBuffer((VkCommandBuffer) cmd->ptr, (VkBuffer) src->ptr,
+                            (VkBuffer) dst->ptr, 1, &region);
+            return;
+        }
+
+        case AGB_OP_CMD_COPY_BUFFER_TO_IMAGE: {
+            agb_obj *cmd = object_get(req->a, AGB_OBJ_CMD);
+            agb_obj *buffer = object_get(req->b, AGB_OBJ_BUFFER);
+            agb_obj *image = object_get(req->c, AGB_OBJ_IMAGE);
+            if (!cmd || !buffer || !image) { rep->status = AGB_ERR_STATE; return; }
+            if (req->len != sizeof(agb_image_copy_blob)) { rep->status = AGB_ERR_RANGE; return; }
+            const agb_image_copy_blob *b = (const agb_image_copy_blob *) body;
+            VkBufferImageCopy region;
+            memset(&region, 0, sizeof(region));
+            region.bufferOffset = req->d;
+            region.bufferRowLength = 0;
+            region.bufferImageHeight = 0;
+            region.imageSubresource.aspectMask = (VkImageAspectFlags) b->aspect_mask;
+            region.imageSubresource.mipLevel = b->mip_level;
+            region.imageSubresource.baseArrayLayer = b->base_layer;
+            region.imageSubresource.layerCount = b->layer_count;
+            region.imageOffset.x = (int32_t) b->offset_x;
+            region.imageOffset.y = (int32_t) b->offset_y;
+            region.imageOffset.z = (int32_t) b->offset_z;
+            region.imageExtent.width = b->width;
+            region.imageExtent.height = b->height;
+            region.imageExtent.depth = b->depth ? b->depth : 1;
+            VkImageLayout layout = (VkImageLayout) b->image_layout;
+            vkCmdCopyBufferToImage((VkCommandBuffer) cmd->ptr, (VkBuffer) buffer->ptr,
+                                   (VkImage) image->ptr, layout, 1, &region);
+            LOGI("copy-buffer-to-image buffer=%llu image=%llu %ux%u layout=%d",
+                 (unsigned long long) req->b, (unsigned long long) req->c,
+                 b->width, b->height, (int) layout);
+            return;
+        }
+
+        case AGB_OP_CMD_COPY_IMAGE: {
+            agb_obj *cmd = object_get(req->a, AGB_OBJ_CMD);
+            agb_obj *src = object_get(req->b, AGB_OBJ_IMAGE);
+            agb_obj *dst = object_get(req->c, AGB_OBJ_IMAGE);
+            if (!cmd || !src || !dst) { rep->status = AGB_ERR_STATE; return; }
+            if (req->len != sizeof(agb_image_copy_blob)) { rep->status = AGB_ERR_RANGE; return; }
+            const agb_image_copy_blob *b = (const agb_image_copy_blob *) body;
+            VkImageCopy region;
+            memset(&region, 0, sizeof(region));
+            region.srcSubresource.aspectMask = (VkImageAspectFlags) b->aspect_mask;
+            region.srcSubresource.mipLevel = b->mip_level;
+            region.srcSubresource.baseArrayLayer = b->base_layer;
+            region.srcSubresource.layerCount = b->layer_count;
+            region.dstSubresource = region.srcSubresource;
+            region.srcOffset.x = (int32_t) b->offset_x;
+            region.srcOffset.y = (int32_t) b->offset_y;
+            region.srcOffset.z = (int32_t) b->offset_z;
+            region.dstOffset.x = (int32_t) b->dst_offset_x;
+            region.dstOffset.y = (int32_t) b->dst_offset_y;
+            region.dstOffset.z = (int32_t) b->dst_offset_z;
+            region.extent.width = b->width;
+            region.extent.height = b->height;
+            region.extent.depth = b->depth ? b->depth : 1;
+            vkCmdCopyImage((VkCommandBuffer) cmd->ptr, (VkImage) src->ptr,
+                           (VkImageLayout) req->d, (VkImage) dst->ptr,
+                           (VkImageLayout) req->e, 1, &region);
+            return;
+        }
+
         case AGB_OP_DESTROY: {
             uint32_t kind = (uint32_t) req->a;
             agb_obj *o = object_get(req->b, kind);
@@ -1082,6 +1826,26 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
                     break;
                 case AGB_OBJ_FENCE:
                     vkDestroyFence(g_vk.device, (VkFence) o->ptr, NULL);
+                    break;
+                case AGB_OBJ_DSL:
+                    vkDestroyDescriptorSetLayout(g_vk.device,
+                                                 (VkDescriptorSetLayout) o->ptr, NULL);
+                    break;
+                case AGB_OBJ_DS_POOL:
+                    vkDestroyDescriptorPool(g_vk.device, (VkDescriptorPool) o->ptr, NULL);
+                    break;
+                case AGB_OBJ_DS:
+                    /* Freed with its pool (FREE_DESCRIPTOR_SET is enabled, but
+                       the guest may still reference the handle). */
+                    break;
+                case AGB_OBJ_SAMPLER:
+                    vkDestroySampler(g_vk.device, (VkSampler) o->ptr, NULL);
+                    break;
+                case AGB_OBJ_SEMAPHORE:
+                    vkDestroySemaphore(g_vk.device, (VkSemaphore) o->ptr, NULL);
+                    break;
+                case AGB_OBJ_PIPELINE_LAYOUT:
+                    vkDestroyPipelineLayout(g_vk.device, (VkPipelineLayout) o->ptr, NULL);
                     break;
                 default:
                     rep->status = AGB_ERR_STATE;

@@ -16,8 +16,8 @@ hito; si algo no está probado en hardware físico, se dice explícitamente.
 |---|---|---|
 | 1. Perfilador universal de capacidades | **implementado, probado en dispositivo** | Ver §2 y §5 |
 | 2. Perfilador adaptativo + invalidación | **implementado (persistencia + huella)** | Reutilización entre dispositivos queda para la fase ARE |
-| 3. Puente glibc–Bionic (ICD invitado) | **funcional (subconjunto)** | Host Bionic + transporte AGB1 + ICD glibc; frame real en el A50 y dentro del PRoot real (§3 bis, §5) |
-| 4. Presentación optimizada (AHB/WSI) | **no iniciado** | El frame se lee a PPM; falta swapchain/Wayland-X11 del host |
+| 3. Puente glibc–Bionic (ICD invitado) | **funcional (subconjunto)** | Host Bionic + transporte AGB1 + ICD glibc; frame real en el A50, dentro del PRoot real y desde un cliente x86_64 bajo Box64 (§3 bis, §3 ter, §5) |
+| 4. Presentación optimizada (AHB/WSI) | **no iniciado** | El frame se lee a PPM; falta swapchain y el `vkCreate*SurfaceKHR` real (DXVK la necesita) |
 | 5. Selector inteligente de motores | **parcial** | Rutas evaluadas de forma determinista; faltan perfiles por juego y la versión DXVK 1.10.x en el catálogo |
 | 6. Optimizaciones adaptativas | **no iniciado** | Depende de una ruta AGB funcional con DXVK |
 | 7. Integración con ARE Genesis | **no iniciado** | El perfil ya es persistente y apto para ARE |
@@ -187,12 +187,82 @@ El PPM resultante (76.815 bytes) conserva el fondo de clear y el centro `0x66718
 - Al desconectar se destruyen todos los objetos del cliente, se libera el `memfd`/mapeo y
   se conserva el `VkDevice` para el siguiente invitado.
 
-### Hallazgo que condiciona DXVK
+### Hallazgo que condiciona DXVK (corregido en este hito)
 
 El Wine 10.10 del kit es **x86_64 únicamente** (`bin/wine`, `lib/wine/x86_64-unix`,
-`lib/wine/x86_64-windows`). Su `winevulkan.so` es un ELF x86_64 y carga
-`libvulkan.so.1` **x86_64**, así que el ICD que verá DXVK tiene que ser x86_64 y
-ejecutarse bajo Box64; el ICD aarch64 del hito 2 no puede cargarse en ese proceso.
+`lib/wine/x86_64-windows`), pero Box64 **sustituye `libvulkan.so.1` por la versión nativa
+aarch64** del rootfs (`Using native(wrapped) libvulkan.so.1`). El loader que atiende a Wine
+es, por tanto, el loader ARM64, y sus ICD deben ser aarch64.
+
+Comprobación real: un cliente Vulkan x86_64 compilado sin Bionic (`agb_demo` x86_64) cargado
+con `box64` y `VK_ICD_FILENAMES` apuntando al ICD AGB aarch64 renderiza el triángulo
+(`[agb-demo] OK`), mientras que apuntando al ICD x86_64 el loader nativo no puede hacer
+`dlopen` de él (`cannot open shared object file`). El ICD x86_64 sigue compilándose
+(`build_guest.py --target x86_64-linux-gnu`) y funciona bajo `dlopen` desde un proceso
+x86_64 normal (`[probe] ok ... symbol=...`), pero no es la ruta que usa Wine.
+
+Consecuencia práctica: **no hace falta un ICD x86_64 para DXVK**; hace falta WSI
+(swapchain y `vkCreate*SurfaceKHR`), que sigue sin implementarse.
+
+## 3 quater. Hito 3 (continuación): subconjunto DXVK y ruta x86_64
+
+### ICD ampliado (ops 37–58)
+
+Sobre el ICD del hito 2 se añadieron, con implementación real en el host Bionic:
+
+- samplers y `VkDescriptorSetLayout`/`VkDescriptorPool`/`VkDescriptorSet`, escrituras de
+  descriptores y `vkCmdBindDescriptorSets`;
+- push constants;
+- index buffers y draws indexados;
+- estado dinámico: viewport, scissor, constantes de blend, bias de profundidad, máscaras de
+  stencil, ancho de línea y límites de profundidad;
+- copias buffer→buffer, buffer→imagen e imagen→imagen;
+- semáforos, pipeline layouts y barreras de imagen con transición de layout reales, además de
+  barreras de memoria de dispositivo;
+- framebuffers multi-attachment y render passes con varios attachments.
+
+Los entry points no implementados devuelven `VK_ERROR_FEATURE_NOT_PRESENT` con un aviso por
+stderr (una sola vez); ya no hay stubs que devuelvan `VK_SUCCESS`. El ICD no anuncia
+extensiones ni features que no implemente.
+
+### Demo de texturas verificado en el A50
+
+`guest_texture_demo.c` (glibc aarch64, dentro del PRoot real) usa UBO, sampler, descriptor
+combined-image-sampler, push constants, draw indexado, copia buffer→imagen, transiciones de
+layout y lectura final:
+
+```
+[agb-tex] sample0 at 42,42 = 128,0,0 (expect 128,0,0)
+[agb-tex] sample1 at 85,42 = 0,255,0 (expect 0,255,0)
+[agb-tex] sample2 at 42,85 = 0,0,128 (expect 0,0,128)
+[agb-tex] sample3 at 85,85 = 128,255,128 (expect 128,255,128)
+[agb-tex] nonbg=5852 samples=ok ppm=/opt/agb/texture-proot.ppm
+[agb-tex] OK
+```
+
+Los SPIR-V de ambas escenas se compilan una vez con glslang 16.6.0 y se commitean como
+`shaders/*.spv`; `spv_to_header.py` genera `agb_shaders.h`. Se abandonó el ensamblado manual
+de SPIR-V: Mali rechazaba los módulos con `VK_ERROR_INITIALIZATION_FAILED`.
+
+### Wine y primer intento DXVK
+
+- Prefijo Wine 10.10 creado con el propio kit (`files/agb/prefix64`, `wineboot -i` bajo
+  Box64 + Xvfb): el prefijo existe y Wine arranca (`wine-10.10`).
+- DXVK 1.10.3 (`d3d11.dll`, `dxgi.dll`, …) instalado en el prefijo con overrides `native`.
+- Primer intento real con `dxvk-smoke.exe`: DXVK arranca dentro de Wine/Box64 y consulta las
+  extensiones del ICD AGB a través del loader nativo:
+
+  ```
+  info:  Game: dxvk-smoke.exe
+  info:  DXVK: v1.10.3
+  info:  Required Vulkan extension VK_KHR_surface not supported
+  err:   DxvkInstance: Failed to create instance
+  err:   D3D11CreateDevice: Failed to create a DXGI factory
+  D3D11_FAIL step=D3D11CreateDeviceAndSwapChain hr=0x80004005
+  ```
+
+  El bloqueo ya no es el ICD ni la arquitectura: es la WSI (`VK_KHR_surface` +
+  swapchain), exactamente lo que falta por implementar.
 
 ---
 
@@ -204,7 +274,8 @@ ejecutarse bajo Box64; el ICD aarch64 del hito 2 no puede cargarse en ese proces
 | `6990132` | Documentación del primer hito |
 | `8faea8f` | Host Bionic, transporte por socket/SCM_RIGHTS y primer frame real desde el invitado Bionic |
 | `46fdc7f` | ICD invitado glibc, loader de Vulkan de Linux y primer frame desde Linux |
-| _este hito_ | Kit de runtime real, PRoot verificado, SO_PEERCRED y carga útil de 64 KiB |
+| `5d3c8a2` | Kit de runtime real, PRoot verificado, SO_PEERCRED y carga útil de 64 KiB |
+| `55507f2` | Subconjunto DXVK del ICD (descriptores, samplers, push constants, barreras), demo de texturas, cliente x86_64 bajo Box64 y primer intento DXVK hasta `VK_KHR_surface` |
 
 ---
 
@@ -255,6 +326,32 @@ el ICD `libagb_icd.so` (`VK_ICD_FILENAMES=.../agb_icd.json`), ejecutado con el U
 - El invitado **no** usa SwiftShader/lavapipe/llvmpipe: todo píxel sale del driver Mali del
   sistema a través del host.
 
+### Hito 3 — texturas, ruta x86_64 y DXVK hasta la WSI
+
+Dentro del PRoot real, con el ICD ampliado (descriptores, sampler, push constants, draw
+indexado, copia buffer→imagen, barreras con layout):
+
+```
+[agb-tex] sample0 at 42,42 = 128,0,0 (expect 128,0,0)
+[agb-tex] sample1 at 85,42 = 0,255,0 (expect 0,255,0)
+[agb-tex] sample2 at 42,85 = 0,0,128 (expect 0,0,128)
+[agb-tex] sample3 at 85,85 = 128,255,128 (expect 128,255,128)
+[agb-tex] nonbg=5852 samples=ok ppm=/opt/agb/texture-proot.ppm
+[agb-tex] OK
+```
+
+Cliente Vulkan **x86_64** (glibc, sin Bionic) bajo Box64, con el loader nativo y el ICD AGB
+aarch64:
+
+```
+[agb-demo] device=Mali-G72 api=1.1.0 vendor=0x13B5 driver=0x09801000
+[agb-demo] frame 160x160 nonbg=4604 avg=30,32,41 center=0x667184
+[agb-demo] OK ppm=/opt/agb/triangle-x64.ppm
+```
+
+Primer intento D3D11 (Wine 10.10 + DXVK 1.10.3 + Box64 + ICD AGB): DXVK arranca y pide
+`VK_KHR_surface`, que el ICD todavía no ofrece. No hay WSI, así que no hay Present todavía.
+
 ---
 
 ## 6. Limitaciones reales conocidas
@@ -267,24 +364,26 @@ el ICD `libagb_icd.so` (`VK_ICD_FILENAMES=.../agb_icd.json`), ejecutado con el U
 - No hay selector de versión DXVK/VKD3D todavía (fase 5).
 - El nombre del runtime en la huella usa la versión de la app; se sustituirá por la versión
   real del motor cuando exista el selector.
-- **El ICD invitado es un subconjunto y lo declara**: sin descriptores, sin push constants,
-  sin samplers, un solo attachment de color, un subpass, un command buffer por submit y una
-  barrera de imagen por llamada. DXVK necesita toda esa capa; el ICD no anuncia extensiones
-  que no implementa ni se presenta como conforme.
+- **El ICD invitado sigue siendo un subconjunto y lo declara**: ya cubre descriptores,
+  samplers, push constants, texturas, index buffers, estado dinámico, copias y barreras, pero
+  **no tiene WSI** (ni `vkCreate*SurfaceKHR` ni swapchain): DXVK puede inicializar el
+  dispositivo, no presentar. Tampoco implementa render passes con depth real, queries ni
+  draw indirecto. No anuncia extensiones que no implementa ni se presenta como conforme.
 - **Limitaciones del transporte**: 2 MiB por subida/lectura (troceado en el ICD), 64 KiB por
   mensaje y un cliente a la vez; el host reutiliza el `VkDevice` entre clientes.
 - **PRoot**: verificado con el runtime de la app (`files/runtime`, RootFS + PRoot del kit).
   El bundle externo de `/data/local/tmp` se descarta: no ejecuta ni `/system/bin/sh`
   (`execve` ENOENT/EACCES) ni como `shell` ni como `run-as`.
-- **Arquitectura de DXVK pendiente**: el Wine del kit es x86_64; el ICD debe compilarse para
-  x86_64-linux-gnu y ejecutarse bajo Box64, o usar un Wine arm64 (Hangover) que cargue el ICD
-  aarch64. Está sin resolver en este hito.
+- **Arquitectura de DXVK resuelta a medias**: Box64 sustituye `libvulkan.so.1` por el loader
+  nativo aarch64, así que DXVK (x86_64) acaba usando el ICD AGB aarch64; el ICD x86_64 existe
+  y carga bajo `dlopen`, pero no es la ruta de Wine. Falta la WSI para que DXVK presente.
 
 ## 7. Siguiente objetivo técnico
 
-1. Compilar el ICD AGB para **x86_64-linux-gnu** (mismo código, Box64 emula los syscalls del
-   transporte) y confirmar que el loader amd64 del rootfs lo acepta.
-2. Ampliar el ICD a **descriptor sets, push constants, samplers y texturas**, con un demo
-   glibc que lo pruebe en la GPU antes de tocar DXVK.
-3. Presentación real: swapchain del host sobre la `Surface` de Compose en vez de PPM.
-4. Con eso, prueba D3D11 con Wine + Box64 + DXVK 1.10.3 sobre el puente.
+1. Implementar WSI en el ICD/host: `vkCreateXcbSurfaceKHR` (o Xlib) + `VK_KHR_swapchain`
+   reales (create/acquire/present/recreate), manteniendo la ruta Xvfb mientras tanto.
+2. Con eso, completar el smoke test D3D11 (Present + color observable) sobre Wine + Box64 +
+   DXVK 1.10.3 y el ICD AGB.
+3. Después, probar DOOM 64 o Avakin Life desde la biblioteca existente, sin instalar otra copia.
+4. Presentación real en la Surface de Compose (AHB/zero-copy) queda como optimización
+   posterior, no como requisito de este hito.

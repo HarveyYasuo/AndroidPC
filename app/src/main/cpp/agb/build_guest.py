@@ -10,12 +10,16 @@ therefore builds freestanding:
     `sysroot/usr/include` only provides `vulkan/vulkan_core.h`.
   * libs: the guest links against the glibc/libvulkan shared objects taken from
     the Linux side (`--lib-dir`), never against Bionic.
-  * entry point: `guest_start.S` replaces glibc's Scrt1.o, which we do not have.
+  * entry point: `guest_start.S` / `guest_start_x86_64.S` replace glibc's
+    Scrt1.o, which we do not have.
 
 Outputs (in --out):
   libagb_icd.so   Vulkan ICD loaded by the Linux loader (VK_ICD_FILENAMES)
   agb_demo        demo that renders the triangle through that ICD
   agb_icd.json    ICD manifest pointing at ./libagb_icd.so
+
+The x86_64 target builds the same ICD plus `agb_demo`, which is how the Wine /
+Box64 path is exercised; the texture demo is aarch64-only for now.
 
 Usage:
   py -3 build_guest.py --ndk <ndk-root> --lib-dir <glibc-lib-dir> --out <dir>
@@ -28,7 +32,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SOURCES = ["agb_client.c", "agb_guest_icd.c", "guest_demo.c"]
+SOURCES = ["agb_client.c", "agb_guest_icd.c", "guest_demo.c", "guest_texture_demo.c"]
 
 
 def host_prebuilt(ndk):
@@ -55,6 +59,9 @@ def main():
     ap.add_argument("--lib-dir", required=True, action="append",
                     help="directory with libc.so.6/libm.so.6 or libvulkan.so.1; repeatable")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--target", default="aarch64-linux-gnu",
+                    choices=["aarch64-linux-gnu", "x86_64-linux-gnu"],
+                    help="guest architecture; the x86_64 build is the Wine/Box64 path")
     args = ap.parse_args()
 
     clang = tool(args.ndk, "clang")
@@ -62,7 +69,7 @@ def main():
     os.makedirs(args.out, exist_ok=True)
 
     common = [
-        clang, "--target=aarch64-linux-gnu",
+        clang, "--target=%s" % args.target,
         "-nostdinc",
         "-isystem", os.path.join(HERE, "guest_include"),
         "-isystem", sysinc,
@@ -72,13 +79,11 @@ def main():
     ]
 
     objs = []
-    for src in SOURCES:
+    sources = SOURCES if args.target == "aarch64-linux-gnu" else SOURCES[:3]
+    for src in sources:
         obj = os.path.join(args.out, os.path.splitext(src)[0] + ".o")
         run(common + ["-c", os.path.join(HERE, src), "-o", obj])
         objs.append(obj)
-
-    start_obj = os.path.join(args.out, "guest_start.o")
-    run(common + ["-c", os.path.join(HERE, "guest_start.S"), "-o", start_obj])
 
     icd = os.path.join(args.out, "libagb_icd.so")
     # -Bsymbolic keeps the ICD's own entry points bound to itself: the loader
@@ -89,6 +94,34 @@ def main():
                   "-Wl,-Bsymbolic", "-Wl,-soname,libagb_icd.so", "-o", icd,
                   objs[0], objs[1]])
 
+    manifest = os.path.join(args.out, "agb_icd.json")
+    with open(manifest, "w", newline="\n") as fh:
+        fh.write('{\n'
+                 '    "file_format_version": "1.0.0",\n'
+                 '    "ICD": {\n'
+                 '        "library_path": "./libagb_icd.so",\n'
+                 '        "api_version": "1.1.0"\n'
+                 '    }\n'
+                 '}\n')
+
+    if args.target != "aarch64-linux-gnu":
+        start_obj = os.path.join(args.out, "guest_start_x86_64.o")
+        run(common + ["-c", os.path.join(HERE, "guest_start_x86_64.S"),
+                      "-o", start_obj])
+        demo = os.path.join(args.out, "agb_demo")
+        run(common + ["-nostdlib", "-fuse-ld=lld",
+                      "-Wl,--dynamic-linker=/lib64/ld-linux-x86-64.so.2",
+                      "-Wl,-z,noexecstack",
+                      "-o", demo, start_obj, objs[2], objs[0],
+                      *[a for d in args.lib_dir for a in ("-L", d)],
+                      "-l:libc.so.6", "-l:libm.so.6", "-l:libvulkan.so.1"])
+        print("built: %s" % ", ".join(os.path.basename(p)
+                                      for p in (icd, demo, manifest)))
+        return
+
+    start_obj = os.path.join(args.out, "guest_start.o")
+    run(common + ["-c", os.path.join(HERE, "guest_start.S"), "-o", start_obj])
+
     demo = os.path.join(args.out, "agb_demo")
     run(common + ["-nostdlib", "-fuse-ld=lld",
                   "-Wl,--dynamic-linker=/lib/ld-linux-aarch64.so.1",
@@ -97,17 +130,16 @@ def main():
                   *[a for d in args.lib_dir for a in ("-L", d)],
                   "-l:libc.so.6", "-l:libm.so.6", "-l:libvulkan.so.1"])
 
-    manifest = os.path.join(args.out, "agb_icd.json")
-    with open(manifest, "w", newline="\n") as fh:
-        fh.write('{\n'
-                 '    "file_format_version": "1.0.0",\n'
-                 '    "ICD": {\n'
-                 '        "library_path": "./libagb_icd.so",\n'
-                 '        "api_version": "1.0.0"\n'
-                 '    }\n'
-                 '}\n')
+    texture_demo = os.path.join(args.out, "agb_texture_demo")
+    run(common + ["-nostdlib", "-fuse-ld=lld",
+                  "-Wl,--dynamic-linker=/lib/ld-linux-aarch64.so.1",
+                  "-Wl,-z,noexecstack",
+                  "-o", texture_demo, start_obj, objs[3], objs[0],
+                  *[a for d in args.lib_dir for a in ("-L", d)],
+                  "-l:libc.so.6", "-l:libm.so.6", "-l:libvulkan.so.1"])
 
-    print("built: %s" % ", ".join(os.path.basename(p) for p in (icd, demo, manifest)))
+    print("built: %s" % ", ".join(os.path.basename(p)
+                                  for p in (icd, demo, texture_demo, manifest)))
 
 
 if __name__ == "__main__":

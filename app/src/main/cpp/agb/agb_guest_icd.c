@@ -83,6 +83,7 @@ typedef struct agb_icd_device {
 
 typedef struct agb_icd_pipeline_layout {
     uint32_t magic;
+    uint64_t host_id;
 } agb_icd_pipeline_layout;
 
 typedef struct agb_icd_queue {
@@ -838,21 +839,62 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateRenderPass(
         const VkAllocationCallbacks *pAllocator, VkRenderPass *pRenderPass) {
     agb_icd_device *d = agb_device(device);
     agb_icd_object *object;
+    agb_render_pass_blob blob;
+    const VkSubpassDescription *subpass;
     agb_rep rep;
-    const VkAttachmentDescription *att;
     int rc;
     (void) pAllocator;
     if (!d || !pCreateInfo || !pRenderPass) return VK_ERROR_INITIALIZATION_FAILED;
     *pRenderPass = VK_NULL_HANDLE;
-    if (pCreateInfo->attachmentCount != 1 || pCreateInfo->subpassCount != 1 ||
-        !pCreateInfo->pAttachments || !pCreateInfo->pSubpasses) {
+    if (pCreateInfo->attachmentCount < 1 ||
+        pCreateInfo->attachmentCount > AGB_MAX_ATTACHMENTS ||
+        pCreateInfo->subpassCount != 1 || !pCreateInfo->pAttachments ||
+        !pCreateInfo->pSubpasses ||
+        pCreateInfo->dependencyCount > AGB_MAX_ATTACHMENTS ||
+        (pCreateInfo->dependencyCount && !pCreateInfo->pDependencies)) {
         return VK_ERROR_FORMAT_NOT_SUPPORTED;
     }
-    att = &pCreateInfo->pAttachments[0];
-    if (att->samples != VK_SAMPLE_COUNT_1_BIT) return VK_ERROR_FORMAT_NOT_SUPPORTED;
-    rc = agb_call(&d->instance->client, AGB_OP_CREATE_RENDER_PASS, att->format,
-                  att->loadOp, att->storeOp, att->initialLayout, att->finalLayout,
-                  0, NULL, 0, &rep, NULL, 0);
+    memset(&blob, 0, sizeof(blob));
+    blob.attachment_count = pCreateInfo->attachmentCount;
+    for (uint32_t i = 0; i < pCreateInfo->attachmentCount; ++i) {
+        const VkAttachmentDescription *src = &pCreateInfo->pAttachments[i];
+        if (src->samples != VK_SAMPLE_COUNT_1_BIT) return VK_ERROR_FORMAT_NOT_SUPPORTED;
+        blob.attachments[i].format = (uint32_t) src->format;
+        blob.attachments[i].samples = (uint32_t) src->samples;
+        blob.attachments[i].load_op = (uint32_t) src->loadOp;
+        blob.attachments[i].store_op = (uint32_t) src->storeOp;
+        blob.attachments[i].stencil_load_op = (uint32_t) src->stencilLoadOp;
+        blob.attachments[i].stencil_store_op = (uint32_t) src->stencilStoreOp;
+        blob.attachments[i].initial_layout = (uint32_t) src->initialLayout;
+        blob.attachments[i].final_layout = (uint32_t) src->finalLayout;
+    }
+    subpass = &pCreateInfo->pSubpasses[0];
+    if (subpass->colorAttachmentCount > AGB_MAX_ATTACHMENTS ||
+        (subpass->colorAttachmentCount && !subpass->pColorAttachments)) {
+        return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    }
+    blob.color_count = subpass->colorAttachmentCount;
+    for (uint32_t i = 0; i < subpass->colorAttachmentCount; ++i) {
+        blob.color_refs[i] = (int32_t) subpass->pColorAttachments[i].attachment;
+    }
+    blob.depth_ref = -1;
+    if (subpass->pDepthStencilAttachment &&
+        subpass->pDepthStencilAttachment->attachment != VK_ATTACHMENT_UNUSED) {
+        blob.depth_ref = (int32_t) subpass->pDepthStencilAttachment->attachment;
+    }
+    blob.dependency_count = pCreateInfo->dependencyCount;
+    for (uint32_t i = 0; i < pCreateInfo->dependencyCount; ++i) {
+        const VkSubpassDependency *dep = &pCreateInfo->pDependencies[i];
+        blob.dependencies[i].src_subpass = dep->srcSubpass;
+        blob.dependencies[i].dst_subpass = dep->dstSubpass;
+        blob.dependencies[i].src_stage_mask = dep->srcStageMask;
+        blob.dependencies[i].dst_stage_mask = dep->dstStageMask;
+        blob.dependencies[i].src_access_mask = dep->srcAccessMask;
+        blob.dependencies[i].dst_access_mask = dep->dstAccessMask;
+        blob.dependencies[i].dependency_flags = dep->dependencyFlags;
+    }
+    rc = agb_call(&d->instance->client, AGB_OP_CREATE_RENDER_PASS, 0, 0, 0, 0, 0, 0,
+                  &blob, sizeof(blob), &rep, NULL, 0);
     if (rc != 0) return (VkResult) rc;
     object = (agb_icd_object *) malloc(sizeof(*object));
     if (!object) return VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -911,16 +953,26 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateFramebuffer(
         const VkAllocationCallbacks *pAllocator, VkFramebuffer *pFramebuffer) {
     agb_icd_device *d = agb_device(device);
     agb_icd_framebuffer *framebuffer;
+    uint64_t attachments[AGB_MAX_ATTACHMENTS];
     agb_rep rep;
     int rc;
     (void) pAllocator;
     if (!d || !pCreateInfo || !pFramebuffer) return VK_ERROR_INITIALIZATION_FAILED;
     *pFramebuffer = VK_NULL_HANDLE;
-    if (pCreateInfo->attachmentCount != 1) return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    if (pCreateInfo->attachmentCount < 1 ||
+        pCreateInfo->attachmentCount > AGB_MAX_ATTACHMENTS ||
+        !pCreateInfo->pAttachments) {
+        return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    }
+    for (uint32_t i = 0; i < pCreateInfo->attachmentCount; ++i) {
+        attachments[i] = ((agb_icd_object *) pCreateInfo->pAttachments[i])->host_id;
+    }
     rc = agb_call(&d->instance->client, AGB_OP_CREATE_FRAMEBUFFER,
                   ((agb_icd_object *) pCreateInfo->renderPass)->host_id,
-                  ((agb_icd_object *) pCreateInfo->pAttachments[0])->host_id,
-                  pCreateInfo->width, pCreateInfo->height, 0, 0, NULL, 0, &rep, NULL, 0);
+                  pCreateInfo->attachmentCount,
+                  pCreateInfo->width, pCreateInfo->height, 0, 0,
+                  attachments, pCreateInfo->attachmentCount * sizeof(uint64_t),
+                  &rep, NULL, 0);
     if (rc != 0) return (VkResult) rc;
     framebuffer = (agb_icd_framebuffer *) malloc(sizeof(*framebuffer));
     if (!framebuffer) return VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -946,23 +998,54 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyFramebuffer(VkDevice device, VkFramebuffer f
 VKAPI_ATTR VkResult VKAPI_CALL vkCreatePipelineLayout(
         VkDevice device, const VkPipelineLayoutCreateInfo *pCreateInfo,
         const VkAllocationCallbacks *pAllocator, VkPipelineLayout *pPipelineLayout) {
+    agb_icd_device *d = agb_device(device);
     agb_icd_pipeline_layout *layout;
-    (void) device;
-    (void) pCreateInfo;
+    agb_pipeline_layout_blob blob;
+    agb_rep rep;
+    int rc;
     (void) pAllocator;
-    if (!pPipelineLayout) return VK_ERROR_INITIALIZATION_FAILED;
+    if (!d || !pCreateInfo || !pPipelineLayout) return VK_ERROR_INITIALIZATION_FAILED;
+    *pPipelineLayout = VK_NULL_HANDLE;
+    if (pCreateInfo->setLayoutCount > AGB_MAX_DESCRIPTOR_BINDINGS ||
+        pCreateInfo->pushConstantRangeCount > AGB_MAX_PUSH_RANGES ||
+        (pCreateInfo->setLayoutCount && !pCreateInfo->pSetLayouts) ||
+        (pCreateInfo->pushConstantRangeCount && !pCreateInfo->pPushConstantRanges)) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    memset(&blob, 0, sizeof(blob));
+    blob.set_layout_count = pCreateInfo->setLayoutCount;
+    for (uint32_t i = 0; i < pCreateInfo->setLayoutCount; ++i) {
+        blob.set_layouts[i] = ((agb_icd_object *) pCreateInfo->pSetLayouts[i])->host_id;
+    }
+    blob.push_range_count = pCreateInfo->pushConstantRangeCount;
+    for (uint32_t i = 0; i < pCreateInfo->pushConstantRangeCount; ++i) {
+        blob.push_ranges[i].stage_flags = pCreateInfo->pPushConstantRanges[i].stageFlags;
+        blob.push_ranges[i].offset = pCreateInfo->pPushConstantRanges[i].offset;
+        blob.push_ranges[i].size = pCreateInfo->pPushConstantRanges[i].size;
+    }
+    rc = agb_call(&d->instance->client, AGB_OP_CREATE_PIPELINE_LAYOUT, 0, 0, 0, 0, 0, 0,
+                  &blob, sizeof(blob), &rep, NULL, 0);
+    if (rc != 0) return (VkResult) rc;
     layout = (agb_icd_pipeline_layout *) malloc(sizeof(*layout));
     if (!layout) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    memset(layout, 0, sizeof(*layout));
     layout->magic = AGB_ICD_MAGIC;
+    layout->host_id = rep.a;
     *pPipelineLayout = (VkPipelineLayout) layout;
     return VK_SUCCESS;
 }
 
 VKAPI_ATTR void VKAPI_CALL vkDestroyPipelineLayout(VkDevice device, VkPipelineLayout pipelineLayout,
                                                    const VkAllocationCallbacks *pAllocator) {
-    (void) device;
+    agb_icd_device *d = agb_device(device);
+    agb_icd_pipeline_layout *layout = (agb_icd_pipeline_layout *) pipelineLayout;
     (void) pAllocator;
-    free(pipelineLayout);
+    if (!d || !layout) return;
+    if (layout->magic == AGB_ICD_MAGIC) {
+        agb_call(&d->instance->client, AGB_OP_DESTROY, AGB_OBJ_PIPELINE_LAYOUT,
+                 layout->host_id, 0, 0, 0, 0, NULL, 0, NULL, NULL, 0);
+    }
+    free(layout);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateGraphicsPipelines(
@@ -971,13 +1054,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateGraphicsPipelines(
         const VkAllocationCallbacks *pAllocator, VkPipeline *pPipelines) {
     agb_icd_device *d = agb_device(device);
     const VkGraphicsPipelineCreateInfo *info;
-    const VkPipelineVertexInputStateCreateInfo *vertex_input;
-    agb_vertex_attr attributes[16];
-    uint32_t attribute_count = 0;
-    uint64_t vs = 0, fs = 0, render_pass = 0;
-    uint32_t stride = 0;
-    uint32_t topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    uint32_t cull = VK_CULL_MODE_NONE;
+    agb_pipeline_blob blob;
     agb_rep rep;
     int rc;
     (void) pipelineCache;
@@ -985,42 +1062,154 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateGraphicsPipelines(
     if (!d || !pCreateInfos || !pPipelines) return VK_ERROR_INITIALIZATION_FAILED;
     if (createInfoCount != 1) return VK_ERROR_INITIALIZATION_FAILED;
     info = &pCreateInfos[0];
-    if (!info->pVertexInputState || !info->pInputAssemblyState || !info->pRasterizationState) {
-        return VK_ERROR_INITIALIZATION_FAILED;
-    }
-    if (info->pDepthStencilState && info->pDepthStencilState->depthTestEnable) {
-        return VK_ERROR_FEATURE_NOT_PRESENT;
-    }
+
+    memset(&blob, 0, sizeof(blob));
     for (uint32_t s = 0; s < info->stageCount; ++s) {
-        if (info->pStages[s].stage == VK_SHADER_STAGE_VERTEX_BIT) {
-            vs = ((agb_icd_object *) info->pStages[s].module)->host_id;
-        } else if (info->pStages[s].stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
-            fs = ((agb_icd_object *) info->pStages[s].module)->host_id;
+        const VkPipelineShaderStageCreateInfo *stage = &info->pStages[s];
+        uint64_t host = ((agb_icd_object *) stage->module)->host_id;
+        if (stage->stage == VK_SHADER_STAGE_VERTEX_BIT) {
+            blob.vs = host;
+        } else if (stage->stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
+            blob.fs = host;
         } else {
             return VK_ERROR_FEATURE_NOT_PRESENT;
         }
     }
-    if (!vs || !fs) return VK_ERROR_INITIALIZATION_FAILED;
-    vertex_input = info->pVertexInputState;
-    if (vertex_input->vertexBindingDescriptionCount != 1 ||
-        vertex_input->vertexAttributeDescriptionCount > 16) {
+    if (!blob.vs || !blob.fs) return VK_ERROR_INITIALIZATION_FAILED;
+    if (info->layout) {
+        blob.layout = ((agb_icd_pipeline_layout *) info->layout)->host_id;
+    }
+    blob.render_pass = ((agb_icd_object *) info->renderPass)->host_id;
+    blob.subpass = info->subpass;
+
+    if (info->pInputAssemblyState) {
+        blob.topology = (uint32_t) info->pInputAssemblyState->topology;
+        blob.primitive_restart = info->pInputAssemblyState->primitiveRestartEnable;
+    } else {
+        blob.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    }
+
+    if (info->pRasterizationState) {
+        const VkPipelineRasterizationStateCreateInfo *r = info->pRasterizationState;
+        blob.cull_mode = r->cullMode;
+        blob.front_face = (uint32_t) r->frontFace;
+        blob.polygon_mode = (uint32_t) r->polygonMode;
+        blob.depth_clamp_enable = r->depthClampEnable;
+        blob.rasterizer_discard = r->rasterizerDiscardEnable;
+        blob.depth_bias_enable = r->depthBiasEnable;
+        memcpy(&blob.depth_bias_constant_bits, &r->depthBiasConstantFactor, 4);
+        memcpy(&blob.depth_bias_slope_bits, &r->depthBiasSlopeFactor, 4);
+        memcpy(&blob.depth_bias_clamp_bits, &r->depthBiasClamp, 4);
+        memcpy(&blob.line_width_bits, &r->lineWidth, 4);
+    } else {
+        blob.front_face = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        blob.polygon_mode = VK_POLYGON_MODE_FILL;
+        memcpy(&blob.line_width_bits, &(const float){1.0f}, 4);
+    }
+
+    if (info->pMultisampleState) {
+        const VkPipelineMultisampleStateCreateInfo *m = info->pMultisampleState;
+        blob.rasterization_samples = (uint32_t) m->rasterizationSamples;
+        blob.sample_shading_enable = m->sampleShadingEnable;
+        memcpy(&blob.min_sample_shading_bits, &m->minSampleShading, 4);
+        blob.alpha_to_coverage_enable = m->alphaToCoverageEnable;
+        blob.alpha_to_one_enable = m->alphaToOneEnable;
+    } else {
+        blob.rasterization_samples = VK_SAMPLE_COUNT_1_BIT;
+    }
+
+    if (info->pDepthStencilState) {
+        const VkPipelineDepthStencilStateCreateInfo *ds = info->pDepthStencilState;
+        blob.depth_test_enable = ds->depthTestEnable;
+        blob.depth_write_enable = ds->depthWriteEnable;
+        blob.depth_compare_op = (uint32_t) ds->depthCompareOp;
+        blob.depth_bounds_test_enable = ds->depthBoundsTestEnable;
+        blob.stencil_test_enable = ds->stencilTestEnable;
+        memcpy(&blob.depth_bounds_min_bits, &ds->minDepthBounds, 4);
+        memcpy(&blob.depth_bounds_max_bits, &ds->maxDepthBounds, 4);
+        blob.stencil_front.fail_op = (uint32_t) ds->front.failOp;
+        blob.stencil_front.pass_op = (uint32_t) ds->front.passOp;
+        blob.stencil_front.depth_fail_op = (uint32_t) ds->front.depthFailOp;
+        blob.stencil_front.compare_op = (uint32_t) ds->front.compareOp;
+        blob.stencil_front.compare_mask = ds->front.compareMask;
+        blob.stencil_front.write_mask = ds->front.writeMask;
+        blob.stencil_front.reference = ds->front.reference;
+        blob.stencil_back.fail_op = (uint32_t) ds->back.failOp;
+        blob.stencil_back.pass_op = (uint32_t) ds->back.passOp;
+        blob.stencil_back.depth_fail_op = (uint32_t) ds->back.depthFailOp;
+        blob.stencil_back.compare_op = (uint32_t) ds->back.compareOp;
+        blob.stencil_back.compare_mask = ds->back.compareMask;
+        blob.stencil_back.write_mask = ds->back.writeMask;
+        blob.stencil_back.reference = ds->back.reference;
+    } else {
+        blob.depth_compare_op = VK_COMPARE_OP_ALWAYS;
+        memcpy(&blob.depth_bounds_min_bits, &(const float){0.0f}, 4);
+        memcpy(&blob.depth_bounds_max_bits, &(const float){1.0f}, 4);
+    }
+
+    if (info->pColorBlendState) {
+        const VkPipelineColorBlendStateCreateInfo *cb = info->pColorBlendState;
+        if (cb->attachmentCount > AGB_MAX_ATTACHMENTS) return VK_ERROR_FEATURE_NOT_PRESENT;
+        blob.color_attachment_count = cb->attachmentCount;
+        blob.logic_op_enable = cb->logicOpEnable;
+        blob.logic_op = (uint32_t) cb->logicOp;
+        for (int c = 0; c < 4; ++c) memcpy(&blob.blend_constant_bits[c], &cb->blendConstants[c], 4);
+        for (uint32_t i = 0; i < cb->attachmentCount; ++i) {
+            const VkPipelineColorBlendAttachmentState *a = &cb->pAttachments[i];
+            blob.blends[i].blend_enable = a->blendEnable;
+            blob.blends[i].src_color = (uint32_t) a->srcColorBlendFactor;
+            blob.blends[i].dst_color = (uint32_t) a->dstColorBlendFactor;
+            blob.blends[i].color_op = (uint32_t) a->colorBlendOp;
+            blob.blends[i].src_alpha = (uint32_t) a->srcAlphaBlendFactor;
+            blob.blends[i].dst_alpha = (uint32_t) a->dstAlphaBlendFactor;
+            blob.blends[i].alpha_op = (uint32_t) a->alphaBlendOp;
+            blob.blends[i].write_mask = a->colorWriteMask;
+        }
+    }
+
+    blob.viewport_count = info->pViewportState ? info->pViewportState->viewportCount : 1;
+    blob.scissor_count = info->pViewportState ? info->pViewportState->scissorCount : 1;
+    if (blob.viewport_count < 1) blob.viewport_count = 1;
+    if (blob.scissor_count < 1) blob.scissor_count = 1;
+    if (blob.viewport_count > 8 || blob.scissor_count > 8) {
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
-    stride = vertex_input->pVertexBindingDescriptions[0].stride;
-    for (uint32_t a = 0; a < vertex_input->vertexAttributeDescriptionCount; ++a) {
-        attributes[a].location = vertex_input->pVertexAttributeDescriptions[a].location;
-        attributes[a].format = vertex_input->pVertexAttributeDescriptions[a].format;
-        attributes[a].offset = vertex_input->pVertexAttributeDescriptions[a].offset;
-        attributes[a].reserved = 0;
+    if (info->pDynamicState && info->pDynamicState->pDynamicStates) {
+        uint32_t count = info->pDynamicState->dynamicStateCount;
+        if (count > AGB_MAX_DYNAMIC_STATES) return VK_ERROR_FEATURE_NOT_PRESENT;
+        blob.dynamic_state_count = count;
+        for (uint32_t i = 0; i < count; ++i) {
+            blob.dynamic_states[i] = (uint32_t) info->pDynamicState->pDynamicStates[i];
+        }
     }
-    attribute_count = vertex_input->vertexAttributeDescriptionCount;
-    topology = info->pInputAssemblyState->topology;
-    cull = info->pRasterizationState->cullMode;
-    render_pass = ((agb_icd_object *) info->renderPass)->host_id;
 
-    rc = agb_call(&d->instance->client, AGB_OP_CREATE_PIPELINE, vs, fs, render_pass, stride,
-                  topology, cull, attributes, attribute_count * sizeof(agb_vertex_attr),
-                  &rep, NULL, 0);
+    if (info->pVertexInputState) {
+        const VkPipelineVertexInputStateCreateInfo *vi = info->pVertexInputState;
+        if (vi->vertexBindingDescriptionCount > AGB_MAX_VERTEX_BINDINGS ||
+            vi->vertexAttributeDescriptionCount > AGB_MAX_VERTEX_ATTRIBS ||
+            (vi->vertexBindingDescriptionCount && !vi->pVertexBindingDescriptions) ||
+            (vi->vertexAttributeDescriptionCount && !vi->pVertexAttributeDescriptions)) {
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
+        blob.vertex_binding_count = vi->vertexBindingDescriptionCount;
+        for (uint32_t i = 0; i < vi->vertexBindingDescriptionCount; ++i) {
+            const VkVertexInputBindingDescription *src = &vi->pVertexBindingDescriptions[i];
+            blob.vertex_bindings[i].binding = src->binding;
+            blob.vertex_bindings[i].stride = src->stride;
+            blob.vertex_bindings[i].input_rate = (uint32_t) src->inputRate;
+        }
+        blob.vertex_attribute_count = vi->vertexAttributeDescriptionCount;
+        for (uint32_t i = 0; i < vi->vertexAttributeDescriptionCount; ++i) {
+            const VkVertexInputAttributeDescription *src = &vi->pVertexAttributeDescriptions[i];
+            blob.vertex_attributes[i].location = src->location;
+            blob.vertex_attributes[i].format = (uint32_t) src->format;
+            blob.vertex_attributes[i].offset = src->offset;
+            blob.vertex_attributes[i].reserved = src->binding;
+        }
+    }
+
+    rc = agb_call(&d->instance->client, AGB_OP_CREATE_PIPELINE, 0, 0, 0, 0, 0, 0,
+                  &blob, sizeof(blob), &rep, NULL, 0);
     if (rc != 0) return (VkResult) rc;
     {
         agb_icd_object *object = (agb_icd_object *) malloc(sizeof(*object));
@@ -1209,38 +1398,524 @@ VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(
         uint32_t memoryBarrierCount, const VkMemoryBarrier *pMemoryBarriers,
         uint32_t bufferMemoryBarrierCount, const VkBufferMemoryBarrier *pBufferMemoryBarriers,
         uint32_t imageMemoryBarrierCount, const VkImageMemoryBarrier *pImageMemoryBarriers) {
-    /* Supported subset: a single image barrier. The host turns it into the
-       colour-attachment -> transfer dependency that drivers such as Mali need
-       after a render pass. */
+    /* Each image barrier is forwarded with its real layouts and access masks.
+       Buffer barriers become one conservative device-wide memory barrier. */
     agb_icd_object *cmd = (agb_icd_object *) commandBuffer;
-    (void) srcStageMask;
-    (void) dstStageMask;
-    (void) dependencyFlags;
-    (void) memoryBarrierCount;
-    (void) pMemoryBarriers;
-    (void) bufferMemoryBarrierCount;
-    (void) pBufferMemoryBarriers;
     if (!g_instance || !cmd || cmd->kind != AGB_OBJ_CMD) return;
-    if (imageMemoryBarrierCount != 1 || !pImageMemoryBarriers) return;
-    agb_call(&g_instance->client, AGB_OP_CMD_IMAGE_BARRIER, cmd->host_id,
-             ((agb_icd_image *) pImageMemoryBarriers[0].image)->base.host_id,
-             0, 0, 0, 0, NULL, 0, NULL, NULL, 0);
+    if ((memoryBarrierCount || bufferMemoryBarrierCount) &&
+        (srcStageMask || dstStageMask)) {
+        VkAccessFlags srcAccess = 0;
+        VkAccessFlags dstAccess = 0;
+        for (uint32_t i = 0; i < memoryBarrierCount && pMemoryBarriers; ++i) {
+            srcAccess |= pMemoryBarriers[i].srcAccessMask;
+            dstAccess |= pMemoryBarriers[i].dstAccessMask;
+        }
+        for (uint32_t i = 0; i < bufferMemoryBarrierCount && pBufferMemoryBarriers; ++i) {
+            srcAccess |= pBufferMemoryBarriers[i].srcAccessMask;
+            dstAccess |= pBufferMemoryBarriers[i].dstAccessMask;
+        }
+        agb_call(&g_instance->client, AGB_OP_CMD_MEMORY_BARRIER, cmd->host_id,
+                 srcStageMask, dstStageMask, srcAccess, dstAccess, dependencyFlags,
+                 NULL, 0, NULL, NULL, 0);
+    }
+    if (!imageMemoryBarrierCount || !pImageMemoryBarriers) return;
+    for (uint32_t i = 0; i < imageMemoryBarrierCount; ++i) {
+        const VkImageMemoryBarrier *b = &pImageMemoryBarriers[i];
+        agb_image_barrier_blob blob;
+        memset(&blob, 0, sizeof(blob));
+        blob.old_layout = (uint32_t) b->oldLayout;
+        blob.new_layout = (uint32_t) b->newLayout;
+        blob.aspect_mask = b->subresourceRange.aspectMask;
+        blob.base_mip = b->subresourceRange.baseMipLevel;
+        blob.mip_count = b->subresourceRange.levelCount;
+        blob.base_layer = b->subresourceRange.baseArrayLayer;
+        blob.layer_count = b->subresourceRange.layerCount;
+        blob.src_stage_mask = srcStageMask;
+        blob.dst_stage_mask = dstStageMask;
+        blob.src_access_mask = b->srcAccessMask;
+        blob.dst_access_mask = b->dstAccessMask;
+        blob.dependency_flags = dependencyFlags;
+        agb_call(&g_instance->client, AGB_OP_CMD_IMAGE_BARRIER, cmd->host_id,
+                 ((agb_icd_object *) b->image)->host_id, 0, 0, 0, 0,
+                 &blob, sizeof(blob), NULL, NULL, 0);
+    }
 }
+
+/* ------------------------------------------------- descriptors and samplers */
+
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateSampler(
+        VkDevice device, const VkSamplerCreateInfo *pCreateInfo,
+        const VkAllocationCallbacks *pAllocator, VkSampler *pSampler) {
+    agb_icd_device *d = agb_device(device);
+    agb_sampler_blob blob;
+    agb_rep rep;
+    int rc;
+    (void) pAllocator;
+    if (!d || !pCreateInfo || !pSampler) return VK_ERROR_INITIALIZATION_FAILED;
+    *pSampler = VK_NULL_HANDLE;
+    memset(&blob, 0, sizeof(blob));
+    blob.mag_filter = (uint32_t) pCreateInfo->magFilter;
+    blob.min_filter = (uint32_t) pCreateInfo->minFilter;
+    blob.mipmap_mode = (uint32_t) pCreateInfo->mipmapMode;
+    blob.address_u = (uint32_t) pCreateInfo->addressModeU;
+    blob.address_v = (uint32_t) pCreateInfo->addressModeV;
+    blob.address_w = (uint32_t) pCreateInfo->addressModeW;
+    blob.anisotropy_enable = pCreateInfo->anisotropyEnable;
+    memcpy(&blob.max_anisotropy_bits, &pCreateInfo->maxAnisotropy, 4);
+    blob.compare_enable = pCreateInfo->compareEnable;
+    blob.compare_op = (uint32_t) pCreateInfo->compareOp;
+    memcpy(&blob.min_lod_bits, &pCreateInfo->minLod, 4);
+    memcpy(&blob.max_lod_bits, &pCreateInfo->maxLod, 4);
+    memcpy(&blob.mip_lod_bias_bits, &pCreateInfo->mipLodBias, 4);
+    blob.border_color = (uint32_t) pCreateInfo->borderColor;
+    blob.unnormalized_coordinates = pCreateInfo->unnormalizedCoordinates;
+    rc = agb_call(&d->instance->client, AGB_OP_CREATE_SAMPLER, 0, 0, 0, 0, 0, 0,
+                  &blob, sizeof(blob), &rep, NULL, 0);
+    if (rc != 0) return (VkResult) rc;
+    {
+        agb_icd_object *object = (agb_icd_object *) malloc(sizeof(*object));
+        if (!object) return VK_ERROR_OUT_OF_HOST_MEMORY;
+        memset(object, 0, sizeof(*object));
+        object->kind = AGB_OBJ_SAMPLER;
+        object->host_id = rep.a;
+        *pSampler = (VkSampler) object;
+    }
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR void VKAPI_CALL vkDestroySampler(VkDevice device, VkSampler sampler,
+                                            const VkAllocationCallbacks *pAllocator) {
+    agb_icd_device *d = agb_device(device);
+    (void) pAllocator;
+    if (!d || !sampler) return;
+    agb_call(&d->instance->client, AGB_OP_DESTROY, AGB_OBJ_SAMPLER,
+             ((agb_icd_object *) sampler)->host_id, 0, 0, 0, 0, NULL, 0, NULL, NULL, 0);
+    free(sampler);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateDescriptorSetLayout(
+        VkDevice device, const VkDescriptorSetLayoutCreateInfo *pCreateInfo,
+        const VkAllocationCallbacks *pAllocator, VkDescriptorSetLayout *pSetLayout) {
+    agb_icd_device *d = agb_device(device);
+    agb_binding_blob bindings[AGB_MAX_DESCRIPTOR_BINDINGS];
+    agb_rep rep;
+    int rc;
+    (void) pAllocator;
+    if (!d || !pCreateInfo || !pSetLayout) return VK_ERROR_INITIALIZATION_FAILED;
+    *pSetLayout = VK_NULL_HANDLE;
+    if (pCreateInfo->bindingCount > AGB_MAX_DESCRIPTOR_BINDINGS ||
+        (pCreateInfo->bindingCount && !pCreateInfo->pBindings)) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    memset(bindings, 0, sizeof(bindings));
+    for (uint32_t i = 0; i < pCreateInfo->bindingCount; ++i) {
+        bindings[i].binding = pCreateInfo->pBindings[i].binding;
+        bindings[i].descriptor_type = (uint32_t) pCreateInfo->pBindings[i].descriptorType;
+        bindings[i].descriptor_count = pCreateInfo->pBindings[i].descriptorCount;
+        bindings[i].stage_flags = pCreateInfo->pBindings[i].stageFlags;
+        /* Immutable samplers are not forwarded: DXVK 1.10 does not use them. */
+        if (pCreateInfo->pBindings[i].pImmutableSamplers) return VK_ERROR_FEATURE_NOT_PRESENT;
+    }
+    rc = agb_call(&d->instance->client, AGB_OP_CREATE_DSL, 0, 0, 0, 0, 0, 0,
+                  bindings, pCreateInfo->bindingCount * (uint32_t) sizeof(agb_binding_blob),
+                  &rep, NULL, 0);
+    if (rc != 0) return (VkResult) rc;
+    {
+        agb_icd_object *object = (agb_icd_object *) malloc(sizeof(*object));
+        if (!object) return VK_ERROR_OUT_OF_HOST_MEMORY;
+        memset(object, 0, sizeof(*object));
+        object->kind = AGB_OBJ_DSL;
+        object->host_id = rep.a;
+        *pSetLayout = (VkDescriptorSetLayout) object;
+    }
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR void VKAPI_CALL vkDestroyDescriptorSetLayout(
+        VkDevice device, VkDescriptorSetLayout descriptorSetLayout,
+        const VkAllocationCallbacks *pAllocator) {
+    agb_icd_device *d = agb_device(device);
+    (void) pAllocator;
+    if (!d || !descriptorSetLayout) return;
+    agb_call(&d->instance->client, AGB_OP_DESTROY, AGB_OBJ_DSL,
+             ((agb_icd_object *) descriptorSetLayout)->host_id, 0, 0, 0, 0,
+             NULL, 0, NULL, NULL, 0);
+    free(descriptorSetLayout);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateDescriptorPool(
+        VkDevice device, const VkDescriptorPoolCreateInfo *pCreateInfo,
+        const VkAllocationCallbacks *pAllocator, VkDescriptorPool *pDescriptorPool) {
+    agb_icd_device *d = agb_device(device);
+    agb_pool_size_blob sizes[AGB_MAX_POOL_SIZES];
+    agb_rep rep;
+    int rc;
+    (void) pAllocator;
+    if (!d || !pCreateInfo || !pDescriptorPool) return VK_ERROR_INITIALIZATION_FAILED;
+    *pDescriptorPool = VK_NULL_HANDLE;
+    if (pCreateInfo->poolSizeCount > AGB_MAX_POOL_SIZES ||
+        (pCreateInfo->poolSizeCount && !pCreateInfo->pPoolSizes)) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    memset(sizes, 0, sizeof(sizes));
+    for (uint32_t i = 0; i < pCreateInfo->poolSizeCount; ++i) {
+        sizes[i].descriptor_type = (uint32_t) pCreateInfo->pPoolSizes[i].type;
+        sizes[i].descriptor_count = pCreateInfo->pPoolSizes[i].descriptorCount;
+    }
+    rc = agb_call(&d->instance->client, AGB_OP_CREATE_DS_POOL, pCreateInfo->maxSets,
+                  0, 0, 0, 0, 0, sizes,
+                  pCreateInfo->poolSizeCount * (uint32_t) sizeof(agb_pool_size_blob),
+                  &rep, NULL, 0);
+    if (rc != 0) return (VkResult) rc;
+    {
+        agb_icd_object *object = (agb_icd_object *) malloc(sizeof(*object));
+        if (!object) return VK_ERROR_OUT_OF_HOST_MEMORY;
+        memset(object, 0, sizeof(*object));
+        object->kind = AGB_OBJ_DS_POOL;
+        object->host_id = rep.a;
+        *pDescriptorPool = (VkDescriptorPool) object;
+    }
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR void VKAPI_CALL vkDestroyDescriptorPool(
+        VkDevice device, VkDescriptorPool descriptorPool,
+        const VkAllocationCallbacks *pAllocator) {
+    agb_icd_device *d = agb_device(device);
+    (void) pAllocator;
+    if (!d || !descriptorPool) return;
+    agb_call(&d->instance->client, AGB_OP_DESTROY, AGB_OBJ_DS_POOL,
+             ((agb_icd_object *) descriptorPool)->host_id, 0, 0, 0, 0,
+             NULL, 0, NULL, NULL, 0);
+    free(descriptorPool);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkAllocateDescriptorSets(
+        VkDevice device, const VkDescriptorSetAllocateInfo *pAllocateInfo,
+        VkDescriptorSet *pDescriptorSets) {
+    agb_icd_device *d = agb_device(device);
+    agb_rep rep;
+    int rc;
+    if (!d || !pAllocateInfo || !pDescriptorSets) return VK_ERROR_INITIALIZATION_FAILED;
+    if (pAllocateInfo->descriptorSetCount != 1 || !pAllocateInfo->pSetLayouts) {
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    rc = agb_call(&d->instance->client, AGB_OP_ALLOC_DS,
+                  ((agb_icd_object *) pAllocateInfo->descriptorPool)->host_id,
+                  ((agb_icd_object *) pAllocateInfo->pSetLayouts[0])->host_id,
+                  0, 0, 0, 0, NULL, 0, &rep, NULL, 0);
+    if (rc != 0) return (VkResult) rc;
+    {
+        agb_icd_object *object = (agb_icd_object *) malloc(sizeof(*object));
+        if (!object) return VK_ERROR_OUT_OF_HOST_MEMORY;
+        memset(object, 0, sizeof(*object));
+        object->kind = AGB_OBJ_DS;
+        object->host_id = rep.a;
+        pDescriptorSets[0] = (VkDescriptorSet) object;
+    }
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR void VKAPI_CALL vkUpdateDescriptorSets(
+        VkDevice device, uint32_t descriptorWriteCount,
+        const VkWriteDescriptorSet *pDescriptorWrites, uint32_t descriptorCopyCount,
+        const VkCopyDescriptorSet *pDescriptorCopies) {
+    agb_icd_device *d = agb_device(device);
+    agb_descriptor_write_blob writes[AGB_MAX_DESCRIPTOR_WRITES];
+    uint32_t count = 0;
+    (void) pDescriptorCopies;
+    if (!d || descriptorCopyCount) return;
+    if (descriptorWriteCount && !pDescriptorWrites) return;
+    if (descriptorWriteCount > AGB_MAX_DESCRIPTOR_WRITES) return;
+    memset(writes, 0, sizeof(writes));
+    while (count < descriptorWriteCount) {
+        const VkWriteDescriptorSet *src = &pDescriptorWrites[count];
+        agb_descriptor_write_blob *dst = &writes[count];
+        if (src->descriptorCount != 1) return;
+        dst->set = ((agb_icd_object *) src->dstSet)->host_id;
+        dst->binding = src->dstBinding;
+        dst->array_element = src->dstArrayElement;
+        dst->descriptor_type = (uint32_t) src->descriptorType;
+        switch (src->descriptorType) {
+            case VK_DESCRIPTOR_TYPE_SAMPLER:
+            case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+            case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+            case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: {
+                if (!src->pImageInfo) return;
+                dst->image_layout = (uint32_t) src->pImageInfo->imageLayout;
+                if (src->pImageInfo->sampler) {
+                    dst->sampler = ((agb_icd_object *) src->pImageInfo->sampler)->host_id;
+                }
+                if (src->pImageInfo->imageView) {
+                    dst->image_view = ((agb_icd_object *) src->pImageInfo->imageView)->host_id;
+                }
+                break;
+            }
+            default: {
+                if (!src->pBufferInfo) return;
+                dst->buffer = ((agb_icd_object *) src->pBufferInfo->buffer)->host_id;
+                dst->offset = src->pBufferInfo->offset;
+                dst->range = src->pBufferInfo->range;
+                break;
+            }
+        }
+        count++;
+    }
+    if (!count) return;
+    agb_call(&d->instance->client, AGB_OP_UPDATE_DS, 0, 0, 0, 0, 0, 0,
+             writes, count * (uint32_t) sizeof(agb_descriptor_write_blob), NULL, NULL, 0);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateSemaphore(
+        VkDevice device, const VkSemaphoreCreateInfo *pCreateInfo,
+        const VkAllocationCallbacks *pAllocator, VkSemaphore *pSemaphore) {
+    agb_icd_device *d = agb_device(device);
+    agb_rep rep;
+    int rc;
+    (void) pCreateInfo;
+    (void) pAllocator;
+    if (!d || !pSemaphore) return VK_ERROR_INITIALIZATION_FAILED;
+    *pSemaphore = VK_NULL_HANDLE;
+    rc = agb_call(&d->instance->client, AGB_OP_CREATE_SEMAPHORE, 0, 0, 0, 0, 0, 0,
+                  NULL, 0, &rep, NULL, 0);
+    if (rc != 0) return (VkResult) rc;
+    {
+        agb_icd_object *object = (agb_icd_object *) malloc(sizeof(*object));
+        if (!object) return VK_ERROR_OUT_OF_HOST_MEMORY;
+        memset(object, 0, sizeof(*object));
+        object->kind = AGB_OBJ_SEMAPHORE;
+        object->host_id = rep.a;
+        *pSemaphore = (VkSemaphore) object;
+    }
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR void VKAPI_CALL vkDestroySemaphore(VkDevice device, VkSemaphore semaphore,
+                                              const VkAllocationCallbacks *pAllocator) {
+    agb_icd_device *d = agb_device(device);
+    (void) pAllocator;
+    if (!d || !semaphore) return;
+    agb_call(&d->instance->client, AGB_OP_DESTROY, AGB_OBJ_SEMAPHORE,
+             ((agb_icd_object *) semaphore)->host_id, 0, 0, 0, 0, NULL, 0, NULL, NULL, 0);
+    free(semaphore);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdBindDescriptorSets(
+        VkCommandBuffer commandBuffer, VkPipelineBindPoint pipelineBindPoint,
+        VkPipelineLayout layout, uint32_t firstSet, uint32_t descriptorSetCount,
+        const VkDescriptorSet *pDescriptorSets, uint32_t dynamicOffsetCount,
+        const uint32_t *pDynamicOffsets) {
+    agb_icd_object *cmd = (agb_icd_object *) commandBuffer;
+    uint64_t ids[AGB_MAX_DESCRIPTOR_BINDINGS];
+    (void) pDynamicOffsets;
+    if (!g_instance || !cmd || cmd->kind != AGB_OBJ_CMD || !layout) return;
+    if (dynamicOffsetCount) return;
+    if (descriptorSetCount < 1 || descriptorSetCount > AGB_MAX_DESCRIPTOR_BINDINGS) return;
+    for (uint32_t i = 0; i < descriptorSetCount; ++i) {
+        ids[i] = ((agb_icd_object *) pDescriptorSets[i])->host_id;
+    }
+    agb_call(&g_instance->client, AGB_OP_CMD_BIND_DS, cmd->host_id,
+             ((agb_icd_pipeline_layout *) layout)->host_id, firstSet,
+             descriptorSetCount, (uint64_t) pipelineBindPoint, 0,
+             ids, descriptorSetCount * (uint32_t) sizeof(uint64_t), NULL, NULL, 0);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdPushConstants(
+        VkCommandBuffer commandBuffer, VkPipelineLayout layout,
+        VkShaderStageFlags stageFlags, uint32_t offset, uint32_t size,
+        const void *pValues) {
+    agb_icd_object *cmd = (agb_icd_object *) commandBuffer;
+    if (!g_instance || !cmd || cmd->kind != AGB_OBJ_CMD || !layout) return;
+    if (!pValues || size > AGB_MAX_PAYLOAD) return;
+    agb_call(&g_instance->client, AGB_OP_CMD_PUSH_CONSTANTS, cmd->host_id,
+             ((agb_icd_pipeline_layout *) layout)->host_id, stageFlags, offset, size, 0,
+             pValues, size, NULL, NULL, 0);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdBindIndexBuffer(
+        VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset,
+        VkIndexType indexType) {
+    agb_icd_object *cmd = (agb_icd_object *) commandBuffer;
+    if (!g_instance || !cmd || cmd->kind != AGB_OBJ_CMD || !buffer) return;
+    agb_call(&g_instance->client, AGB_OP_CMD_BIND_IB, cmd->host_id,
+             ((agb_icd_object *) buffer)->host_id, offset, (uint64_t) indexType, 0, 0,
+             NULL, 0, NULL, NULL, 0);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdDrawIndexed(
+        VkCommandBuffer commandBuffer, uint32_t indexCount, uint32_t instanceCount,
+        uint32_t firstIndex, int32_t vertexOffset, uint32_t firstInstance) {
+    agb_icd_object *cmd = (agb_icd_object *) commandBuffer;
+    if (!g_instance || !cmd || cmd->kind != AGB_OBJ_CMD) return;
+    agb_call(&g_instance->client, AGB_OP_CMD_DRAW_INDEXED, cmd->host_id,
+             indexCount, instanceCount, firstIndex, (uint64_t) (int64_t) vertexOffset,
+             firstInstance, NULL, 0, NULL, NULL, 0);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdCopyBuffer(
+        VkCommandBuffer commandBuffer, VkBuffer srcBuffer, VkBuffer dstBuffer,
+        uint32_t regionCount, const VkBufferCopy *pRegions) {
+    agb_icd_object *cmd = (agb_icd_object *) commandBuffer;
+    if (!g_instance || !cmd || cmd->kind != AGB_OBJ_CMD || !srcBuffer || !dstBuffer) return;
+    if (!pRegions || regionCount != 1) return;
+    agb_call(&g_instance->client, AGB_OP_CMD_COPY_BUFFER, cmd->host_id,
+             ((agb_icd_object *) srcBuffer)->host_id,
+             ((agb_icd_object *) dstBuffer)->host_id,
+             pRegions[0].srcOffset, pRegions[0].dstOffset, pRegions[0].size,
+             NULL, 0, NULL, NULL, 0);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdCopyBufferToImage(
+        VkCommandBuffer commandBuffer, VkBuffer srcBuffer, VkImage dstImage,
+        VkImageLayout dstImageLayout, uint32_t regionCount,
+        const VkBufferImageCopy *pRegions) {
+    agb_icd_object *cmd = (agb_icd_object *) commandBuffer;
+    agb_image_copy_blob blob;
+    agb_icd_image *image = (agb_icd_image *) dstImage;
+    if (!g_instance || !cmd || cmd->kind != AGB_OBJ_CMD || !srcBuffer || !image) return;
+    if (!pRegions || regionCount != 1) return;
+    memset(&blob, 0, sizeof(blob));
+    blob.aspect_mask = pRegions[0].imageSubresource.aspectMask;
+    blob.mip_level = pRegions[0].imageSubresource.mipLevel;
+    blob.base_layer = pRegions[0].imageSubresource.baseArrayLayer;
+    blob.layer_count = pRegions[0].imageSubresource.layerCount;
+    blob.width = pRegions[0].imageExtent.width;
+    blob.height = pRegions[0].imageExtent.height;
+    blob.depth = pRegions[0].imageExtent.depth;
+    blob.offset_x = (uint32_t) pRegions[0].imageOffset.x;
+    blob.offset_y = (uint32_t) pRegions[0].imageOffset.y;
+    blob.offset_z = (uint32_t) pRegions[0].imageOffset.z;
+    blob.image_layout = (uint32_t) dstImageLayout;
+    agb_call(&g_instance->client, AGB_OP_CMD_COPY_BUFFER_TO_IMAGE, cmd->host_id,
+             ((agb_icd_object *) srcBuffer)->host_id, image->base.host_id,
+             pRegions[0].bufferOffset, 0, 0, &blob, sizeof(blob), NULL, NULL, 0);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdCopyImage(
+        VkCommandBuffer commandBuffer, VkImage srcImage, VkImageLayout srcImageLayout,
+        VkImage dstImage, VkImageLayout dstImageLayout, uint32_t regionCount,
+        const VkImageCopy *pRegions) {
+    agb_icd_object *cmd = (agb_icd_object *) commandBuffer;
+    agb_image_copy_blob blob;
+    if (!g_instance || !cmd || cmd->kind != AGB_OBJ_CMD || !srcImage || !dstImage) return;
+    if (!pRegions || regionCount != 1) return;
+    memset(&blob, 0, sizeof(blob));
+    blob.aspect_mask = pRegions[0].srcSubresource.aspectMask;
+    blob.mip_level = pRegions[0].srcSubresource.mipLevel;
+    blob.base_layer = pRegions[0].srcSubresource.baseArrayLayer;
+    blob.layer_count = pRegions[0].srcSubresource.layerCount;
+    blob.width = pRegions[0].extent.width;
+    blob.height = pRegions[0].extent.height;
+    blob.depth = pRegions[0].extent.depth;
+    blob.offset_x = (uint32_t) pRegions[0].srcOffset.x;
+    blob.offset_y = (uint32_t) pRegions[0].srcOffset.y;
+    blob.offset_z = (uint32_t) pRegions[0].srcOffset.z;
+    blob.dst_offset_x = (uint32_t) pRegions[0].dstOffset.x;
+    blob.dst_offset_y = (uint32_t) pRegions[0].dstOffset.y;
+    blob.dst_offset_z = (uint32_t) pRegions[0].dstOffset.z;
+    agb_call(&g_instance->client, AGB_OP_CMD_COPY_IMAGE, cmd->host_id,
+             ((agb_icd_object *) srcImage)->host_id,
+             ((agb_icd_object *) dstImage)->host_id,
+             (uint64_t) srcImageLayout, (uint64_t) dstImageLayout, 0,
+             &blob, sizeof(blob), NULL, NULL, 0);
+}
+
+/* ---------------------------------------------------------- dynamic state */
 
 VKAPI_ATTR void VKAPI_CALL vkCmdSetViewport(VkCommandBuffer commandBuffer, uint32_t firstViewport,
                                             uint32_t viewportCount, const VkViewport *pViewports) {
-    (void) commandBuffer;
-    (void) firstViewport;
-    (void) viewportCount;
-    (void) pViewports;
+    agb_icd_object *cmd = (agb_icd_object *) commandBuffer;
+    if (!g_instance || !cmd || cmd->kind != AGB_OBJ_CMD || !pViewports) return;
+    if (viewportCount != 1) return;
+    agb_viewport_blob blob;
+    blob.x = pViewports[0].x;
+    blob.y = pViewports[0].y;
+    blob.width = pViewports[0].width;
+    blob.height = pViewports[0].height;
+    blob.min_depth = pViewports[0].minDepth;
+    blob.max_depth = pViewports[0].maxDepth;
+    agb_call(&g_instance->client, AGB_OP_CMD_SET_VIEWPORT, cmd->host_id, firstViewport,
+             0, 0, 0, 0, &blob, sizeof(blob), NULL, NULL, 0);
 }
 
 VKAPI_ATTR void VKAPI_CALL vkCmdSetScissor(VkCommandBuffer commandBuffer, uint32_t firstScissor,
                                            uint32_t scissorCount, const VkRect2D *pScissors) {
-    (void) commandBuffer;
-    (void) firstScissor;
-    (void) scissorCount;
-    (void) pScissors;
+    agb_icd_object *cmd = (agb_icd_object *) commandBuffer;
+    if (!g_instance || !cmd || cmd->kind != AGB_OBJ_CMD || !pScissors) return;
+    if (scissorCount != 1) return;
+    agb_scissor_blob blob;
+    blob.x = pScissors[0].offset.x;
+    blob.y = pScissors[0].offset.y;
+    blob.width = pScissors[0].extent.width;
+    blob.height = pScissors[0].extent.height;
+    agb_call(&g_instance->client, AGB_OP_CMD_SET_SCISSOR, cmd->host_id, firstScissor,
+             0, 0, 0, 0, &blob, sizeof(blob), NULL, NULL, 0);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdSetBlendConstants(VkCommandBuffer commandBuffer,
+                                                  const float blendConstants[4]) {
+    agb_icd_object *cmd = (agb_icd_object *) commandBuffer;
+    if (!g_instance || !cmd || cmd->kind != AGB_OBJ_CMD || !blendConstants) return;
+    agb_call(&g_instance->client, AGB_OP_CMD_SET_BLEND_CONSTANTS, cmd->host_id,
+             0, 0, 0, 0, 0, blendConstants, 4 * (uint32_t) sizeof(float),
+             NULL, NULL, 0);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdSetDepthBias(VkCommandBuffer commandBuffer,
+                                             float depthBiasConstantFactor,
+                                             float depthBiasClamp, float depthBiasSlopeFactor) {
+    agb_icd_object *cmd = (agb_icd_object *) commandBuffer;
+    float values[3];
+    if (!g_instance || !cmd || cmd->kind != AGB_OBJ_CMD) return;
+    values[0] = depthBiasConstantFactor;
+    values[1] = depthBiasClamp;
+    values[2] = depthBiasSlopeFactor;
+    agb_call(&g_instance->client, AGB_OP_CMD_SET_DEPTH_BIAS, cmd->host_id,
+             0, 0, 0, 0, 0, values, sizeof(values), NULL, NULL, 0);
+}
+
+static void agb_set_stencil(VkCommandBuffer commandBuffer, uint64_t which,
+                            VkStencilFaceFlags faceMask, uint32_t value) {
+    agb_icd_object *cmd = (agb_icd_object *) commandBuffer;
+    if (!g_instance || !cmd || cmd->kind != AGB_OBJ_CMD) return;
+    agb_call(&g_instance->client, AGB_OP_CMD_SET_STENCIL, cmd->host_id, which,
+             faceMask, value, 0, 0, NULL, 0, NULL, NULL, 0);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdSetStencilCompareMask(VkCommandBuffer commandBuffer,
+                                                      VkStencilFaceFlags faceMask,
+                                                      uint32_t compareMask) {
+    agb_set_stencil(commandBuffer, 0, faceMask, compareMask);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdSetStencilWriteMask(VkCommandBuffer commandBuffer,
+                                                    VkStencilFaceFlags faceMask,
+                                                    uint32_t writeMask) {
+    agb_set_stencil(commandBuffer, 1, faceMask, writeMask);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdSetStencilReference(VkCommandBuffer commandBuffer,
+                                                    VkStencilFaceFlags faceMask,
+                                                    uint32_t reference) {
+    agb_set_stencil(commandBuffer, 2, faceMask, reference);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdSetLineWidth(VkCommandBuffer commandBuffer, float lineWidth) {
+    agb_icd_object *cmd = (agb_icd_object *) commandBuffer;
+    if (!g_instance || !cmd || cmd->kind != AGB_OBJ_CMD) return;
+    agb_call(&g_instance->client, AGB_OP_CMD_SET_LINE_WIDTH, cmd->host_id,
+             0, 0, 0, 0, 0, &lineWidth, sizeof(lineWidth), NULL, NULL, 0);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdSetDepthBounds(VkCommandBuffer commandBuffer,
+                                               float minDepthBounds, float maxDepthBounds) {
+    agb_icd_object *cmd = (agb_icd_object *) commandBuffer;
+    float values[2];
+    if (!g_instance || !cmd || cmd->kind != AGB_OBJ_CMD) return;
+    values[0] = minDepthBounds;
+    values[1] = maxDepthBounds;
+    agb_call(&g_instance->client, AGB_OP_CMD_SET_DEPTH_BOUNDS, cmd->host_id,
+             0, 0, 0, 0, 0, values, sizeof(values), NULL, NULL, 0);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkResetCommandPool(VkDevice device, VkCommandPool commandPool,
@@ -1431,6 +2106,30 @@ static const agb_fn_entry g_functions[] = {
     AGB_FN(vkCmdPipelineBarrier),
     AGB_FN(vkCmdSetViewport),
     AGB_FN(vkCmdSetScissor),
+    AGB_FN(vkCmdSetBlendConstants),
+    AGB_FN(vkCmdSetDepthBias),
+    AGB_FN(vkCmdSetStencilCompareMask),
+    AGB_FN(vkCmdSetStencilWriteMask),
+    AGB_FN(vkCmdSetStencilReference),
+    AGB_FN(vkCmdSetLineWidth),
+    AGB_FN(vkCmdSetDepthBounds),
+    AGB_FN(vkCmdBindDescriptorSets),
+    AGB_FN(vkCmdPushConstants),
+    AGB_FN(vkCmdBindIndexBuffer),
+    AGB_FN(vkCmdDrawIndexed),
+    AGB_FN(vkCmdCopyBuffer),
+    AGB_FN(vkCmdCopyBufferToImage),
+    AGB_FN(vkCmdCopyImage),
+    AGB_FN(vkCreateSampler),
+    AGB_FN(vkDestroySampler),
+    AGB_FN(vkCreateDescriptorSetLayout),
+    AGB_FN(vkDestroyDescriptorSetLayout),
+    AGB_FN(vkCreateDescriptorPool),
+    AGB_FN(vkDestroyDescriptorPool),
+    AGB_FN(vkAllocateDescriptorSets),
+    AGB_FN(vkUpdateDescriptorSets),
+    AGB_FN(vkCreateSemaphore),
+    AGB_FN(vkDestroySemaphore),
     AGB_FN(vkResetCommandPool),
     AGB_FN(vkResetCommandBuffer),
     AGB_FN(vkCreateFence),
@@ -1446,11 +2145,12 @@ static const agb_fn_entry g_functions[] = {
 
 /* The Linux loader refuses an ICD that does not expose the whole Vulkan 1.0
  * entry point table, even for features this bridge never uses. Unimplemented
- * names therefore resolve to a stub that does nothing and returns VK_SUCCESS;
- * the first few are reported on stderr so a real dependency cannot hide.
- * (The subset that actually works is the explicit table above.) */
+ * names resolve to a stub that reports VK_ERROR_FEATURE_NOT_PRESENT: the spec
+ * allows every unimplemented entry point to fail, and a silent VK_SUCCESS
+ * would make a missing dependency look like working code. The first few names
+ * are printed on stderr so a real dependency cannot hide. */
 static VKAPI_ATTR VkResult VKAPI_CALL agb_stub_entrypoint(void) {
-    return VK_SUCCESS;
+    return VK_ERROR_FEATURE_NOT_PRESENT;
 }
 
 static PFN_vkVoidFunction agb_unimplemented_entrypoint(const char *name) {

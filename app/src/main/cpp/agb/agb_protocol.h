@@ -70,6 +70,28 @@ enum agb_op {
     AGB_OP_DEVICE_WAIT_IDLE = 34,
     AGB_OP_FENCE_STATUS = 35,
     AGB_OP_CMD_IMAGE_BARRIER = 36,
+    AGB_OP_CREATE_SAMPLER = 37,
+    AGB_OP_CREATE_DSL = 38,
+    AGB_OP_CREATE_DS_POOL = 39,
+    AGB_OP_ALLOC_DS = 40,
+    AGB_OP_UPDATE_DS = 41,
+    AGB_OP_CMD_BIND_DS = 42,
+    AGB_OP_CMD_PUSH_CONSTANTS = 43,
+    AGB_OP_CMD_BIND_IB = 44,
+    AGB_OP_CMD_DRAW_INDEXED = 45,
+    AGB_OP_CMD_SET_VIEWPORT = 46,
+    AGB_OP_CMD_SET_SCISSOR = 47,
+    AGB_OP_CMD_SET_BLEND_CONSTANTS = 48,
+    AGB_OP_CMD_SET_DEPTH_BIAS = 49,
+    AGB_OP_CMD_SET_STENCIL = 50,
+    AGB_OP_CMD_SET_LINE_WIDTH = 51,
+    AGB_OP_CMD_SET_DEPTH_BOUNDS = 52,
+    AGB_OP_CMD_COPY_BUFFER = 53,
+    AGB_OP_CMD_COPY_BUFFER_TO_IMAGE = 54,
+    AGB_OP_CMD_COPY_IMAGE = 55,
+    AGB_OP_CREATE_SEMAPHORE = 56,
+    AGB_OP_CREATE_PIPELINE_LAYOUT = 57,
+    AGB_OP_CMD_MEMORY_BARRIER = 58,
     AGB_OP_LAST
 };
 
@@ -87,6 +109,12 @@ enum agb_object_kind {
     AGB_OBJ_CMDPOOL = 10,
     AGB_OBJ_CMD = 11,
     AGB_OBJ_FENCE = 12,
+    AGB_OBJ_DSL = 13,
+    AGB_OBJ_DS_POOL = 14,
+    AGB_OBJ_DS = 15,
+    AGB_OBJ_SAMPLER = 16,
+    AGB_OBJ_SEMAPHORE = 17,
+    AGB_OBJ_PIPELINE_LAYOUT = 18,
     AGB_OBJ_LAST
 };
 
@@ -116,6 +144,16 @@ typedef struct agb_rep {
  * descriptor writes and shader modules that DXVK sends in one call. */
 #define AGB_MAX_PAYLOAD 65536u
 
+/* Fixed array bounds used by the wire blobs. */
+#define AGB_MAX_ATTACHMENTS 4
+#define AGB_MAX_VERTEX_BINDINGS 8
+#define AGB_MAX_VERTEX_ATTRIBS 16
+#define AGB_MAX_DYNAMIC_STATES 16
+#define AGB_MAX_DESCRIPTOR_BINDINGS 16
+#define AGB_MAX_PUSH_RANGES 8
+#define AGB_MAX_DESCRIPTOR_WRITES 32
+#define AGB_MAX_POOL_SIZES 8
+
 typedef struct agb_vertex_attr {
     uint32_t location;
     uint32_t format; /* VkFormat */
@@ -128,6 +166,15 @@ typedef struct agb_begin_rp {
     uint32_t width;
     uint32_t height;
 } agb_begin_rp;
+
+/* Multi-attachment form: one colour clear value per attachment. */
+typedef struct agb_begin_rp2 {
+    uint32_t clear_count;
+    uint32_t width;
+    uint32_t height;
+    uint32_t reserved;
+    float clear[AGB_MAX_ATTACHMENTS][4];
+} agb_begin_rp2;
 
 typedef struct agb_queue_family_info {
     uint32_t flags;
@@ -175,6 +222,251 @@ typedef struct agb_physical_info {
     uint32_t reserved[8];
 } agb_physical_info;
 
+/* ---------------------------------------------------------------- blobs ----
+ * Fixed-layout structures exchanged in one request payload. They carry the
+ * subset of the Vulkan state the bridge actually forwards: enough for a
+ * render pass with up to four colour attachments, a full graphics pipeline
+ * state and descriptor writes with buffers, textures and samplers.
+ */
+
+typedef struct agb_attachment_blob {
+    uint32_t format;
+    uint32_t samples;
+    uint32_t load_op;
+    uint32_t store_op;
+    uint32_t stencil_load_op;
+    uint32_t stencil_store_op;
+    uint32_t initial_layout;
+    uint32_t final_layout;
+} agb_attachment_blob;
+
+typedef struct agb_dependency_blob {
+    uint32_t src_subpass; /* 0xFFFFFFFF = VK_SUBPASS_EXTERNAL */
+    uint32_t dst_subpass;
+    uint32_t src_stage_mask;
+    uint32_t dst_stage_mask;
+    uint32_t src_access_mask;
+    uint32_t dst_access_mask;
+    uint32_t dependency_flags;
+    uint32_t reserved;
+} agb_dependency_blob;
+
+typedef struct agb_render_pass_blob {
+    uint32_t attachment_count;
+    uint32_t color_count; /* colour references of subpass 0 */
+    int32_t depth_ref;    /* -1 when the subpass has no depth attachment */
+    uint32_t dependency_count;
+    agb_attachment_blob attachments[AGB_MAX_ATTACHMENTS];
+    int32_t color_refs[AGB_MAX_ATTACHMENTS];
+    agb_dependency_blob dependencies[AGB_MAX_ATTACHMENTS];
+    uint32_t reserved[4];
+} agb_render_pass_blob;
+
+typedef struct agb_vertex_binding_blob {
+    uint32_t binding;
+    uint32_t stride;
+    uint32_t input_rate;
+    uint32_t reserved;
+} agb_vertex_binding_blob;
+
+typedef struct agb_blend_attachment_blob {
+    uint32_t blend_enable;
+    uint32_t src_color;
+    uint32_t dst_color;
+    uint32_t color_op;
+    uint32_t src_alpha;
+    uint32_t dst_alpha;
+    uint32_t alpha_op;
+    uint32_t write_mask;
+} agb_blend_attachment_blob;
+
+typedef struct agb_stencil_op_blob {
+    uint32_t fail_op;
+    uint32_t pass_op;
+    uint32_t depth_fail_op;
+    uint32_t compare_op;
+    uint32_t compare_mask;
+    uint32_t write_mask;
+    uint32_t reference;
+    uint32_t reserved;
+} agb_stencil_op_blob;
+
+typedef struct agb_pipeline_blob {
+    uint64_t layout;
+    uint64_t render_pass;
+    uint64_t vs;
+    uint64_t fs;
+    uint32_t subpass;
+
+    /* input assembly */
+    uint32_t topology;
+    uint32_t primitive_restart;
+
+    /* rasterization */
+    uint32_t cull_mode;
+    uint32_t front_face;
+    uint32_t polygon_mode;
+    uint32_t depth_clamp_enable;
+    uint32_t rasterizer_discard;
+    uint32_t depth_bias_enable;
+    uint32_t depth_bias_constant_bits;
+    uint32_t depth_bias_slope_bits;
+    uint32_t depth_bias_clamp_bits;
+    uint32_t line_width_bits;
+
+    /* multisample */
+    uint32_t rasterization_samples;
+    uint32_t sample_shading_enable;
+    uint32_t min_sample_shading_bits;
+    uint32_t alpha_to_coverage_enable;
+    uint32_t alpha_to_one_enable;
+
+    /* depth/stencil */
+    uint32_t depth_test_enable;
+    uint32_t depth_write_enable;
+    uint32_t depth_compare_op;
+    uint32_t depth_bounds_test_enable;
+    uint32_t stencil_test_enable;
+    uint32_t depth_bounds_min_bits;
+    uint32_t depth_bounds_max_bits;
+    agb_stencil_op_blob stencil_front;
+    agb_stencil_op_blob stencil_back;
+
+    /* colour blend */
+    uint32_t color_attachment_count;
+    uint32_t logic_op_enable;
+    uint32_t logic_op;
+    uint32_t blend_constant_bits[4];
+    agb_blend_attachment_blob blends[AGB_MAX_ATTACHMENTS];
+
+    /* viewport/scissor counts and dynamic state */
+    uint32_t viewport_count;
+    uint32_t scissor_count;
+    uint32_t dynamic_state_count;
+    uint32_t dynamic_states[AGB_MAX_DYNAMIC_STATES];
+
+    /* vertex input */
+    uint32_t vertex_binding_count;
+    uint32_t vertex_attribute_count;
+    agb_vertex_binding_blob vertex_bindings[AGB_MAX_VERTEX_BINDINGS];
+    agb_vertex_attr vertex_attributes[AGB_MAX_VERTEX_ATTRIBS];
+} agb_pipeline_blob;
+
+typedef struct agb_binding_blob {
+    uint32_t binding;
+    uint32_t descriptor_type;
+    uint32_t descriptor_count;
+    uint32_t stage_flags;
+    uint32_t immutable_sampler; /* host sampler id, 0 = none */
+    uint32_t reserved;
+} agb_binding_blob;
+
+typedef struct agb_push_range_blob {
+    uint32_t stage_flags;
+    uint32_t offset;
+    uint32_t size;
+    uint32_t reserved;
+} agb_push_range_blob;
+
+typedef struct agb_pipeline_layout_blob {
+    uint32_t set_layout_count;
+    uint32_t push_range_count;
+    uint64_t set_layouts[AGB_MAX_DESCRIPTOR_BINDINGS];
+    agb_push_range_blob push_ranges[AGB_MAX_PUSH_RANGES];
+} agb_pipeline_layout_blob;
+
+typedef struct agb_pool_size_blob {
+    uint32_t descriptor_type;
+    uint32_t descriptor_count;
+} agb_pool_size_blob;
+
+typedef struct agb_descriptor_write_blob {
+    uint64_t set;
+    uint32_t binding;
+    uint32_t array_element;
+    uint32_t descriptor_type;
+    uint32_t image_layout;
+    uint64_t buffer;   /* host buffer id (null for image descriptors) */
+    uint64_t image_view; /* host view id */
+    uint64_t sampler;  /* host sampler id */
+    uint64_t offset;
+    uint64_t range;
+} agb_descriptor_write_blob;
+
+/* Single-region copies and dynamic state payloads. */
+typedef struct agb_buffer_copy_blob {
+    uint64_t src_offset;
+    uint64_t dst_offset;
+    uint64_t size;
+} agb_buffer_copy_blob;
+
+typedef struct agb_image_copy_blob {
+    uint32_t aspect_mask;
+    uint32_t mip_level;
+    uint32_t base_layer;
+    uint32_t layer_count;
+    uint32_t width;
+    uint32_t height;
+    uint32_t depth;
+    uint32_t offset_x;
+    uint32_t offset_y;
+    uint32_t offset_z;
+    uint32_t image_layout;
+    uint32_t dst_offset_x;
+    uint32_t dst_offset_y;
+    uint32_t dst_offset_z;
+} agb_image_copy_blob;
+
+typedef struct agb_viewport_blob {
+    float x;
+    float y;
+    float width;
+    float height;
+    float min_depth;
+    float max_depth;
+} agb_viewport_blob;
+
+typedef struct agb_scissor_blob {
+    int32_t x;
+    int32_t y;
+    uint32_t width;
+    uint32_t height;
+} agb_scissor_blob;
+
+typedef struct agb_image_barrier_blob {
+    uint32_t old_layout;
+    uint32_t new_layout;
+    uint32_t aspect_mask;
+    uint32_t base_mip;
+    uint32_t mip_count;
+    uint32_t base_layer;
+    uint32_t layer_count;
+    uint32_t src_stage_mask;
+    uint32_t dst_stage_mask;
+    uint32_t src_access_mask;
+    uint32_t dst_access_mask;
+    uint32_t dependency_flags;
+} agb_image_barrier_blob;
+
+typedef struct agb_sampler_blob {
+    uint32_t mag_filter;
+    uint32_t min_filter;
+    uint32_t mipmap_mode;
+    uint32_t address_u;
+    uint32_t address_v;
+    uint32_t address_w;
+    uint32_t anisotropy_enable;
+    uint32_t max_anisotropy_bits;
+    uint32_t compare_enable;
+    uint32_t compare_op;
+    uint32_t min_lod_bits;
+    uint32_t max_lod_bits;
+    uint32_t mip_lod_bias_bits;
+    uint32_t border_color;
+    uint32_t unnormalized_coordinates;
+    uint32_t reserved;
+} agb_sampler_blob;
+
 /* Error strings for logs. */
 static inline const char *agb_op_name(uint32_t op) {
     switch (op) {
@@ -215,6 +507,28 @@ static inline const char *agb_op_name(uint32_t op) {
         case AGB_OP_DEVICE_WAIT_IDLE: return "DEVICE_WAIT_IDLE";
         case AGB_OP_FENCE_STATUS: return "FENCE_STATUS";
         case AGB_OP_CMD_IMAGE_BARRIER: return "CMD_IMAGE_BARRIER";
+        case AGB_OP_CREATE_SAMPLER: return "CREATE_SAMPLER";
+        case AGB_OP_CREATE_DSL: return "CREATE_DSL";
+        case AGB_OP_CREATE_DS_POOL: return "CREATE_DS_POOL";
+        case AGB_OP_ALLOC_DS: return "ALLOC_DS";
+        case AGB_OP_UPDATE_DS: return "UPDATE_DS";
+        case AGB_OP_CMD_BIND_DS: return "CMD_BIND_DS";
+        case AGB_OP_CMD_PUSH_CONSTANTS: return "CMD_PUSH_CONSTANTS";
+        case AGB_OP_CMD_BIND_IB: return "CMD_BIND_IB";
+        case AGB_OP_CMD_DRAW_INDEXED: return "CMD_DRAW_INDEXED";
+        case AGB_OP_CMD_SET_VIEWPORT: return "CMD_SET_VIEWPORT";
+        case AGB_OP_CMD_SET_SCISSOR: return "CMD_SET_SCISSOR";
+        case AGB_OP_CMD_SET_BLEND_CONSTANTS: return "CMD_SET_BLEND_CONSTANTS";
+        case AGB_OP_CMD_SET_DEPTH_BIAS: return "CMD_SET_DEPTH_BIAS";
+        case AGB_OP_CMD_SET_STENCIL: return "CMD_SET_STENCIL";
+        case AGB_OP_CMD_SET_LINE_WIDTH: return "CMD_SET_LINE_WIDTH";
+        case AGB_OP_CMD_SET_DEPTH_BOUNDS: return "CMD_SET_DEPTH_BOUNDS";
+        case AGB_OP_CMD_COPY_BUFFER: return "CMD_COPY_BUFFER";
+        case AGB_OP_CMD_COPY_BUFFER_TO_IMAGE: return "CMD_COPY_BUFFER_TO_IMAGE";
+        case AGB_OP_CMD_COPY_IMAGE: return "CMD_COPY_IMAGE";
+        case AGB_OP_CREATE_SEMAPHORE: return "CREATE_SEMAPHORE";
+        case AGB_OP_CREATE_PIPELINE_LAYOUT: return "CREATE_PIPELINE_LAYOUT";
+        case AGB_OP_CMD_MEMORY_BARRIER: return "CMD_MEMORY_BARRIER";
         default: return "?";
     }
 }
