@@ -175,6 +175,75 @@ static int fill_physical_info(void) {
     return 0;
 }
 
+/* The bridge exposes only what the host driver really supports, so the
+   startup log records the extensions DXVK negotiates. One line, presence
+   only: enough to pick the guest's advertised set without a probe tool. */
+static void host_log_extensions(void) {
+    static const char *wanted[] = {
+        "VK_KHR_shader_draw_parameters",
+        "VK_KHR_timeline_semaphore",
+        "VK_KHR_maintenance1",
+        "VK_KHR_maintenance2",
+        "VK_KHR_maintenance3",
+        "VK_EXT_host_query_reset",
+        "VK_EXT_transform_feedback",
+        "VK_EXT_vertex_attribute_divisor",
+        "VK_EXT_depth_clip_enable",
+        "VK_EXT_custom_border_color",
+        "VK_EXT_robustness2",
+        "VK_EXT_memory_priority",
+        "VK_EXT_shader_demote_to_helper_invocation",
+        "VK_EXT_descriptor_indexing",
+    };
+    const uint32_t wanted_count = (uint32_t) (sizeof(wanted) / sizeof(wanted[0]));
+    uint32_t count = 0;
+    VkExtensionProperties *available = NULL;
+    char line[512];
+    size_t used = 0;
+
+    if (vkEnumerateDeviceExtensionProperties(g_vk.physical, NULL, &count, NULL) != VK_SUCCESS ||
+        count == 0) {
+        LOGE("extension list unavailable");
+        return;
+    }
+    available = (VkExtensionProperties *) calloc(count, sizeof(*available));
+    if (!available) return;
+    if (vkEnumerateDeviceExtensionProperties(g_vk.physical, NULL, &count, available) != VK_SUCCESS) {
+        free(available);
+        return;
+    }
+    line[0] = '\0';
+    for (uint32_t w = 0; w < wanted_count; ++w) {
+        int present = 0;
+        for (uint32_t a = 0; a < count; ++a) {
+            if (strcmp(available[a].extensionName, wanted[w]) == 0) { present = 1; break; }
+        }
+        if (used < sizeof(line) - 40) {
+            used += (size_t) snprintf(line + used, sizeof(line) - used, "%s%s=%d",
+                                      used ? " " : "", wanted[w] + 7, present);
+        }
+    }
+    LOGI("device extensions (%u): %s", count, line);
+    free(available);
+}
+
+static void host_log_dxvk_features(void) {
+    VkPhysicalDeviceFeatures f;
+    memset(&f, 0, sizeof(f));
+    vkGetPhysicalDeviceFeatures(g_vk.physical, &f);
+    LOGI("core features: geometry=%d tess=%d robust=%d ssboWOF=%d depthClamp=%d "
+         "fillNonSolid=%d pipelineStats=%d sampleRate=%d aniso=%d clip=%d cull=%d bc=%d "
+         "occPrecise=%d indepBlend=%d multiViewport=%d fullDrawIdx=%d logicOp=%d "
+         "gatherExt=%d dualSrc=%d cubeArray=%d drawIndirect1st=%d shaderStorage16=%d",
+         f.geometryShader, f.tessellationShader, f.robustBufferAccess,
+         f.shaderStorageImageWriteWithoutFormat, f.depthClamp, f.fillModeNonSolid,
+         f.pipelineStatisticsQuery, f.sampleRateShading, f.samplerAnisotropy,
+         f.shaderClipDistance, f.shaderCullDistance, f.textureCompressionBC,
+         f.occlusionQueryPrecise, f.independentBlend, f.multiViewport,
+         f.fullDrawIndexUint32, f.logicOp, f.shaderImageGatherExtended, f.dualSrcBlend,
+         f.imageCubeArray, f.drawIndirectFirstInstance, f.shaderStorageImageExtendedFormats);
+}
+
 static int host_vk_init(void) {
     if (g_vk_ready) return 0;
     memset(&g_vk, 0, sizeof(g_vk));
@@ -246,10 +315,17 @@ static int host_vk_init(void) {
     queue_create.pQueuePriorities = &priority;
 
     VkDeviceCreateInfo device_create;
+    VkPhysicalDeviceFeatures enabled_features;
     memset(&device_create, 0, sizeof(device_create));
     device_create.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     device_create.queueCreateInfoCount = 1;
     device_create.pQueueCreateInfos = &queue_create;
+    /* The guest reports these features to its apps (and DXVK derives its D3D
+       feature level from them), so the host device must actually enable
+       everything the driver advertises. */
+    memset(&enabled_features, 0, sizeof(enabled_features));
+    vkGetPhysicalDeviceFeatures(g_vk.physical, &enabled_features);
+    device_create.pEnabledFeatures = &enabled_features;
 
     rc = vkCreateDevice(g_vk.physical, &device_create, NULL, &g_vk.device);
     if (rc != VK_SUCCESS) {
@@ -273,6 +349,8 @@ static int host_vk_init(void) {
              i, g_vk.memory.memoryTypes[i].propertyFlags,
              g_vk.memory.memoryTypes[i].heapIndex);
     }
+    host_log_extensions();
+    host_log_dxvk_features();
     return 0;
 }
 
@@ -399,6 +477,64 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
             memcpy((uint8_t *) shm + AGB_SHM_READBACK, &g_vk.info, sizeof(g_vk.info));
             rep->len = sizeof(g_vk.info);
             rep->a = sizeof(g_vk.info);
+            return;
+        }
+
+        /* The real feature set of Android's Vulkan driver. The guest cannot
+           guess it: DXVK derives its D3D feature level and every optional path
+           from these flags, so a zeroed struct would cap it at 9_1. */
+        case AGB_OP_PHYSICAL_FEATURES: {
+            VkPhysicalDeviceFeatures features;
+            if (!g_vk_ready || !shm) { rep->status = AGB_ERR_STATE; return; }
+            memset(&features, 0, sizeof(features));
+            vkGetPhysicalDeviceFeatures(g_vk.physical, &features);
+            memcpy((uint8_t *) shm + AGB_SHM_READBACK, &features, sizeof(features));
+            rep->len = sizeof(features);
+            rep->a = sizeof(features);
+            return;
+        }
+
+        /* Full VkPhysicalDeviceLimits of the host driver: descriptor limits,
+           push constant size, image/sampler counts, alignment. DXVK sizes its
+           internal resources from these; the guest cannot invent them. */
+        case AGB_OP_PHYSICAL_LIMITS: {
+            VkPhysicalDeviceProperties props;
+            if (!g_vk_ready || !shm) { rep->status = AGB_ERR_STATE; return; }
+            vkGetPhysicalDeviceProperties(g_vk.physical, &props);
+            memcpy((uint8_t *) shm + AGB_SHM_READBACK, &props.limits, sizeof(props.limits));
+            rep->len = sizeof(props.limits);
+            rep->a = sizeof(props.limits);
+            return;
+        }
+
+        /* Format capabilities come from the host driver too: DXVK decides
+           which D3D formats it can emulate from these answers, so guessing
+           would either hide real formats or advertise unusable ones. */
+        case AGB_OP_FORMAT_PROPERTIES: {
+            VkFormatProperties props;
+            if (!g_vk_ready || !shm) { rep->status = AGB_ERR_STATE; return; }
+            memset(&props, 0, sizeof(props));
+            vkGetPhysicalDeviceFormatProperties(g_vk.physical, (VkFormat) req->a, &props);
+            memcpy((uint8_t *) shm + AGB_SHM_READBACK, &props, sizeof(props));
+            rep->len = sizeof(props);
+            rep->a = sizeof(props);
+            return;
+        }
+
+        case AGB_OP_IMAGE_FORMAT_PROPERTIES: {
+            VkImageFormatProperties props;
+            VkResult rc;
+            if (!g_vk_ready || !shm) { rep->status = AGB_ERR_STATE; return; }
+            memset(&props, 0, sizeof(props));
+            rc = vkGetPhysicalDeviceImageFormatProperties(
+                    g_vk.physical, (VkFormat) req->a, (VkImageType) req->b,
+                    (VkImageTiling) req->c, (VkImageUsageFlags) req->d,
+                    (VkImageCreateFlags) req->e, &props);
+            rep->status = (int32_t) rc;
+            if (rc != VK_SUCCESS) return;
+            memcpy((uint8_t *) shm + AGB_SHM_READBACK, &props, sizeof(props));
+            rep->len = sizeof(props);
+            rep->a = sizeof(props);
             return;
         }
 
@@ -1862,6 +1998,52 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
         case AGB_OP_DEVICE_WAIT_IDLE:
             rep->status = (int32_t) vkDeviceWaitIdle(g_vk.device);
             return;
+
+        case AGB_OP_CMD_RESET: {
+            agb_obj *cmd = object_get(req->a, AGB_OBJ_CMD);
+            if (!cmd) { rep->status = AGB_ERR_STATE; return; }
+            rep->status = (int32_t) vkResetCommandBuffer((VkCommandBuffer) cmd->ptr,
+                                                         (VkCommandBufferResetFlags) req->b);
+            return;
+        }
+
+        case AGB_OP_CMDPOOL_RESET: {
+            agb_obj *pool = object_get(req->a, AGB_OBJ_CMDPOOL);
+            if (!pool) { rep->status = AGB_ERR_STATE; return; }
+            rep->status = (int32_t) vkResetCommandPool(g_vk.device, (VkCommandPool) pool->ptr,
+                                                       (VkCommandPoolResetFlags) req->b);
+            return;
+        }
+
+        /* WSI readback: an empty submit that signals the semaphore the guest
+           handed to vkAcquireNextImageKHR (and, when present, its fence). The
+           queue order makes the signal follow every previously submitted
+           frame exactly like a real acquire. */
+        case AGB_OP_SEMAPHORE_SIGNAL: {
+            VkSemaphore semaphore = VK_NULL_HANDLE;
+            VkFence fence = VK_NULL_HANDLE;
+            VkSubmitInfo info;
+            if (req->a) {
+                agb_obj *s = object_get(req->a, AGB_OBJ_SEMAPHORE);
+                if (!s) { rep->status = AGB_ERR_STATE; return; }
+                semaphore = (VkSemaphore) s->ptr;
+            }
+            if (req->b) {
+                agb_obj *f = object_get(req->b, AGB_OBJ_FENCE);
+                if (!f) { rep->status = AGB_ERR_STATE; return; }
+                fence = (VkFence) f->ptr;
+            }
+            memset(&info, 0, sizeof(info));
+            info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            if (semaphore) {
+                info.signalSemaphoreCount = 1;
+                info.pSignalSemaphores = &semaphore;
+            }
+            rep->status = (int32_t) vkQueueSubmit(g_vk.queue, 1, &info, fence);
+            LOGI("semaphore-signal sem=%llu fence=%llu rc=%d",
+                 (unsigned long long) req->a, (unsigned long long) req->b, rep->status);
+            return;
+        }
 
         default:
             rep->status = AGB_ERR_PROTOCOL;

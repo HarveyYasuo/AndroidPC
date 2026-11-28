@@ -16,8 +16,8 @@ hito; si algo no está probado en hardware físico, se dice explícitamente.
 |---|---|---|
 | 1. Perfilador universal de capacidades | **implementado, probado en dispositivo** | Ver §2 y §5 |
 | 2. Perfilador adaptativo + invalidación | **implementado (persistencia + huella)** | Reutilización entre dispositivos queda para la fase ARE |
-| 3. Puente glibc–Bionic (ICD invitado) | **funcional (subconjunto)** | Host Bionic + transporte AGB1 + ICD glibc; frame real en el A50, dentro del PRoot real y desde un cliente x86_64 bajo Box64 (§3 bis, §3 ter, §5) |
-| 4. Presentación optimizada (AHB/WSI) | **no iniciado** | El frame se lee a PPM; falta swapchain y el `vkCreate*SurfaceKHR` real (DXVK la necesita) |
+| 3. Puente glibc-Bionic (ICD invitado) | **funcional (subconjunto)** | Host Bionic + transporte AGB1 + ICD glibc; frame real en el A50, dentro del PRoot real, desde un cliente x86_64 bajo Box64 y **con presentación real en X11** (§3 bis, §3 ter, §3 quater, §3 quinquies, §5) |
+| 4. Presentación optimizada (AHB/WSI) | **funcional por readback + X11** | `VK_KHR_xlib_surface` + `VK_KHR_swapchain` reales sobre la ventana de Xvfb; falta el camino AHB/zero-copy hacia la Surface de Compose |
 | 5. Selector inteligente de motores | **parcial** | Rutas evaluadas de forma determinista; faltan perfiles por juego y la versión DXVK 1.10.x en el catálogo |
 | 6. Optimizaciones adaptativas | **no iniciado** | Depende de una ruta AGB funcional con DXVK |
 | 7. Integración con ARE Genesis | **no iniciado** | El perfil ya es persistente y apto para ARE |
@@ -266,6 +266,90 @@ de SPIR-V: Mali rechazaba los módulos con `VK_ERROR_INITIALIZATION_FAILED`.
 
 ---
 
+## 3 quinquies. Hito 3 (cierre): WSI real y límite del driver Mali
+
+### Swapchain sobre X11 (ops 59-63)
+
+- `VK_KHR_xlib_surface` + `VK_KHR_swapchain` implementados en el ICD aarch64 (el x86_64
+  sigue siendo solo una sonda de `dlopen`). El invitado abre su propio `Display` con el
+  `libX11.so.6` del RootFS; la ventana la crea la app (Wine) o la demo.
+- `vkCreateSwapchainKHR` crea imágenes **host** reales (`B8G8R8A8_UNORM`/`_SRGB`) más un
+  búfer de lectura y un command buffer propio. `vkQueuePresentKHR` serializa la cola
+  (`vkQueueWaitIdle`), transiciona a `TRANSFER_SRC`, copia imagen→búfer, vuelve a
+  `COLOR_ATTACHMENT_OPTIMAL`, espera un fence y hace `agb_download` + `XPutImage` en la
+  ventana. `PRESENT_SRC_KHR` se mapea a `COLOR_ATTACHMENT_OPTIMAL` porque aquí una imagen
+  presentada es una imagen normal que se copia a X11: así toda barrera que envíe la
+  aplicación (DXVK incluido) sigue siendo legal en el host.
+- `vkAcquireNextImageKHR` reparte imágenes en round-robin y **señala** el semáforo/fence del
+  llamante con un submit vacío real (`AGB_OP_SEMAPHORE_SIGNAL`): el orden de la cola hace que
+  la señal llegue después del frame anterior, como exige la especificación.
+- Nuevos ops de soporte: `AGB_OP_CMD_RESET` (59), `AGB_OP_CMDPOOL_RESET` (60),
+  `AGB_OP_SEMAPHORE_SIGNAL` (61), `AGB_OP_PHYSICAL_FEATURES` (62),
+  `AGB_OP_PHYSICAL_LIMITS` (63), `AGB_OP_FORMAT_PROPERTIES` (64) e
+  `AGB_OP_IMAGE_FORMAT_PROPERTIES` (65). El dispositivo host ahora **habilita todas las
+  features que el driver declara**, y el invitado informa de las features, límites y formatos
+  reales en lugar de constantes inventadas.
+
+### Evidencia física de Present
+
+`scripts/qa/agb-wsi-demo.sh` (Xvfb + PRoot, `agb_swapchain_demo`): tres frames con clear
+distinto, presentados y **leídos de vuelta de la ventana X11** con `XGetImage`:
+
+```
+[agb-wsi] present supported=1
+[agb-wsi] caps images=2..4 extent=160x160
+[agb-wsi] format=44 colourSpace=0
+[agb-wsi] swapchain 160x160 images=3
+[agb-wsi] frame 0 index=0 window pixel bgr=51,178,26 expected=51,179,26
+[agb-wsi] frame 1 index=1 window pixel bgr=140,51,204 expected=140,51,204
+[agb-wsi] frame 2 index=2 window pixel bgr=230,64,38 expected=230,64,38
+[agb-wsi] OK
+```
+
+El píxel leído es el que la app muestra en su SurfaceView: no hay PPM intermedio ni captura
+del host. Artefacto: `files/agb/swapchain-demo.ppm` (escrito por la demo).
+
+### DXVK: hasta dónde llega y por qué se detiene
+
+Con la WSI en su sitio, `dxvk-smoke.exe` ya crea instancia, adaptador y dispositivo:
+
+```
+info:  Mali-G72:
+info:    Driver: 38.1.0
+info:    Vulkan: 1.1.0
+info:    Memory Heap[0]: Size: 3557 MiB
+info:  D3D11CoreCreateDevice: Probing D3D_FEATURE_LEVEL_11_0
+err:   D3D11CoreCreateDevice: Requested feature level not supported
+D3D11_FAIL step=D3D11CreateDeviceAndSwapChain hr=0x80070057
+```
+
+El motivo no está en el puente: son features **obligatorias para DXVK 1.10.3 en cualquier
+feature level** (las fuerza `GetDeviceFeatures()` incluso para 9_1) que el driver propietario
+de Mali-G72 no expone:
+
+| Feature de Vulkan | Mali-G72 (driver 0x09801000) | DXVK 1.10.3 |
+|---|---|---|
+| `textureCompressionBC` | 0 | forzada |
+| `depthClamp` | 0 | forzada |
+| `fillModeNonSolid` | 0 | forzada |
+| `shaderClipDistance` / `shaderCullDistance` | 0 / 0 | forzadas |
+| `multiViewport` (9_3+) | 0 | forzada |
+| `dualSrcBlend` (10_1+) | 0 | forzada |
+| `logicOp` (11_1) | 0 | opcional |
+
+Además, a partir de 10_0 DXVK fuerza `VK_EXT_transform_feedback` y
+`VK_EXT_host_query_reset`, que Mali sí tiene, y usa `shaderDrawParameters`
+(`VK_KHR_shader_draw_parameters`), también presente. El bloqueo es por tanto de
+**capacidades del driver**, no del ICD: sin compresión BC ni dual-source blend no hay D3D11
+que emular, y DXVK lo rechaza de forma explícita en vez de renderizar mal.
+
+Consecuencia para la ruta AGB: DXVK sobre el driver Mali propietario no es viable. La ruta
+correcta es mantener el mismo transporte e ICD y poner **PanVK/Turnip** debajo (la app ya lo
+propone como candidata recomendada para Bifrost), o un traductor D3D que no exija BC
+(transcodificación BC→ASTC), que no es DXVK.
+
+---
+
 ## 4. Commits
 
 | Commit | Contenido |
@@ -349,8 +433,19 @@ aarch64:
 [agb-demo] OK ppm=/opt/agb/triangle-x64.ppm
 ```
 
-Primer intento D3D11 (Wine 10.10 + DXVK 1.10.3 + Box64 + ICD AGB): DXVK arranca y pide
-`VK_KHR_surface`, que el ICD todavía no ofrece. No hay WSI, así que no hay Present todavía.
+Presentación real (X11, sin PPM intermedio; tres frames con colores distintos):
+
+```
+[agb-wsi] swapchain 160x160 images=3
+[agb-wsi] frame 0 index=0 window pixel bgr=51,178,26 expected=51,179,26
+[agb-wsi] frame 1 index=1 window pixel bgr=140,51,204 expected=140,51,204
+[agb-wsi] frame 2 index=2 window pixel bgr=230,64,38 expected=230,64,38
+[agb-wsi] OK
+```
+
+D3D11 (Wine 10.10 + DXVK 1.10.3 + Box64 + ICD AGB): DXVK crea instancia, adaptador y
+dispositivo, y se detiene al comprobar las features obligatorias, que el driver Mali no
+ofrece (§3 quinquies).
 
 ---
 
@@ -364,26 +459,37 @@ Primer intento D3D11 (Wine 10.10 + DXVK 1.10.3 + Box64 + ICD AGB): DXVK arranca 
 - No hay selector de versión DXVK/VKD3D todavía (fase 5).
 - El nombre del runtime en la huella usa la versión de la app; se sustituirá por la versión
   real del motor cuando exista el selector.
-- **El ICD invitado sigue siendo un subconjunto y lo declara**: ya cubre descriptores,
-  samplers, push constants, texturas, index buffers, estado dinámico, copias y barreras, pero
-  **no tiene WSI** (ni `vkCreate*SurfaceKHR` ni swapchain): DXVK puede inicializar el
-  dispositivo, no presentar. Tampoco implementa render passes con depth real, queries ni
-  draw indirecto. No anuncia extensiones que no implementa ni se presenta como conforme.
+- **El ICD invitado sigue siendo un subconjunto y lo declara**: cubre descriptores,
+  samplers, push constants, texturas, index buffers, estado dinámico, copias, barreras, reset
+  de command buffers y WSI Xlib/swapchain; **no** implementa render passes con depth real,
+  queries, draw indirecto, ni extensiones además de `VK_KHR_surface`/`VK_KHR_xlib_surface`/
+  `VK_KHR_swapchain`. No anuncia nada que no implemente ni se presenta como conforme.
+- **Present = readback + XPutImage**: cada frame cuesta una copia de la imagen a un búfer
+  host-visible y un `agb_download` fragmentado; es correcto y visible, no es zero-copy. La
+  ventana debe existir antes de crear la swapchain y no se recrea al cambiar de tamaño
+  (`vkCreateSwapchainKHR` con `oldSwapchain` no encadena todavía).
+- **DXVK no puede arrancar en Mali-G72 con el driver propietario**: faltan features que
+  DXVK 1.10.3 exige incluso para 9_1 (`textureCompressionBC`, `depthClamp`,
+  `fillModeNonSolid`, `shaderClipDistance`/`shaderCullDistance`, `multiViewport`,
+  `dualSrcBlend`). El puente no las falsea; el smoke test D3D11 se detiene ahí con un error
+  explícito (§3 quinquies).
 - **Limitaciones del transporte**: 2 MiB por subida/lectura (troceado en el ICD), 64 KiB por
   mensaje y un cliente a la vez; el host reutiliza el `VkDevice` entre clientes.
 - **PRoot**: verificado con el runtime de la app (`files/runtime`, RootFS + PRoot del kit).
   El bundle externo de `/data/local/tmp` se descarta: no ejecuta ni `/system/bin/sh`
   (`execve` ENOENT/EACCES) ni como `shell` ni como `run-as`.
-- **Arquitectura de DXVK resuelta a medias**: Box64 sustituye `libvulkan.so.1` por el loader
-  nativo aarch64, así que DXVK (x86_64) acaba usando el ICD AGB aarch64; el ICD x86_64 existe
-  y carga bajo `dlopen`, pero no es la ruta de Wine. Falta la WSI para que DXVK presente.
+- **Arquitectura de DXVK, resuelta**: Box64 sustituye `libvulkan.so.1` por el loader
+  nativo aarch64, así que DXVK (x86_64) usa el ICD AGB aarch64; el ICD x86_64 existe y carga
+  bajo `dlopen`, pero no es la ruta de Wine (`agb-demo-x64.sh` ya apunta al ICD aarch64).
 
 ## 7. Siguiente objetivo técnico
 
-1. Implementar WSI en el ICD/host: `vkCreateXcbSurfaceKHR` (o Xlib) + `VK_KHR_swapchain`
-   reales (create/acquire/present/recreate), manteniendo la ruta Xvfb mientras tanto.
-2. Con eso, completar el smoke test D3D11 (Present + color observable) sobre Wine + Box64 +
-   DXVK 1.10.3 y el ICD AGB.
-3. Después, probar DOOM 64 o Avakin Life desde la biblioteca existente, sin instalar otra copia.
-4. Presentación real en la Surface de Compose (AHB/zero-copy) queda como optimización
+1. Poner **PanVK/Turnip** debajo del mismo transporte AGB (mismo ICD/ops): es la única vía
+   para que DXVK encuentre las features que exige en Mali. La app ya lo propone como ruta
+   recomendada para Bifrost.
+1 bis. Si se quiere D3D11 con el driver propietario, hace falta un traductor que no exija
+   compresión BC (BC→ASTC), que no es DXVK.
+2. Completar la WSI: recreación de swapchain al redimensionar, varios swapchains por proceso,
+   y presentación sin bloqueo (hoy `vkQueuePresentKHR` espera a la cola).
+3. Presentación real en la Surface de Compose (AHB/zero-copy) queda como optimización
    posterior, no como requisito de este hito.

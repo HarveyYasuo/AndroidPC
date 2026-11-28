@@ -1,10 +1,11 @@
 #!/system/bin/sh
 # x86_64 AGB demo inside AndroidPC's PRoot runtime, under Box64.
 #
-# Proves the Wine path end to end minus Wine: the x86_64 glibc loader (rootfs
-# usr/lib/x86_64-linux-gnu) loads libvulkan.so.1, which loads the x86_64 AGB
-# ICD from /opt/agb/guest-x64 and talks to the Bionic host over @androidpc.agb.
-# Only Box64 translates; no arm64 Vulkan driver is reachable from this guest.
+# Proves the Wine path end to end minus Wine: the x86_64 glibc binaries run
+# under Box64, which wraps the rootfs' native aarch64 libvulkan.so.1, so the
+# ICD that gets loaded is the aarch64 one in /opt/agb/guest. That is exactly
+# the configuration winevulkan ends up in; the x86_64 ICD build
+# (/opt/agb/guest-x64) is only a dlopen probe for a pure x86_64 process.
 #
 # Usage (device shell), host must already be listening:
 #   adb shell "run-as com.harvey.androidpc.debug sh /data/local/tmp/agb/agb-demo-x64.sh"
@@ -20,7 +21,7 @@ export PROOT_LOADER=$R/proot-dist/root/libexec/proot/loader
 mkdir -p $R/proot-tmp $R/tmp
 
 export AGB_SOCKET=@androidpc.agb
-export VK_ICD_FILENAMES=${AGB_ICD:-/opt/agb/guest-x64/agb_icd.json}
+export VK_ICD_FILENAMES=${AGB_ICD:-/opt/agb/guest/agb_icd.json}
 export VK_LOADER_DEBUG=${AGB_VK_LOADER_DEBUG:-error}
 export AGB_PPM=/opt/agb/triangle-x64.ppm
 export BOX64_DLSYM_ERROR=0

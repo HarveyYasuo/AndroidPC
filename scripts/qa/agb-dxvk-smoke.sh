@@ -23,6 +23,7 @@ export WINEDEBUG=${AGB_WINEDEBUG:--all}
 export DISPLAY=:0
 export BOX64_DLSYM_ERROR=0
 export BOX64_MMAP32BIT=1
+export AGB_SOCKET=@androidpc.agb
 export VK_ICD_FILENAMES=/opt/agb/guest/agb_icd.json
 export VK_LOADER_DEBUG=${AGB_VK_LOADER_DEBUG:-error}
 export DXVK_LOG_LEVEL=${AGB_DXVK_LOG_LEVEL:-info}

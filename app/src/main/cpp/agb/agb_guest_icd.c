@@ -23,6 +23,16 @@
 
 #include "agb_client.h"
 
+#if defined(__aarch64__)
+/* The Wine path loads this ICD through the native ARM64 loader, so the WSI
+   blits into X11 with the rootfs' libX11. The x86_64 build (dlopen probe only)
+   has no WSI and reports the surface extensions unsupported. */
+#include "agb_x11.h"
+#define AGB_HAVE_WSI 1
+#else
+#define AGB_HAVE_WSI 0
+#endif
+
 extern void *malloc(size_t size);
 extern void free(void *ptr);
 extern char *getenv(const char *name);
@@ -36,6 +46,8 @@ typedef struct agb_icd_instance {
     uint32_t magic;
     agb_client client;
     agb_physical_info info;
+    VkPhysicalDeviceFeatures features;
+    VkPhysicalDeviceLimits limits;
     int connected;
 } agb_icd_instance;
 
@@ -72,6 +84,38 @@ typedef struct agb_icd_framebuffer {
     uint32_t width;
     uint32_t height;
 } agb_icd_framebuffer;
+
+/* ---------------------------------------------------------------- WSI state */
+/* A surface is just the X11 window; presentation blits the rendered image into
+   it, so no swapchain image lives in X11 memory (zero-copy is a later step). */
+typedef struct agb_icd_surface {
+    uint32_t magic;
+    unsigned long window;
+    int width;
+    int height;
+} agb_icd_surface;
+
+#define AGB_WSI_MAX_IMAGES 4
+
+typedef struct agb_icd_swapchain {
+    uint32_t magic;
+    VkFormat format;
+    uint32_t width;
+    uint32_t height;
+    uint32_t count;
+    VkImage images[AGB_WSI_MAX_IMAGES];
+    VkDeviceMemory image_memory[AGB_WSI_MAX_IMAGES];
+    VkBuffer readback;
+    VkDeviceMemory readback_memory;
+    VkCommandPool pool;
+    VkCommandBuffer cmd;
+    void *x11_display;
+    void *x11_gc;
+    void *x11_image;
+    unsigned long window;
+    unsigned char *pixels; /* W*H*4, both XPutImage source and download target */
+    uint32_t next;
+} agb_icd_swapchain;
 
 typedef struct agb_icd_device {
     uint64_t reserved; /* loader bookkeeping slot, see agb_icd_object */
@@ -149,10 +193,25 @@ VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateInstanceVersion(uint32_t *pApiVersion)
 
 VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateInstanceExtensionProperties(
         const char *pLayerName, uint32_t *pPropertyCount, VkExtensionProperties *pProperties) {
+    /* Only extensions this ICD really implements are advertised. */
+    static const VkExtensionProperties extensions[] = {
+        { "VK_KHR_surface", 25 },
+        { "VK_KHR_xlib_surface", 6 },
+    };
+    const uint32_t count = AGB_HAVE_WSI
+        ? (uint32_t) (sizeof(extensions) / sizeof(extensions[0])) : 0u;
     (void) pLayerName;
-    (void) pProperties;
-    if (pPropertyCount) *pPropertyCount = 0;
-    return VK_SUCCESS;
+    if (!pPropertyCount) return VK_ERROR_INITIALIZATION_FAILED;
+    if (!pProperties) {
+        *pPropertyCount = count;
+        return VK_SUCCESS;
+    }
+    {
+        uint32_t n = *pPropertyCount < count ? *pPropertyCount : count;
+        for (uint32_t i = 0; i < n; ++i) pProperties[i] = extensions[i];
+        *pPropertyCount = n;
+    }
+    return *pPropertyCount < count ? VK_INCOMPLETE : VK_SUCCESS;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateInstanceLayerProperties(
@@ -196,6 +255,20 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(
     instance->client.log = 1; /* agb_client_connect() zeroes the client */
     rc = agb_call(&instance->client, AGB_OP_PHYSICAL, 0, 0, 0, 0, 0, 0, NULL,
                   0, &reply, &instance->info, sizeof(instance->info));
+    if (rc != 0) {
+        agb_client_close(&instance->client);
+        free(instance);
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    rc = agb_call(&instance->client, AGB_OP_PHYSICAL_FEATURES, 0, 0, 0, 0, 0, 0, NULL,
+                  0, &reply, &instance->features, sizeof(instance->features));
+    if (rc != 0) {
+        agb_client_close(&instance->client);
+        free(instance);
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    rc = agb_call(&instance->client, AGB_OP_PHYSICAL_LIMITS, 0, 0, 0, 0, 0, 0, NULL,
+                  0, &reply, &instance->limits, sizeof(instance->limits));
     if (rc != 0) {
         agb_client_close(&instance->client);
         free(instance);
@@ -262,83 +335,45 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties(
     pProperties->deviceID = info->device_id;
     pProperties->deviceType = (VkPhysicalDeviceType) info->device_type;
     memcpy(pProperties->deviceName, info->name, sizeof(pProperties->deviceName) - 1);
-    pProperties->limits.maxImageDimension2D = info->max_image_dimension_2d;
-    pProperties->limits.maxFramebufferWidth = info->max_framebuffer_width;
-    pProperties->limits.maxFramebufferHeight = info->max_framebuffer_height;
-    pProperties->limits.maxViewportDimensions[0] = info->max_viewport_width;
-    pProperties->limits.maxViewportDimensions[1] = info->max_viewport_height;
-    pProperties->limits.maxVertexInputBindings = info->max_vertex_bindings;
-    pProperties->limits.maxVertexInputAttributes = info->max_vertex_attributes;
-    pProperties->limits.maxVertexInputBindingStride = info->max_vertex_input_stride;
-    pProperties->limits.maxPushConstantsSize = info->max_push_constants_size;
-    pProperties->limits.maxUniformBufferRange = info->max_uniform_buffer_range;
-    pProperties->limits.maxStorageBufferRange = info->max_storage_buffer_range;
-    memcpy(pProperties->limits.maxComputeWorkGroupCount, info->max_compute_workgroup_count,
-           sizeof(info->max_compute_workgroup_count));
-    memcpy(pProperties->limits.maxComputeWorkGroupSize, info->max_compute_workgroup_size,
-           sizeof(info->max_compute_workgroup_size));
-    pProperties->limits.maxComputeWorkGroupInvocations = info->max_compute_workgroup_invocations;
-    pProperties->limits.maxMemoryAllocationCount = 4096;
-    pProperties->limits.maxSamplerAllocationCount = 4000;
-    pProperties->limits.bufferImageGranularity = 1;
-    pProperties->limits.maxBoundDescriptorSets = 4;
-    pProperties->limits.maxPerStageDescriptorSamplers = 16;
-    pProperties->limits.maxPerStageDescriptorUniformBuffers = 12;
-    pProperties->limits.maxPerStageDescriptorStorageBuffers = 4;
-    pProperties->limits.maxPerStageDescriptorSampledImages = 16;
-    pProperties->limits.maxPerStageDescriptorStorageImages = 4;
-    pProperties->limits.maxDescriptorSetSamplers = 16;
-    pProperties->limits.maxDescriptorSetUniformBuffers = 12;
-    pProperties->limits.maxDescriptorSetStorageBuffers = 4;
-    pProperties->limits.maxDescriptorSetSampledImages = 16;
-    pProperties->limits.maxDescriptorSetStorageImages = 4;
-    pProperties->limits.maxVertexInputAttributeOffset = 2047;
-    pProperties->limits.maxVertexInputBindingStride = info->max_vertex_input_stride;
+    pProperties->limits = i->limits;
 }
 
 VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFeatures(
         VkPhysicalDevice physicalDevice, VkPhysicalDeviceFeatures *pFeatures) {
-    (void) physicalDevice;
-    if (pFeatures) memset(pFeatures, 0, sizeof(*pFeatures));
+    agb_icd_instance *i = agb_instance_of(physicalDevice);
+    if (!pFeatures) return;
+    if (!i) {
+        memset(pFeatures, 0, sizeof(*pFeatures));
+        return;
+    }
+    *pFeatures = i->features;
 }
 
 VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFormatProperties(
         VkPhysicalDevice physicalDevice, VkFormat format, VkFormatProperties *pFormatProperties) {
-    (void) physicalDevice;
+    agb_icd_instance *i = agb_instance_of(physicalDevice);
+    agb_rep rep;
     if (!pFormatProperties) return;
     memset(pFormatProperties, 0, sizeof(*pFormatProperties));
-    if (format == VK_FORMAT_R8G8B8A8_UNORM) {
-        pFormatProperties->optimalTilingFeatures =
-                VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
-                VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
-                VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
-                VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
-                VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-        pFormatProperties->linearTilingFeatures = pFormatProperties->optimalTilingFeatures;
-        pFormatProperties->bufferFeatures = VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
+    if (!i) return;
+    if (agb_call(&i->client, AGB_OP_FORMAT_PROPERTIES, (uint64_t) format, 0, 0, 0, 0, 0,
+                 NULL, 0, &rep, pFormatProperties, sizeof(*pFormatProperties)) != 0) {
+        memset(pFormatProperties, 0, sizeof(*pFormatProperties));
     }
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceImageFormatProperties(
         VkPhysicalDevice physicalDevice, VkFormat format, VkImageType type, VkImageTiling tiling,
         VkImageUsageFlags usage, VkImageCreateFlags flags, VkImageFormatProperties *pProperties) {
-    (void) physicalDevice;
-    (void) tiling;
-    (void) usage;
-    (void) flags;
+    agb_icd_instance *i = agb_instance_of(physicalDevice);
+    agb_rep rep;
     if (!pProperties) return VK_ERROR_INITIALIZATION_FAILED;
     memset(pProperties, 0, sizeof(*pProperties));
-    if (format != VK_FORMAT_R8G8B8A8_UNORM || type != VK_IMAGE_TYPE_2D) {
-        return VK_ERROR_FORMAT_NOT_SUPPORTED;
-    }
-    pProperties->maxExtent.width = 16384;
-    pProperties->maxExtent.height = 16384;
-    pProperties->maxExtent.depth = 1;
-    pProperties->maxMipLevels = 1;
-    pProperties->maxArrayLayers = 1;
-    pProperties->sampleCounts = VK_SAMPLE_COUNT_1_BIT;
-    pProperties->maxResourceSize = 1024ull * 1024ull * 1024ull;
-    return VK_SUCCESS;
+    if (!i) return VK_ERROR_INITIALIZATION_FAILED;
+    return (VkResult) agb_call(&i->client, AGB_OP_IMAGE_FORMAT_PROPERTIES, (uint64_t) format,
+                               (uint64_t) type, (uint64_t) tiling, (uint64_t) usage,
+                               (uint64_t) flags, 0, NULL, 0, &rep, pProperties,
+                               sizeof(*pProperties));
 }
 
 VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceQueueFamilyProperties(
@@ -442,10 +477,19 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceMemoryProperties2(
 VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateDeviceExtensionProperties(
         VkPhysicalDevice physicalDevice, const char *pLayerName, uint32_t *pPropertyCount,
         VkExtensionProperties *pProperties) {
+    static const VkExtensionProperties extensions[] = {
+        { "VK_KHR_swapchain", 70 },
+    };
+    const uint32_t count = AGB_HAVE_WSI
+        ? (uint32_t) (sizeof(extensions) / sizeof(extensions[0])) : 0u;
     (void) physicalDevice;
-    (void) pLayerName;
-    (void) pProperties;
-    if (pPropertyCount) *pPropertyCount = 0;
+    if (!pLayerName && pProperties && pPropertyCount) {
+        uint32_t n = *pPropertyCount < count ? *pPropertyCount : count;
+        for (uint32_t i = 0; i < n; ++i) pProperties[i] = extensions[i];
+        *pPropertyCount = n;
+        return n < count ? VK_INCOMPLETE : VK_SUCCESS;
+    }
+    if (pPropertyCount) *pPropertyCount = count;
     return VK_SUCCESS;
 }
 
@@ -1379,6 +1423,16 @@ VKAPI_ATTR void VKAPI_CALL vkCmdDraw(VkCommandBuffer commandBuffer, uint32_t ver
              0, 0, 0, NULL, 0, NULL, NULL, 0);
 }
 
+/* Swapchain images are ordinary host images here: presentation is a copy, so
+   PRESENT_SRC_KHR is represented by the last real layout. This keeps every
+   layout handed to the host legal for a non-swapchain image. */
+static VkImageLayout agb_wire_layout(VkImageLayout layout) {
+    if (layout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) {
+        return VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    }
+    return layout;
+}
+
 VKAPI_ATTR void VKAPI_CALL vkCmdCopyImageToBuffer(
         VkCommandBuffer commandBuffer, VkImage srcImage, VkImageLayout srcImageLayout,
         VkBuffer dstBuffer, uint32_t regionCount, const VkBufferImageCopy *pRegions) {
@@ -1423,8 +1477,8 @@ VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(
         const VkImageMemoryBarrier *b = &pImageMemoryBarriers[i];
         agb_image_barrier_blob blob;
         memset(&blob, 0, sizeof(blob));
-        blob.old_layout = (uint32_t) b->oldLayout;
-        blob.new_layout = (uint32_t) b->newLayout;
+        blob.old_layout = (uint32_t) agb_wire_layout(b->oldLayout);
+        blob.new_layout = (uint32_t) agb_wire_layout(b->newLayout);
         blob.aspect_mask = b->subresourceRange.aspectMask;
         blob.base_mip = b->subresourceRange.baseMipLevel;
         blob.mip_count = b->subresourceRange.levelCount;
@@ -1920,17 +1974,19 @@ VKAPI_ATTR void VKAPI_CALL vkCmdSetDepthBounds(VkCommandBuffer commandBuffer,
 
 VKAPI_ATTR VkResult VKAPI_CALL vkResetCommandPool(VkDevice device, VkCommandPool commandPool,
                                                   VkCommandPoolResetFlags flags) {
-    (void) device;
-    (void) commandPool;
-    (void) flags;
-    return VK_SUCCESS;
+    agb_icd_device *d = agb_device(device);
+    agb_icd_object *pool = (agb_icd_object *) commandPool;
+    if (!d || !pool || pool->kind != AGB_OBJ_CMDPOOL) return VK_ERROR_INITIALIZATION_FAILED;
+    return (VkResult) agb_call(&d->instance->client, AGB_OP_CMDPOOL_RESET, pool->host_id,
+                               flags, 0, 0, 0, 0, NULL, 0, NULL, NULL, 0);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkResetCommandBuffer(VkCommandBuffer commandBuffer,
                                                     VkCommandBufferResetFlags flags) {
-    (void) commandBuffer;
-    (void) flags;
-    return VK_SUCCESS;
+    agb_icd_object *cmd = (agb_icd_object *) commandBuffer;
+    if (!g_instance || !cmd || cmd->kind != AGB_OBJ_CMD) return VK_ERROR_INITIALIZATION_FAILED;
+    return (VkResult) agb_call(&g_instance->client, AGB_OP_CMD_RESET, cmd->host_id,
+                               flags, 0, 0, 0, 0, NULL, 0, NULL, NULL, 0);
 }
 
 /* ------------------------------------------------------------- queues/fences */
@@ -2027,6 +2083,532 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueWaitIdle(VkQueue queue) {
     return (VkResult) agb_call(&q->device->instance->client, AGB_OP_QUEUE_WAIT_IDLE,
                                0, 0, 0, 0, 0, 0, NULL, 0, NULL, NULL, 0);
 }
+
+/* -------------------------------------------------------------------- WSI */
+
+#if AGB_HAVE_WSI
+
+static Display *g_wsi_display;
+static volatile int g_wsi_busy;
+
+/* Xlib has no per-thread guarantee: caps queries and presents may come from
+   different application threads, so every use of our own display is serialised
+   with a tiny spinlock (no libpthread in this freestanding build). */
+static void wsi_lock(void) {
+    while (__sync_lock_test_and_set(&g_wsi_busy, 1)) { }
+}
+
+static void wsi_unlock(void) {
+    __sync_lock_release(&g_wsi_busy);
+}
+
+static Display *wsi_display(void) {
+    if (!g_wsi_display) g_wsi_display = XOpenDisplay(NULL);
+    return g_wsi_display;
+}
+
+static void wsi_geometry(unsigned long window, uint32_t *width, uint32_t *height) {
+    Window root = 0;
+    int x = 0, y = 0;
+    unsigned int w = 0, h = 0, border = 0, depth = 0;
+    *width = 0;
+    *height = 0;
+    wsi_lock();
+    if (wsi_display() && XGetGeometry(g_wsi_display, (Drawable) window, &root, &x, &y,
+                                      &w, &h, &border, &depth)) {
+        *width = w;
+        *height = h;
+    }
+    wsi_unlock();
+}
+
+static int wsi_memory_type(uint32_t bits, VkMemoryPropertyFlags want,
+                           VkMemoryPropertyFlags avoid) {
+    VkPhysicalDeviceMemoryProperties props;
+    vkGetPhysicalDeviceMemoryProperties(g_physical, &props);
+    for (uint32_t i = 0; i < props.memoryTypeCount; ++i) {
+        VkMemoryPropertyFlags flags = props.memoryTypes[i].propertyFlags;
+        if (!(bits & (1u << i))) continue;
+        if ((flags & want) != want) continue;
+        if (avoid && (flags & avoid)) continue;
+        return (int) i;
+    }
+    return -1;
+}
+
+/* libX11 is not in the NDK headers: the layout of this struct is fixed by the
+   Xlib ABI and matches VkXlibSurfaceCreateInfoKHR's wire layout. */
+typedef struct agb_xlib_surface_info {
+    VkStructureType sType;
+    const void *pNext;
+    uint32_t flags;
+    Display *dpy;
+    unsigned long window;
+} agb_xlib_surface_info;
+
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateXlibSurfaceKHR(VkInstance instance,
+                                                      const void *pCreateInfo,
+                                                      const VkAllocationCallbacks *pAllocator,
+                                                      VkSurfaceKHR *pSurface) {
+    const agb_xlib_surface_info *info = (const agb_xlib_surface_info *) pCreateInfo;
+    agb_icd_surface *surface;
+    uint32_t width = 0, height = 0;
+    (void) instance;
+    (void) pAllocator;
+    if (!info || !pSurface) return VK_ERROR_INITIALIZATION_FAILED;
+    *pSurface = VK_NULL_HANDLE;
+    if (!info->window) return VK_ERROR_INITIALIZATION_FAILED;
+    surface = (agb_icd_surface *) malloc(sizeof(*surface));
+    if (!surface) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    memset(surface, 0, sizeof(*surface));
+    surface->magic = AGB_ICD_MAGIC;
+    surface->window = info->window;
+    wsi_geometry(surface->window, &width, &height);
+    surface->width = (int) width;
+    surface->height = (int) height;
+    *pSurface = (VkSurfaceKHR) surface;
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR void VKAPI_CALL vkDestroySurfaceKHR(VkInstance instance, VkSurfaceKHR surface,
+                                               const VkAllocationCallbacks *pAllocator) {
+    (void) instance;
+    (void) surface;
+    (void) pAllocator;
+    /* The surface only stores the window id; the X11 connection belongs to the
+       guest (Wine) and must not be closed here. */
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfaceSupportKHR(
+        VkPhysicalDevice physicalDevice, uint32_t queueFamilyIndex, VkSurfaceKHR surface,
+        VkBool32 *pSupported) {
+    (void) physicalDevice;
+    (void) queueFamilyIndex;
+    (void) surface;
+    if (!pSupported) return VK_ERROR_INITIALIZATION_FAILED;
+    *pSupported = VK_TRUE;
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceXlibPresentationSupportKHR(
+        VkPhysicalDevice physicalDevice, uint32_t queueFamilyIndex, Display *dpy,
+        unsigned long visualId) {
+    (void) physicalDevice;
+    (void) queueFamilyIndex;
+    (void) dpy;
+    (void) visualId;
+    return VK_TRUE;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
+        VkPhysicalDevice physicalDevice, VkSurfaceKHR surface,
+        VkSurfaceCapabilitiesKHR *pCapabilities) {
+    agb_icd_surface *s = (agb_icd_surface *) surface;
+    uint32_t width = 0, height = 0;
+    (void) physicalDevice;
+    if (!s || !pCapabilities) return VK_ERROR_INITIALIZATION_FAILED;
+    wsi_geometry(s->window, &width, &height);
+    s->width = (int) width;
+    s->height = (int) height;
+    memset(pCapabilities, 0, sizeof(*pCapabilities));
+    pCapabilities->minImageCount = 2;
+    pCapabilities->maxImageCount = AGB_WSI_MAX_IMAGES;
+    if (width && height) {
+        pCapabilities->currentExtent.width = width;
+        pCapabilities->currentExtent.height = height;
+    } else {
+        pCapabilities->currentExtent.width = 0xFFFFFFFFu;
+        pCapabilities->currentExtent.height = 0xFFFFFFFFu;
+    }
+    pCapabilities->minImageExtent.width = 1;
+    pCapabilities->minImageExtent.height = 1;
+    pCapabilities->maxImageExtent.width = 4096;
+    pCapabilities->maxImageExtent.height = 4096;
+    pCapabilities->maxImageArrayLayers = 1;
+    pCapabilities->supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    pCapabilities->currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    pCapabilities->supportedCompositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    pCapabilities->supportedUsageFlags =
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfaceFormatsKHR(
+        VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, uint32_t *pCount,
+        VkSurfaceFormatKHR *pFormats) {
+    /* B8G8R8A8 matches Xvfb's 32-bit ZPixmap byte order, so the present blit is
+       a straight copy and the app's X11 display keeps working. */
+    static const VkSurfaceFormatKHR formats[] = {
+        { VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR },
+        { VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR },
+    };
+    const uint32_t count = (uint32_t) (sizeof(formats) / sizeof(formats[0]));
+    (void) physicalDevice;
+    (void) surface;
+    if (!pCount) return VK_ERROR_INITIALIZATION_FAILED;
+    if (!pFormats) {
+        *pCount = count;
+        return VK_SUCCESS;
+    }
+    {
+        uint32_t n = *pCount < count ? *pCount : count;
+        for (uint32_t i = 0; i < n; ++i) pFormats[i] = formats[i];
+        *pCount = n;
+    }
+    return *pCount < count ? VK_INCOMPLETE : VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfacePresentModesKHR(
+        VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, uint32_t *pCount,
+        VkPresentModeKHR *pModes) {
+    (void) physicalDevice;
+    (void) surface;
+    if (!pCount) return VK_ERROR_INITIALIZATION_FAILED;
+    if (!pModes) {
+        *pCount = 1;
+        return VK_SUCCESS;
+    }
+    if (*pCount < 1) {
+        *pCount = 0;
+        return VK_INCOMPLETE;
+    }
+    pModes[0] = VK_PRESENT_MODE_FIFO_KHR;
+    *pCount = 1;
+    return VK_SUCCESS;
+}
+
+static int wsi_setup_x11(agb_icd_swapchain *sc, unsigned long window) {
+    Display *dpy;
+    Visual *visual;
+    int screen;
+    wsi_lock();
+    dpy = wsi_display();
+    if (!dpy) {
+        wsi_unlock();
+        return -1;
+    }
+    screen = XDefaultScreen(dpy);
+    visual = XDefaultVisual(dpy, screen);
+    sc->x11_display = dpy;
+    sc->x11_gc = XCreateGC(dpy, (Drawable) window, 0, NULL);
+    sc->pixels = (unsigned char *) malloc((size_t) sc->width * sc->height * 4u);
+    if (!sc->x11_gc || !sc->pixels) {
+        wsi_unlock();
+        return -1;
+    }
+    memset(sc->pixels, 0, (size_t) sc->width * sc->height * 4u);
+    sc->x11_image = XCreateImage(dpy, visual, (unsigned int) XDefaultDepth(dpy, screen),
+                                 AGB_X_ZPIXMAP, 0, (char *) sc->pixels,
+                                 sc->width, sc->height, 32, (int) sc->width * 4);
+    wsi_unlock();
+    return sc->x11_image ? 0 : -1;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(
+        VkDevice device, const VkSwapchainCreateInfoKHR *pCreateInfo,
+        const VkAllocationCallbacks *pAllocator, VkSwapchainKHR *pSwapchain) {
+    agb_icd_device *d = agb_device(device);
+    agb_icd_surface *surface;
+    agb_icd_swapchain *sc;
+    uint32_t count;
+    uint64_t bytes;
+    VkResult rc;
+    (void) pAllocator;
+    if (!d || !pCreateInfo || !pSwapchain) return VK_ERROR_INITIALIZATION_FAILED;
+    *pSwapchain = VK_NULL_HANDLE;
+    surface = (agb_icd_surface *) pCreateInfo->surface;
+    if (!surface) return VK_ERROR_INITIALIZATION_FAILED;
+    if (pCreateInfo->imageFormat != VK_FORMAT_B8G8R8A8_UNORM &&
+        pCreateInfo->imageFormat != VK_FORMAT_B8G8R8A8_SRGB) {
+        return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    }
+    count = pCreateInfo->minImageCount;
+    if (count < 2) count = 2;
+    if (count > AGB_WSI_MAX_IMAGES) count = AGB_WSI_MAX_IMAGES;
+    sc = (agb_icd_swapchain *) malloc(sizeof(*sc));
+    if (!sc) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    memset(sc, 0, sizeof(*sc));
+    sc->magic = AGB_ICD_MAGIC;
+    sc->format = pCreateInfo->imageFormat;
+    sc->width = pCreateInfo->imageExtent.width;
+    sc->height = pCreateInfo->imageExtent.height;
+    if (!sc->width || !sc->height) {
+        uint32_t w = 0, h = 0;
+        wsi_geometry(surface->window, &w, &h);
+        sc->width = w;
+        sc->height = h;
+    }
+    if (!sc->width || !sc->height) {
+        free(sc);
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    sc->count = count;
+
+    for (uint32_t i = 0; i < count; ++i) {
+        VkImageCreateInfo info;
+        VkMemoryRequirements req;
+        VkMemoryAllocateInfo alloc;
+        int type;
+        memset(&info, 0, sizeof(info));
+        info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        info.imageType = VK_IMAGE_TYPE_2D;
+        info.format = sc->format;
+        info.extent.width = sc->width;
+        info.extent.height = sc->height;
+        info.extent.depth = 1;
+        info.mipLevels = 1;
+        info.arrayLayers = 1;
+        info.samples = VK_SAMPLE_COUNT_1_BIT;
+        info.tiling = VK_IMAGE_TILING_OPTIMAL;
+        info.usage = pCreateInfo->imageUsage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        rc = vkCreateImage(device, &info, NULL, &sc->images[i]);
+        if (rc != VK_SUCCESS) goto fail;
+        vkGetImageMemoryRequirements(device, sc->images[i], &req);
+        type = wsi_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+        if (type < 0) { rc = VK_ERROR_OUT_OF_DEVICE_MEMORY; goto fail; }
+        memset(&alloc, 0, sizeof(alloc));
+        alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        alloc.allocationSize = req.size;
+        alloc.memoryTypeIndex = (uint32_t) type;
+        rc = vkAllocateMemory(device, &alloc, NULL, &sc->image_memory[i]);
+        if (rc != VK_SUCCESS) goto fail;
+        rc = vkBindImageMemory(device, sc->images[i], sc->image_memory[i], 0);
+        if (rc != VK_SUCCESS) goto fail;
+    }
+
+    bytes = (uint64_t) sc->width * sc->height * 4u;
+    {
+        VkBufferCreateInfo info;
+        VkMemoryRequirements req;
+        VkMemoryAllocateInfo alloc;
+        int type;
+        memset(&info, 0, sizeof(info));
+        info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        info.size = bytes;
+        info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        rc = vkCreateBuffer(device, &info, NULL, &sc->readback);
+        if (rc != VK_SUCCESS) goto fail;
+        vkGetBufferMemoryRequirements(device, sc->readback, &req);
+        type = wsi_memory_type(req.memoryTypeBits,
+                               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);
+        if (type < 0) { rc = VK_ERROR_OUT_OF_DEVICE_MEMORY; goto fail; }
+        memset(&alloc, 0, sizeof(alloc));
+        alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        alloc.allocationSize = req.size;
+        alloc.memoryTypeIndex = (uint32_t) type;
+        rc = vkAllocateMemory(device, &alloc, NULL, &sc->readback_memory);
+        if (rc != VK_SUCCESS) goto fail;
+        rc = vkBindBufferMemory(device, sc->readback, sc->readback_memory, 0);
+        if (rc != VK_SUCCESS) goto fail;
+    }
+
+    {
+        VkCommandPoolCreateInfo info;
+        VkCommandBufferAllocateInfo alloc;
+        memset(&info, 0, sizeof(info));
+        info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        info.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        rc = vkCreateCommandPool(device, &info, NULL, &sc->pool);
+        if (rc != VK_SUCCESS) goto fail;
+        memset(&alloc, 0, sizeof(alloc));
+        alloc.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        alloc.commandPool = sc->pool;
+        alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        alloc.commandBufferCount = 1;
+        rc = vkAllocateCommandBuffers(device, &alloc, &sc->cmd);
+        if (rc != VK_SUCCESS) goto fail;
+    }
+
+    sc->window = 0;
+    if (wsi_setup_x11(sc, surface->window) != 0) {
+        rc = VK_ERROR_INITIALIZATION_FAILED;
+        goto fail;
+    }
+    sc->window = surface->window;
+    *pSwapchain = (VkSwapchainKHR) sc;
+    return VK_SUCCESS;
+
+fail:
+    vkDestroySwapchainKHR(device, (VkSwapchainKHR) sc, NULL);
+    return rc;
+}
+
+VKAPI_ATTR void VKAPI_CALL vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain,
+                                                 const VkAllocationCallbacks *pAllocator) {
+    agb_icd_swapchain *sc = (agb_icd_swapchain *) swapchain;
+    (void) pAllocator;
+    if (!sc || sc->magic != AGB_ICD_MAGIC) return;
+    for (uint32_t i = 0; i < AGB_WSI_MAX_IMAGES; ++i) {
+        if (sc->image_memory[i]) vkFreeMemory(device, sc->image_memory[i], NULL);
+        if (sc->images[i]) vkDestroyImage(device, sc->images[i], NULL);
+    }
+    if (sc->readback_memory) vkFreeMemory(device, sc->readback_memory, NULL);
+    if (sc->readback) vkDestroyBuffer(device, sc->readback, NULL);
+    if (sc->pool) vkDestroyCommandPool(device, sc->pool, NULL);
+    if (sc->x11_display) {
+        wsi_lock();
+        if (sc->x11_gc) XFreeGC((Display *) sc->x11_display, (GC) sc->x11_gc);
+        if (sc->x11_image) XFree(sc->x11_image);
+        wsi_unlock();
+    }
+    free(sc->pixels);
+    sc->magic = 0;
+    free(sc);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkGetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR swapchain,
+                                                       uint32_t *pCount, VkImage *pImages) {
+    agb_icd_swapchain *sc = (agb_icd_swapchain *) swapchain;
+    (void) device;
+    if (!sc || !pCount) return VK_ERROR_INITIALIZATION_FAILED;
+    if (!pImages) {
+        *pCount = sc->count;
+        return VK_SUCCESS;
+    }
+    {
+        uint32_t n = *pCount < sc->count ? *pCount : sc->count;
+        for (uint32_t i = 0; i < n; ++i) pImages[i] = sc->images[i];
+        *pCount = n;
+    }
+    return *pCount < sc->count ? VK_INCOMPLETE : VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR swapchain,
+                                                     uint64_t timeout, VkSemaphore semaphore,
+                                                     VkFence fence, uint32_t *pImageIndex) {
+    agb_icd_swapchain *sc = (agb_icd_swapchain *) swapchain;
+    uint64_t semaphore_id = 0, fence_id = 0;
+    if (!sc || !pImageIndex) return VK_ERROR_INITIALIZATION_FAILED;
+    if (semaphore) semaphore_id = ((agb_icd_object *) semaphore)->host_id;
+    if (fence) fence_id = ((agb_icd_object *) fence)->host_id;
+    *pImageIndex = sc->next % sc->count;
+    sc->next = (sc->next + 1) % sc->count;
+    /* The image is always ready here (frames are serialised in present), but
+       the caller's semaphore/fence must still be signalled: apps wait on them
+       before submitting the frame that renders into this image. */
+    if (semaphore_id || fence_id) {
+        (void) agb_call(&g_instance->client, AGB_OP_SEMAPHORE_SIGNAL,
+                        semaphore_id, fence_id, 0, 0, 0, 0, NULL, 0, NULL, NULL, 0);
+    }
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pInfo) {
+    agb_icd_swapchain *sc;
+    uint32_t index;
+    VkImageMemoryBarrier barrier;
+    VkBufferImageCopy region;
+    VkCommandBufferBeginInfo begin;
+    VkSubmitInfo submit;
+    VkFenceCreateInfo fence_info;
+    VkFence fence = VK_NULL_HANDLE;
+    VkResult rc;
+    if (!pInfo || pInfo->swapchainCount != 1 || !pInfo->pSwapchains || !pInfo->pImageIndices) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    sc = (agb_icd_swapchain *) pInfo->pSwapchains[0];
+    if (!sc || sc->magic != AGB_ICD_MAGIC) return VK_ERROR_INITIALIZATION_FAILED;
+    index = pInfo->pImageIndices[0];
+    if (index >= sc->count) return VK_ERROR_OUT_OF_DATE_KHR;
+
+    /* The frame's commands were submitted to this queue (or a queue of the same
+       device): serialise before reading the image back. */
+    rc = vkQueueWaitIdle(queue);
+    if (rc != VK_SUCCESS) return rc;
+    rc = vkResetCommandBuffer(sc->cmd, 0);
+    if (rc != VK_SUCCESS) return rc;
+    memset(&begin, 0, sizeof(begin));
+    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    rc = vkBeginCommandBuffer(sc->cmd, &begin);
+    if (rc != VK_SUCCESS) return rc;
+
+    memset(&barrier, 0, sizeof(barrier));
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    barrier.image = sc->images[index];
+    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    barrier.subresourceRange.levelCount = 1;
+    barrier.subresourceRange.layerCount = 1;
+    vkCmdPipelineBarrier(sc->cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
+
+    memset(&region, 0, sizeof(region));
+    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    region.imageSubresource.layerCount = 1;
+    region.imageExtent.width = sc->width;
+    region.imageExtent.height = sc->height;
+    region.imageExtent.depth = 1;
+    vkCmdCopyImageToBuffer(sc->cmd, sc->images[index], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           sc->readback, 1, &region);
+
+    memset(&barrier, 0, sizeof(barrier));
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    barrier.image = sc->images[index];
+    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    barrier.subresourceRange.levelCount = 1;
+    barrier.subresourceRange.layerCount = 1;
+    vkCmdPipelineBarrier(sc->cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
+                         0, NULL, 0, NULL, 1, &barrier);
+    rc = vkEndCommandBuffer(sc->cmd);
+    if (rc != VK_SUCCESS) return rc;
+
+    memset(&fence_info, 0, sizeof(fence_info));
+    fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    rc = vkCreateFence(g_device_token, &fence_info, NULL, &fence);
+    if (rc != VK_SUCCESS) return rc;
+    memset(&submit, 0, sizeof(submit));
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &sc->cmd;
+    rc = vkQueueSubmit(queue, 1, &submit, fence);
+    if (rc == VK_SUCCESS) rc = vkWaitForFences(g_device_token, 1, &fence, VK_TRUE, 5000000000ull);
+    vkDestroyFence(g_device_token, fence, NULL);
+    if (rc != VK_SUCCESS) return rc;
+
+    /* Pull the frame into the X11 buffer and blit it into the window. */
+    rc = (VkResult) agb_download(&g_instance->client,
+                                 ((agb_icd_object *) sc->readback_memory)->host_id, 0,
+                                 sc->pixels,
+                                 (uint64_t) sc->width * sc->height * 4u);
+    if (rc != VK_SUCCESS) return rc;
+    wsi_lock();
+    if (sc->x11_display && sc->x11_gc && sc->x11_image) {
+        XPutImage((Display *) sc->x11_display, (Drawable) sc->window, (GC) sc->x11_gc,
+                  (XImage *) sc->x11_image, 0, 0, 0, 0, sc->width, sc->height);
+        XFlush((Display *) sc->x11_display);
+    }
+    wsi_unlock();
+    return VK_SUCCESS;
+}
+
+#else /* !AGB_HAVE_WSI: no platform surface on this architecture. */
+
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateXlibSurfaceKHR(VkInstance instance,
+                                                      const void *pCreateInfo,
+                                                      const VkAllocationCallbacks *pAllocator,
+                                                      VkSurfaceKHR *pSurface) {
+    (void) instance;
+    (void) pCreateInfo;
+    (void) pAllocator;
+    if (pSurface) *pSurface = VK_NULL_HANDLE;
+    return VK_ERROR_FEATURE_NOT_PRESENT;
+}
+
+#endif /* AGB_HAVE_WSI */
 
 /* ------------------------------------------------------------- dispatch table */
 
@@ -2139,6 +2721,20 @@ static const agb_fn_entry g_functions[] = {
     AGB_FN(vkGetFenceStatus),
     AGB_FN(vkQueueSubmit),
     AGB_FN(vkQueueWaitIdle),
+#if AGB_HAVE_WSI
+    AGB_FN(vkCreateXlibSurfaceKHR),
+    AGB_FN(vkDestroySurfaceKHR),
+    AGB_FN(vkGetPhysicalDeviceSurfaceSupportKHR),
+    AGB_FN(vkGetPhysicalDeviceXlibPresentationSupportKHR),
+    AGB_FN(vkGetPhysicalDeviceSurfaceCapabilitiesKHR),
+    AGB_FN(vkGetPhysicalDeviceSurfaceFormatsKHR),
+    AGB_FN(vkGetPhysicalDeviceSurfacePresentModesKHR),
+    AGB_FN(vkCreateSwapchainKHR),
+    AGB_FN(vkDestroySwapchainKHR),
+    AGB_FN(vkGetSwapchainImagesKHR),
+    AGB_FN(vkAcquireNextImageKHR),
+    AGB_FN(vkQueuePresentKHR),
+#endif
     AGB_FN(vkGetInstanceProcAddr),
     AGB_FN(vkGetDeviceProcAddr),
 };

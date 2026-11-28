@@ -32,7 +32,8 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SOURCES = ["agb_client.c", "agb_guest_icd.c", "guest_demo.c", "guest_texture_demo.c"]
+SOURCES = ["agb_client.c", "agb_guest_icd.c", "guest_demo.c", "guest_texture_demo.c",
+           "guest_swapchain_demo.c"]
 
 
 def host_prebuilt(ndk):
@@ -59,6 +60,9 @@ def main():
     ap.add_argument("--lib-dir", required=True, action="append",
                     help="directory with libc.so.6/libm.so.6 or libvulkan.so.1; repeatable")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--x11-dir",
+                    help="directory with the guest libX11.so.6 (aarch64 WSI only); "
+                         "the ICD links it for vkCreateXlibSurfaceKHR/XPutImage")
     ap.add_argument("--target", default="aarch64-linux-gnu",
                     choices=["aarch64-linux-gnu", "x86_64-linux-gnu"],
                     help="guest architecture; the x86_64 build is the Wine/Box64 path")
@@ -86,13 +90,18 @@ def main():
         objs.append(obj)
 
     icd = os.path.join(args.out, "libagb_icd.so")
+    # The aarch64 ICD presents into X11 (Wine's window lives there), so it links
+    # the guest libX11. The x86_64 probe build has no WSI and no X11.
+    wsi = []
+    if args.target == "aarch64-linux-gnu" and args.x11_dir:
+        wsi = ["-L", args.x11_dir, "-l:libX11.so.6"]
     # -Bsymbolic keeps the ICD's own entry points bound to itself: the loader
     # exports the same names, and ELF interposition would otherwise make the
     # ICD hand back the loader's functions (the loader detects that as
     # infinite recursion and drops the ICD).
     run(common + ["-shared", "-nostdlib", "-fuse-ld=lld",
                   "-Wl,-Bsymbolic", "-Wl,-soname,libagb_icd.so", "-o", icd,
-                  objs[0], objs[1]])
+                  objs[0], objs[1]] + wsi)
 
     manifest = os.path.join(args.out, "agb_icd.json")
     with open(manifest, "w", newline="\n") as fh:
@@ -138,8 +147,17 @@ def main():
                   *[a for d in args.lib_dir for a in ("-L", d)],
                   "-l:libc.so.6", "-l:libm.so.6", "-l:libvulkan.so.1"])
 
+    swapchain_demo = os.path.join(args.out, "agb_swapchain_demo")
+    run(common + ["-nostdlib", "-fuse-ld=lld",
+                  "-Wl,--dynamic-linker=/lib/ld-linux-aarch64.so.1",
+                  "-Wl,-z,noexecstack",
+                  "-o", swapchain_demo, start_obj, objs[4], objs[0],
+                  *[a for d in args.lib_dir for a in ("-L", d)],
+                  "-l:libc.so.6", "-l:libm.so.6", "-l:libvulkan.so.1"] + wsi)
+
     print("built: %s" % ", ".join(os.path.basename(p)
-                                  for p in (icd, demo, texture_demo, manifest)))
+                                  for p in (icd, demo, texture_demo, swapchain_demo,
+                                            manifest)))
 
 
 if __name__ == "__main__":
