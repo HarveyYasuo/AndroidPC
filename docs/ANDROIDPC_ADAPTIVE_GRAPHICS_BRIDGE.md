@@ -275,7 +275,7 @@ de SPIR-V: Mali rechazaba los módulos con `VK_ERROR_INITIALIZATION_FAILED`.
 | `8faea8f` | Host Bionic, transporte por socket/SCM_RIGHTS y primer frame real desde el invitado Bionic |
 | `46fdc7f` | ICD invitado glibc, loader de Vulkan de Linux y primer frame desde Linux |
 | `5d3c8a2` | Kit de runtime real, PRoot verificado, SO_PEERCRED y carga útil de 64 KiB |
-| `55507f2` | Subconjunto DXVK del ICD (descriptores, samplers, push constants, barreras), demo de texturas, cliente x86_64 bajo Box64 y primer intento DXVK hasta `VK_KHR_surface` |
+| `7b54d0b` | Subconjunto DXVK del ICD (descriptores, samplers, push constants, barreras), demo de texturas, cliente x86_64 bajo Box64 y primer intento DXVK hasta `VK_KHR_surface` |
 
 ---
 
