@@ -26,6 +26,8 @@
 
 #include "agb_host.h"
 #include "agb_protocol.h"
+#include "agb_bc.h"
+#include "agb_caps.h"
 
 #define TAG "AndroidPC-AGBHost"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -44,6 +46,11 @@ typedef struct agb_obj {
     void *map;
     uint64_t size;
     uint32_t flags; /* VkMemoryPropertyFlags for memory objects */
+    uint32_t orig_format;   /* guest format (BC on virtual images) */
+    uint32_t target_format; /* real host format */
+    uint32_t mip_levels;
+    uint64_t memory_id;     /* bound memory object for buffers/images */
+    uint64_t memory_offset;
 } agb_obj;
 
 typedef struct agb_vk_state {
@@ -59,6 +66,7 @@ typedef struct agb_vk_state {
 
 static agb_vk_state g_vk;
 static int g_vk_ready = 0;
+static agb_acv_report g_acv;
 
 static agb_obj *g_objects = NULL;
 static uint32_t g_object_count = 0;
@@ -117,6 +125,102 @@ static void object_remove(uint64_t id, uint32_t kind) {
     o->ptr = NULL;
     o->kind = 0;
     o->size = 0;
+}
+
+/* ------------------------------------------------------- BC upload staging --
+ * Decoded BC pixels travel through a host-visible buffer that the GPU copies
+ * from. It must outlive the submitted copy, so it is kept until the guest
+ * reaches a queue/device idle point (which is where uploads end) or shutdown.
+ */
+typedef struct agb_pending_upload {
+    VkBuffer buffer;
+    VkDeviceMemory memory;
+    struct agb_pending_upload *next;
+} agb_pending_upload;
+
+static agb_pending_upload *g_pending_uploads = NULL;
+
+static int staging_create(VkDeviceSize size, VkBuffer *buffer, VkDeviceMemory *memory,
+                          void **map) {
+    VkBufferCreateInfo info;
+    VkMemoryRequirements req;
+    VkMemoryAllocateInfo alloc;
+    uint32_t type;
+    int found = -1;
+    for (type = 0; type < g_vk.memory.memoryTypeCount; ++type) {
+        VkMemoryPropertyFlags flags = g_vk.memory.memoryTypes[type].propertyFlags;
+        if ((flags & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                      VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) ==
+            (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+            found = (int) type;
+            break;
+        }
+    }
+    if (found < 0) return AGB_ERR_UNSUPPORTED;
+    memset(&info, 0, sizeof(info));
+    info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    info.size = size;
+    info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(g_vk.device, &info, NULL, buffer) != VK_SUCCESS) return AGB_ERR_NOMEM;
+    vkGetBufferMemoryRequirements(g_vk.device, *buffer, &req);
+    if (!(req.memoryTypeBits & (1u << found))) {
+        /* Prefer a host-visible type that the buffer accepts. */
+        int alt = -1;
+        for (type = 0; type < g_vk.memory.memoryTypeCount; ++type) {
+            VkMemoryPropertyFlags flags = g_vk.memory.memoryTypes[type].propertyFlags;
+            if ((req.memoryTypeBits & (1u << type)) &&
+                (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
+                alt = (int) type;
+                if (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) break;
+            }
+        }
+        if (alt < 0) {
+            vkDestroyBuffer(g_vk.device, *buffer, NULL);
+            *buffer = VK_NULL_HANDLE;
+            return AGB_ERR_UNSUPPORTED;
+        }
+        found = alt;
+    }
+    memset(&alloc, 0, sizeof(alloc));
+    alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    alloc.allocationSize = req.size;
+    alloc.memoryTypeIndex = (uint32_t) found;
+    if (vkAllocateMemory(g_vk.device, &alloc, NULL, memory) != VK_SUCCESS) {
+        vkDestroyBuffer(g_vk.device, *buffer, NULL);
+        *buffer = VK_NULL_HANDLE;
+        return AGB_ERR_NOMEM;
+    }
+    if (vkBindBufferMemory(g_vk.device, *buffer, *memory, 0) != VK_SUCCESS) {
+        vkFreeMemory(g_vk.device, *memory, NULL);
+        vkDestroyBuffer(g_vk.device, *buffer, NULL);
+        *buffer = VK_NULL_HANDLE;
+        *memory = VK_NULL_HANDLE;
+        return AGB_ERR_STATE;
+    }
+    if (map && vkMapMemory(g_vk.device, *memory, 0, VK_WHOLE_SIZE, 0, map) != VK_SUCCESS) {
+        *map = NULL;
+    }
+    return AGB_OK;
+}
+
+static void pending_upload_add(VkBuffer buffer, VkDeviceMemory memory) {
+    agb_pending_upload *entry = (agb_pending_upload *) malloc(sizeof(*entry));
+    if (!entry) return;
+    entry->buffer = buffer;
+    entry->memory = memory;
+    entry->next = g_pending_uploads;
+    g_pending_uploads = entry;
+}
+
+static void pending_upload_release(void) {
+    while (g_pending_uploads) {
+        agb_pending_upload *entry = g_pending_uploads;
+        g_pending_uploads = entry->next;
+        vkDestroyBuffer(g_vk.device, entry->buffer, NULL);
+        vkFreeMemory(g_vk.device, entry->memory, NULL);
+        free(entry);
+    }
 }
 
 /* --------------------------------------------------------------- Vulkan init */
@@ -178,6 +282,25 @@ static int fill_physical_info(void) {
 /* The bridge exposes only what the host driver really supports, so the
    startup log records the extensions DXVK negotiates. One line, presence
    only: enough to pick the guest's advertised set without a probe tool. */
+static int host_extension_present(const char *name) {
+    uint32_t count = 0;
+    VkExtensionProperties *available;
+    int present = 0;
+    if (vkEnumerateDeviceExtensionProperties(g_vk.physical, NULL, &count, NULL) != VK_SUCCESS ||
+        count == 0) {
+        return 0;
+    }
+    available = (VkExtensionProperties *) calloc(count, sizeof(*available));
+    if (!available) return 0;
+    if (vkEnumerateDeviceExtensionProperties(g_vk.physical, NULL, &count, available) == VK_SUCCESS) {
+        for (uint32_t a = 0; a < count; ++a) {
+            if (strcmp(available[a].extensionName, name) == 0) { present = 1; break; }
+        }
+    }
+    free(available);
+    return present;
+}
+
 static void host_log_extensions(void) {
     static const char *wanted[] = {
         "VK_KHR_shader_draw_parameters",
@@ -242,6 +365,12 @@ static void host_log_dxvk_features(void) {
          f.occlusionQueryPrecise, f.independentBlend, f.multiViewport,
          f.fullDrawIndexUint32, f.logicOp, f.shaderImageGatherExtended, f.dualSrcBlend,
          f.imageCubeArray, f.drawIndirectFirstInstance, f.shaderStorageImageExtendedFormats);
+    LOGI("dxvk extras: depthBiasClamp=%d fragStoresAtomics=%d multiDrawIndirect=%d "
+         "shaderInt64=%d ssboReadWOF=%d variableMSAA=%d vertexStoresAtomics=%d "
+         "shaderFloat64=%d",
+         f.depthBiasClamp, f.fragmentStoresAndAtomics, f.multiDrawIndirect,
+         f.shaderInt64, f.shaderStorageImageReadWithoutFormat, f.variableMultisampleRate,
+         f.vertexPipelineStoresAndAtomics, f.shaderFloat64);
 }
 
 static int host_vk_init(void) {
@@ -316,6 +445,8 @@ static int host_vk_init(void) {
 
     VkDeviceCreateInfo device_create;
     VkPhysicalDeviceFeatures enabled_features;
+    VkPhysicalDeviceShaderDrawParametersFeatures shader_draw_parameters;
+    void *device_pnext = NULL;
     memset(&device_create, 0, sizeof(device_create));
     device_create.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     device_create.queueCreateInfoCount = 1;
@@ -327,6 +458,32 @@ static int host_vk_init(void) {
     vkGetPhysicalDeviceFeatures(g_vk.physical, &enabled_features);
     device_create.pEnabledFeatures = &enabled_features;
 
+    /* Vulkan 1.1 core feature structs used by shaders that DXVK passes
+       through. Extension features stay out until the host enables the
+       matching extension at device creation. */
+    memset(&shader_draw_parameters, 0, sizeof(shader_draw_parameters));
+    shader_draw_parameters.sType =
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES;
+    {
+        VkPhysicalDeviceFeatures2 query;
+        PFN_vkGetPhysicalDeviceFeatures2 get_features2 =
+            (PFN_vkGetPhysicalDeviceFeatures2) vkGetInstanceProcAddr(
+                g_vk.instance, "vkGetPhysicalDeviceFeatures2");
+        if (!get_features2) {
+            get_features2 = (PFN_vkGetPhysicalDeviceFeatures2) vkGetInstanceProcAddr(
+                g_vk.instance, "vkGetPhysicalDeviceFeatures2KHR");
+        }
+        memset(&query, 0, sizeof(query));
+        query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        query.pNext = &shader_draw_parameters;
+        if (get_features2) get_features2(g_vk.physical, &query);
+    }
+    if (shader_draw_parameters.shaderDrawParameters) {
+        shader_draw_parameters.pNext = device_pnext;
+        device_pnext = &shader_draw_parameters;
+    }
+    device_create.pNext = device_pnext;
+
     rc = vkCreateDevice(g_vk.physical, &device_create, NULL, &g_vk.device);
     if (rc != VK_SUCCESS) {
         agb_log_error("vkCreateDevice", rc);
@@ -337,6 +494,27 @@ static int host_vk_init(void) {
     vkGetDeviceQueue(g_vk.device, g_vk.queue_family, 0, &g_vk.queue);
     vkGetPhysicalDeviceMemoryProperties(g_vk.physical, &g_vk.memory);
     fill_physical_info();
+
+    /* ACV: BC is a virtual module built on real RGBA/float images. Its state
+       is derived from the decoder self-test and the driver's format support,
+       never from what the guest would like to see. */
+    agb_bc_init(g_vk.physical);
+    {
+        VkPhysicalDeviceFeatures real;
+        uint32_t ext_flags = 0;
+        memset(&real, 0, sizeof(real));
+        vkGetPhysicalDeviceFeatures(g_vk.physical, &real);
+        if (host_extension_present("VK_KHR_shader_draw_parameters"))
+            ext_flags |= AGB_XFEAT_SHADER_DRAW_PARAMETERS;
+        if (host_extension_present("VK_EXT_host_query_reset"))
+            ext_flags |= AGB_XFEAT_HOST_QUERY_RESET;
+        if (host_extension_present("VK_EXT_transform_feedback"))
+            ext_flags |= AGB_XFEAT_TRANSFORM_FEEDBACK;
+        if (host_extension_present("VK_KHR_timeline_semaphore"))
+            ext_flags |= AGB_XFEAT_TIMELINE_SEMAPHORE;
+        agb_caps_build(&real, agb_bc_verified_mask(), ext_flags, &g_acv);
+        agb_caps_log(&g_acv);
+    }
 
     objects_reset();
     g_vk_ready = 1;
@@ -358,6 +536,7 @@ static void host_vk_shutdown(void) {
     if (!g_vk_ready) return;
     if (g_vk.device) {
         vkDeviceWaitIdle(g_vk.device);
+        pending_upload_release();
         vkDestroyDevice(g_vk.device, NULL);
         g_vk.device = VK_NULL_HANDLE;
     }
@@ -509,12 +688,30 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
 
         /* Format capabilities come from the host driver too: DXVK decides
            which D3D formats it can emulate from these answers, so guessing
-           would either hide real formats or advertise unusable ones. */
+           would either hide real formats or advertise unusable ones.
+           BC formats are virtual: they answer with the replacement format
+           only for the operations the bridge implements (sampling and
+           transfer), never as render targets or storage images. */
         case AGB_OP_FORMAT_PROPERTIES: {
             VkFormatProperties props;
+            agb_bc_plan plan;
+            VkFormat format = (VkFormat) req->a;
             if (!g_vk_ready || !shm) { rep->status = AGB_ERR_STATE; return; }
             memset(&props, 0, sizeof(props));
-            vkGetPhysicalDeviceFormatProperties(g_vk.physical, (VkFormat) req->a, &props);
+            if (agb_bc_plan_for(format, &plan)) {
+                const VkFormatFeatureFlags keep =
+                    VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+                    VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
+                    VK_FORMAT_FEATURE_TRANSFER_DST_BIT |
+                    VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+                vkGetPhysicalDeviceFormatProperties(g_vk.physical, plan.target, &props);
+                props.bufferFeatures = 0;
+                props.linearTilingFeatures &= keep;
+                props.optimalTilingFeatures &= keep;
+                rep->b = 1; /* virtual answer */
+            } else {
+                vkGetPhysicalDeviceFormatProperties(g_vk.physical, format, &props);
+            }
             memcpy((uint8_t *) shm + AGB_SHM_READBACK, &props, sizeof(props));
             rep->len = sizeof(props);
             rep->a = sizeof(props);
@@ -524,17 +721,44 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
         case AGB_OP_IMAGE_FORMAT_PROPERTIES: {
             VkImageFormatProperties props;
             VkResult rc;
+            VkFormat format = (VkFormat) req->a;
+            VkImageUsageFlags usage = (VkImageUsageFlags) req->d;
+            agb_bc_plan plan;
             if (!g_vk_ready || !shm) { rep->status = AGB_ERR_STATE; return; }
             memset(&props, 0, sizeof(props));
+            if (agb_bc_plan_for(format, &plan)) {
+                /* A BC texture is a sampled texture here. Attachments and
+                   storage images would need the real compressed layout. */
+                if (usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                             VK_IMAGE_USAGE_STORAGE_BIT |
+                             VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT |
+                             VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)) {
+                    rep->status = VK_ERROR_FORMAT_NOT_SUPPORTED;
+                    return;
+                }
+                format = plan.target;
+            }
             rc = vkGetPhysicalDeviceImageFormatProperties(
-                    g_vk.physical, (VkFormat) req->a, (VkImageType) req->b,
-                    (VkImageTiling) req->c, (VkImageUsageFlags) req->d,
+                    g_vk.physical, format, (VkImageType) req->b,
+                    (VkImageTiling) req->c, usage,
                     (VkImageCreateFlags) req->e, &props);
             rep->status = (int32_t) rc;
             if (rc != VK_SUCCESS) return;
+            if (agb_bc_is_bc((VkFormat) req->a)) {
+                props.sampleCounts = VK_SAMPLE_COUNT_1_BIT;
+            }
             memcpy((uint8_t *) shm + AGB_SHM_READBACK, &props, sizeof(props));
             rep->len = sizeof(props);
             rep->a = sizeof(props);
+            return;
+        }
+
+        case AGB_OP_ACV_REPORT: {
+            if (!shm) { rep->status = AGB_ERR_STATE; return; }
+            memcpy((uint8_t *) shm + AGB_SHM_READBACK, &g_acv, sizeof(g_acv));
+            rep->len = sizeof(g_acv);
+            rep->a = sizeof(g_acv);
             return;
         }
 
@@ -552,7 +776,10 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
             info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             VkBuffer buffer = VK_NULL_HANDLE;
             rep->status = (int32_t) vkCreateBuffer(g_vk.device, &info, NULL, &buffer);
-            if (rep->status == VK_SUCCESS) rep->a = object_add(AGB_OBJ_BUFFER, buffer);
+            if (rep->status == VK_SUCCESS) {
+                rep->a = object_add(AGB_OBJ_BUFFER, buffer);
+                if (rep->a && rep->a <= g_object_count) g_objects[rep->a - 1].size = info.size;
+            }
             return;
         }
 
@@ -569,14 +796,20 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
 
         case AGB_OP_CREATE_IMAGE: {
             VkImageCreateInfo info;
+            agb_bc_plan plan;
+            VkFormat guest_format = (VkFormat) req->c;
+            VkFormat target_format = guest_format;
+            uint32_t mip_levels = (uint32_t) req->f;
+            if (!mip_levels) mip_levels = 1;
+            if (agb_bc_plan_for(guest_format, &plan)) target_format = plan.target;
             memset(&info, 0, sizeof(info));
             info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
             info.imageType = VK_IMAGE_TYPE_2D;
-            info.format = (VkFormat) req->c;
+            info.format = target_format;
             info.extent.width = (uint32_t) req->a;
             info.extent.height = (uint32_t) req->b;
             info.extent.depth = 1;
-            info.mipLevels = 1;
+            info.mipLevels = mip_levels;
             info.arrayLayers = 1;
             info.samples = VK_SAMPLE_COUNT_1_BIT;
             info.tiling = (VkImageTiling) req->e;
@@ -585,10 +818,19 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
             info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             VkImage image = VK_NULL_HANDLE;
             rep->status = (int32_t) vkCreateImage(g_vk.device, &info, NULL, &image);
-            LOGI("create-image %ux%u fmt=%d usage=0x%X tiling=%d rc=%d",
-                 info.extent.width, info.extent.height, (int) info.format,
-                 (unsigned) info.usage, (int) info.tiling, rep->status);
-            if (rep->status == VK_SUCCESS) rep->a = object_add(AGB_OBJ_IMAGE, image);
+            LOGI("create-image %ux%u fmt=%d->%d mips=%u usage=0x%X tiling=%d rc=%d",
+                 info.extent.width, info.extent.height, (int) guest_format,
+                 (int) target_format, mip_levels, (unsigned) info.usage,
+                 (int) info.tiling, rep->status);
+            if (rep->status == VK_SUCCESS) {
+                rep->a = object_add(AGB_OBJ_IMAGE, image);
+                if (rep->a && rep->a <= g_object_count) {
+                    agb_obj *o = &g_objects[rep->a - 1];
+                    o->orig_format = (uint32_t) guest_format;
+                    o->target_format = (uint32_t) target_format;
+                    o->mip_levels = mip_levels;
+                }
+            }
             return;
         }
 
@@ -632,6 +874,10 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
             rep->status = (int32_t) vkBindBufferMemory(g_vk.device, (VkBuffer) buffer->ptr,
                                                       (VkDeviceMemory) memory->ptr,
                                                       (VkDeviceSize) req->c);
+            if (rep->status == VK_SUCCESS) {
+                buffer->memory_id = req->b;
+                buffer->memory_offset = req->c;
+            }
             return;
         }
 
@@ -642,6 +888,10 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
             rep->status = (int32_t) vkBindImageMemory(g_vk.device, (VkImage) image->ptr,
                                                      (VkDeviceMemory) memory->ptr,
                                                      (VkDeviceSize) req->c);
+            if (rep->status == VK_SUCCESS) {
+                image->memory_id = req->b;
+                image->memory_offset = req->c;
+            }
             return;
         }
 
@@ -771,20 +1021,51 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
             agb_obj *image = object_get(req->a, AGB_OBJ_IMAGE);
             if (!image) { rep->status = AGB_ERR_STATE; return; }
             VkImageViewCreateInfo info;
+            agb_bc_plan plan;
+            VkFormat view_format = (VkFormat) req->b;
+            uint32_t base_mip = 0, level_count = 1, base_layer = 0, layer_count = 1;
+            if (agb_bc_plan_for(view_format, &plan)) {
+                if (!agb_bc_is_bc((VkFormat) image->orig_format)) {
+                    rep->status = VK_ERROR_FORMAT_NOT_SUPPORTED;
+                    return;
+                }
+                view_format = plan.target;
+            } else if (agb_bc_is_bc((VkFormat) image->orig_format)) {
+                /* A non-BC view of a virtual BC image is not a compatible
+                   format on the host; only the replacement layout exists. */
+                view_format = (VkFormat) image->target_format;
+            }
+            if (req->len == sizeof(agb_view_blob) && body) {
+                const agb_view_blob *b = (const agb_view_blob *) body;
+                base_mip = b->base_mip;
+                level_count = b->level_count;
+                base_layer = b->base_layer;
+                layer_count = b->layer_count;
+            } else if (req->len != 0) {
+                rep->status = AGB_ERR_RANGE;
+                return;
+            }
+            if (!level_count) level_count = 1;
+            if (!layer_count) layer_count = 1;
+            if (base_mip >= image->mip_levels ||
+                level_count > image->mip_levels - base_mip) {
+                rep->status = AGB_ERR_RANGE;
+                return;
+            }
             memset(&info, 0, sizeof(info));
             info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
             info.image = (VkImage) image->ptr;
             info.viewType = VK_IMAGE_VIEW_TYPE_2D;
-            info.format = (VkFormat) req->b;
+            info.format = view_format;
             info.components.r = VK_COMPONENT_SWIZZLE_IDENTITY;
             info.components.g = VK_COMPONENT_SWIZZLE_IDENTITY;
             info.components.b = VK_COMPONENT_SWIZZLE_IDENTITY;
             info.components.a = VK_COMPONENT_SWIZZLE_IDENTITY;
             info.subresourceRange.aspectMask = (VkImageAspectFlags) req->c;
-            info.subresourceRange.baseMipLevel = 0;
-            info.subresourceRange.levelCount = 1;
-            info.subresourceRange.baseArrayLayer = 0;
-            info.subresourceRange.layerCount = 1;
+            info.subresourceRange.baseMipLevel = base_mip;
+            info.subresourceRange.levelCount = level_count;
+            info.subresourceRange.baseArrayLayer = base_layer;
+            info.subresourceRange.layerCount = layer_count;
             VkImageView view = VK_NULL_HANDLE;
             rep->status = (int32_t) vkCreateImageView(g_vk.device, &info, NULL, &view);
             if (rep->status == VK_SUCCESS) rep->a = object_add(AGB_OBJ_VIEW, view);
@@ -1871,6 +2152,81 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
             if (!cmd || !buffer || !image) { rep->status = AGB_ERR_STATE; return; }
             if (req->len != sizeof(agb_image_copy_blob)) { rep->status = AGB_ERR_RANGE; return; }
             const agb_image_copy_blob *b = (const agb_image_copy_blob *) body;
+
+            /* A BC image is stored decoded, so the guest's compressed blocks
+               are expanded here, into a host-visible buffer the GPU copies
+               from. This is the only place the compressed layout exists. */
+            if (agb_bc_is_bc((VkFormat) image->orig_format)) {
+                agb_bc_plan plan;
+                agb_obj *memory;
+                VkDeviceSize src_bytes, dst_bytes;
+                VkBuffer staging = VK_NULL_HANDLE;
+                VkDeviceMemory staging_memory = VK_NULL_HANDLE;
+                void *staging_map = NULL;
+                const uint8_t *src;
+                VkBufferImageCopy region;
+                if (!agb_bc_plan_for((VkFormat) image->orig_format, &plan)) {
+                    rep->status = AGB_ERR_UNSUPPORTED;
+                    return;
+                }
+                if (b->aspect_mask != VK_IMAGE_ASPECT_COLOR_BIT ||
+                    !b->width || !b->height ||
+                    (b->width & 3u) || (b->height & 3u) ||
+                    (b->offset_x & 3u) || (b->offset_y & 3u) ||
+                    b->mip_level >= image->mip_levels || b->layer_count != 1) {
+                    rep->status = AGB_ERR_RANGE;
+                    return;
+                }
+                if (!buffer->memory_id) { rep->status = AGB_ERR_STATE; return; }
+                memory = object_get(buffer->memory_id, AGB_OBJ_MEMORY);
+                if (!memory) { rep->status = AGB_ERR_STATE; return; }
+                src_bytes = (VkDeviceSize) (b->width / 4u) * (b->height / 4u) * plan.block_bytes;
+                if (req->d > buffer->size || src_bytes > buffer->size - req->d) {
+                    rep->status = AGB_ERR_RANGE;
+                    return;
+                }
+                if (ensure_mapped(memory, buffer->memory_offset + req->d + src_bytes) != AGB_OK) {
+                    /* Staging buffers are host-visible in every real client;
+                       a device-local source cannot be decoded synchronously. */
+                    LOGE("bc upload: source buffer memory is not host-visible");
+                    rep->status = AGB_ERR_UNSUPPORTED;
+                    return;
+                }
+                dst_bytes = (VkDeviceSize) b->width * b->height * plan.bpp;
+                if (staging_create(dst_bytes, &staging, &staging_memory, &staging_map) != AGB_OK) {
+                    rep->status = AGB_ERR_NOMEM;
+                    return;
+                }
+                src = (const uint8_t *) memory->map + buffer->memory_offset + req->d;
+                if (agb_bc_decode_image(&plan, (VkFormat) image->orig_format, src,
+                                        b->width, b->height, staging_map,
+                                        b->width * plan.bpp) != 0) {
+                    vkDestroyBuffer(g_vk.device, staging, NULL);
+                    vkFreeMemory(g_vk.device, staging_memory, NULL);
+                    rep->status = AGB_ERR_RANGE;
+                    return;
+                }
+                memset(&region, 0, sizeof(region));
+                region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+                region.imageSubresource.mipLevel = b->mip_level;
+                region.imageSubresource.baseArrayLayer = b->base_layer;
+                region.imageSubresource.layerCount = 1;
+                region.imageOffset.x = (int32_t) b->offset_x;
+                region.imageOffset.y = (int32_t) b->offset_y;
+                region.imageExtent.width = b->width;
+                region.imageExtent.height = b->height;
+                region.imageExtent.depth = 1;
+                vkCmdCopyBufferToImage((VkCommandBuffer) cmd->ptr, staging,
+                                       (VkImage) image->ptr,
+                                       (VkImageLayout) b->image_layout, 1, &region);
+                pending_upload_add(staging, staging_memory);
+                LOGI("bc-decode fmt=%d->%d mip=%u %ux%u src=%llu bytes",
+                     (int) image->orig_format, (int) image->target_format,
+                     b->mip_level, b->width, b->height,
+                     (unsigned long long) src_bytes);
+                return;
+            }
+
             VkBufferImageCopy region;
             memset(&region, 0, sizeof(region));
             region.bufferOffset = req->d;
@@ -1993,10 +2349,12 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
 
         case AGB_OP_QUEUE_WAIT_IDLE:
             rep->status = (int32_t) vkQueueWaitIdle(g_vk.queue);
+            if (rep->status == VK_SUCCESS) pending_upload_release();
             return;
 
         case AGB_OP_DEVICE_WAIT_IDLE:
             rep->status = (int32_t) vkDeviceWaitIdle(g_vk.device);
+            if (rep->status == VK_SUCCESS) pending_upload_release();
             return;
 
         case AGB_OP_CMD_RESET: {

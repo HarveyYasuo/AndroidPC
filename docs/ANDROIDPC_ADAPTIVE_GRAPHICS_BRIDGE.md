@@ -350,6 +350,89 @@ propone como candidata recomendada para Bifrost), o un traductor D3D que no exij
 
 ---
 
+## 3 sexies. Hito 4: registro ACV y texturas BC virtuales
+
+### Registro de capacidades virtuales (ACV)
+
+`agb_caps.c` construye un registro con el estado **real** de cada capacidad: `NATIVE` cuando el
+driver la expone, `EMULATED_VERIFIED` solo cuando existe un módulo que la reproduce y ha pasado
+su autoprueba, `UNSUPPORTED` en el resto. El invitado lo recibe con `AGB_OP_ACV_REPORT` (66) al
+crear la instancia y **solo** enciende `textureCompressionBC` en las features anunciadas si el
+host reporta los siete formatos BC verificados; el `VkDevice` físico nunca recibe una feature
+que Mali no tenga. El log del host deja la tabla a la vista (`acv:`), incluida la lista de
+features nativas y de extensiones del host.
+
+### Decodificación BC en el host
+
+`agb_bc.c` + `bcdec.h` (iOrange, Unlicense) decodifican BC1/BC2/BC3/BC4/BC5/BC6H/BC7 en el
+host Bionic (aarch64, NEON disponible) durante `vkCmdCopyBufferToImage`, que es como DXVK sube
+las texturas (staging host-visible). La imagen real que ve Mali usa el formato sustituto más
+estrecho que el driver acepta, elegido con `vkGetPhysicalDeviceFormatProperties`:
+
+| BC virtual | Sustituto en Mali-G72 | `VkFormat` destino |
+|---|---|---|
+| BC1/BC2/BC3/BC7 | RGBA8 (o sRGB) | 37 / 43 |
+| BC4 | R8 (fallback RGBA8) | 9 |
+| BC5 | R8G8 (fallback RGBA8) | 16 |
+| BC6H | RGBA16F (HDR conservado) | 97 |
+
+El invitado conserva el formato BC: no cambia el tipo de imagen muestreada (el tipo Vulkan no
+lleva formato), así que ni el SPIR-V ni los descriptores necesitan traducción. Los formatos BC
+virtuales responden con las capacidades del sustituto **solo** para sampled/transfer y
+filtro lineal; se rechazan como color attachment, depth o storage.
+
+### Evidencia física (Galaxy A50)
+
+Autoprueba del host (decodificador, antes de anunciar nada):
+
+```
+bc plans: bc1=1 bc2=1 bc3=1 bc4=1 bc5=1 bc6h=1 bc7=1 verified=0x7F
+acv: bc_formats=7/7 virtual_features=0x1 native_ext=0xF
+```
+
+Demo glibc `agb_bc_demo` dentro del PRoot real: siete texturas de 16x16 con tres mips, bloques
+reales subidos y mip 0/mip 1 muestreados por vistas separadas:
+
+```
+[agb-bc] device=Mali-G72 textureCompressionBC=1
+[agb-bc] bc1 mip0 sample=255,0,0 expect=255,0,0
+[agb-bc] bc2 mip0 sample=255,0,0 expect=255,0,0
+[agb-bc] bc3 mip0 sample=255,0,0 expect=255,0,0
+[agb-bc] bc4 mip0 sample=255,0,0 expect=255,255,255 mask=0x1
+[agb-bc] bc5 mip0 sample=255,0,0 expect=255,0,0 mask=0x3
+[agb-bc] bc7 mip0 sample=255,255,255 expect=255,255,255
+[agb-bc] bc6h mip0 sample=0,0,0 expect=0,0,0
+[agb-bc] result=ok failures=0
+```
+
+En el host, cada copia deja el mapeo y el tamaño real decodificado:
+
+```
+create-image 16x16 fmt=137->37 mips=3 usage=0x6 tiling=0
+bc-decode fmt=137->37 mip=0 16x16 src=256 bytes
+create-image 16x16 fmt=139->9  mips=3
+bc-decode fmt=139->9  mip=1 8x8 src=32 bytes
+create-image 16x16 fmt=141->16 mips=3
+create-image 16x16 fmt=143->97 mips=3
+```
+
+### Límites de esta primera versión BC
+
+- Solo `arrayLayers == 1` (el invitado rechaza arrays BC; DXVK que cree array textures BC
+  seguirá fallando, documentado).
+- El buffer origen debe ser host-visible: si no, la copia BC devuelve `AGB_ERR_UNSUPPORTED` en
+  vez de inventar datos.
+- El staging de cada copia se libera en `vkQueueWaitIdle`/`vkDeviceWaitIdle`/cierre; un cliente
+  que nunca llegue a idle acumula memoria hasta desconectar.
+- `verified` es la intersección de planes reales y autoprueba: si faltara un formato, **no** se
+  anuncia `textureCompressionBC` global (la feature de Vulkan es todo o nada).
+- El smoke DXVK avanza ahora hasta `D3D11CoreCreateDevice: Probing D3D_FEATURE_LEVEL_11_0` y
+  sigue rechazando el nivel por las features de rasterizado/SPIR-V que Mali no tiene
+  (`depthClamp`, `fillModeNonSolid`, `shaderClipDistance`/`shaderCullDistance`,
+  `multiViewport`, `dualSrcBlend`). BC ya no es el bloqueo.
+
+---
+
 ## 4. Commits
 
 | Commit | Contenido |

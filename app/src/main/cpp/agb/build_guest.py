@@ -33,7 +33,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCES = ["agb_client.c", "agb_guest_icd.c", "guest_demo.c", "guest_texture_demo.c",
-           "guest_swapchain_demo.c"]
+           "guest_swapchain_demo.c", "guest_bc_demo.c"]
 
 
 def host_prebuilt(ndk):
@@ -155,9 +155,17 @@ def main():
                   *[a for d in args.lib_dir for a in ("-L", d)],
                   "-l:libc.so.6", "-l:libm.so.6", "-l:libvulkan.so.1"] + wsi)
 
+    bc_demo = os.path.join(args.out, "agb_bc_demo")
+    run(common + ["-nostdlib", "-fuse-ld=lld",
+                  "-Wl,--dynamic-linker=/lib/ld-linux-aarch64.so.1",
+                  "-Wl,-z,noexecstack",
+                  "-o", bc_demo, start_obj, objs[5], objs[0],
+                  *[a for d in args.lib_dir for a in ("-L", d)],
+                  "-l:libc.so.6", "-l:libm.so.6", "-l:libvulkan.so.1"])
+
     print("built: %s" % ", ".join(os.path.basename(p)
                                   for p in (icd, demo, texture_demo, swapchain_demo,
-                                            manifest)))
+                                            bc_demo, manifest)))
 
 
 if __name__ == "__main__":

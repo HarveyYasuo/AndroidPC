@@ -48,6 +48,9 @@ typedef struct agb_icd_instance {
     agb_physical_info info;
     VkPhysicalDeviceFeatures features;
     VkPhysicalDeviceLimits limits;
+    uint32_t bc_format_mask;
+    uint32_t native_ext_flags;
+    agb_acv_report acv;
     int connected;
 } agb_icd_instance;
 
@@ -56,6 +59,33 @@ static VkPhysicalDevice g_physical;
 
 static void icd_log(const char *text) {
     if (g_instance && g_instance->client.log) agb_log(&g_instance->client, text);
+}
+
+/* BC formats are virtual sampled textures here: the bridge decodes them into
+ * an ordinary colour image, which cannot be a render target or depth buffer
+ * while still holding BC blocks. */
+static int agb_format_is_bc(VkFormat format) {
+    switch (format) {
+        case VK_FORMAT_BC1_RGB_UNORM_BLOCK:
+        case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
+        case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
+        case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
+        case VK_FORMAT_BC2_UNORM_BLOCK:
+        case VK_FORMAT_BC2_SRGB_BLOCK:
+        case VK_FORMAT_BC3_UNORM_BLOCK:
+        case VK_FORMAT_BC3_SRGB_BLOCK:
+        case VK_FORMAT_BC4_UNORM_BLOCK:
+        case VK_FORMAT_BC4_SNORM_BLOCK:
+        case VK_FORMAT_BC5_UNORM_BLOCK:
+        case VK_FORMAT_BC5_SNORM_BLOCK:
+        case VK_FORMAT_BC6H_UFLOAT_BLOCK:
+        case VK_FORMAT_BC6H_SFLOAT_BLOCK:
+        case VK_FORMAT_BC7_UNORM_BLOCK:
+        case VK_FORMAT_BC7_SRGB_BLOCK:
+            return 1;
+        default:
+            return 0;
+    }
 }
 
 /* --------------------------------------------------------------- guest types */
@@ -274,6 +304,20 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(
         free(instance);
         return VK_ERROR_INITIALIZATION_FAILED;
     }
+    /* ACV: virtual capabilities are advertised to apps only after the host
+       reports them as implemented and verified. They stay out of the physical
+       device's enabled feature set because the driver does not have them. */
+    rc = agb_call(&instance->client, AGB_OP_ACV_REPORT, 0, 0, 0, 0, 0, 0, NULL,
+                  0, &reply, &instance->acv, sizeof(instance->acv));
+    if (rc == 0 && instance->acv.version == AGB_ACV_VERSION) {
+        instance->bc_format_mask = instance->acv.bc_format_mask;
+        instance->native_ext_flags = instance->acv.native_ext_flags;
+        if (instance->acv.virtual_features & AGB_VFEAT_TEXTURE_COMPRESSION_BC) {
+            instance->features.textureCompressionBC = VK_TRUE;
+        }
+    } else {
+        memset(&instance->acv, 0, sizeof(instance->acv));
+    }
     instance->connected = 1;
     g_instance = instance;
     g_physical = (VkPhysicalDevice) instance;
@@ -420,10 +464,23 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceMemoryProperties(
 
 VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFeatures2(
         VkPhysicalDevice physicalDevice, VkPhysicalDeviceFeatures2 *pFeatures) {
-    (void) physicalDevice;
-    if (pFeatures) {
-        memset(&pFeatures->features, 0, sizeof(pFeatures->features));
-        pFeatures->pNext = NULL;
+    agb_icd_instance *i = agb_instance_of(physicalDevice);
+    if (!pFeatures) return;
+    memset(&pFeatures->features, 0, sizeof(pFeatures->features));
+    if (i) {
+        pFeatures->features = i->features;
+        /* DXVK always chains shaderDrawParameters, which is a Vulkan 1.1
+           core feature and present on the host. The rest of the chain is
+           left to zero: the extensions it belongs to are not advertised. */
+        if (i->native_ext_flags & AGB_XFEAT_SHADER_DRAW_PARAMETERS) {
+            VkBaseOutStructure *s = (VkBaseOutStructure *) pFeatures->pNext;
+            while (s) {
+                if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES) {
+                    ((VkPhysicalDeviceShaderDrawParametersFeatures *) s)->shaderDrawParameters = VK_TRUE;
+                }
+                s = s->pNext;
+            }
+        }
     }
 }
 
@@ -660,13 +717,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImage(VkDevice device, const VkImageCreat
     (void) pAllocator;
     if (!d || !pCreateInfo || !pImage) return VK_ERROR_INITIALIZATION_FAILED;
     *pImage = VK_NULL_HANDLE;
-    if (pCreateInfo->imageType != VK_IMAGE_TYPE_2D || pCreateInfo->mipLevels != 1 ||
-        pCreateInfo->arrayLayers != 1 || pCreateInfo->samples != VK_SAMPLE_COUNT_1_BIT) {
+    if (pCreateInfo->imageType != VK_IMAGE_TYPE_2D ||
+        pCreateInfo->arrayLayers != 1 || pCreateInfo->samples != VK_SAMPLE_COUNT_1_BIT ||
+        pCreateInfo->mipLevels < 1 || pCreateInfo->mipLevels > 16) {
         return VK_ERROR_FORMAT_NOT_SUPPORTED;
     }
     rc = agb_call(&d->instance->client, AGB_OP_CREATE_IMAGE, pCreateInfo->extent.width,
                   pCreateInfo->extent.height, pCreateInfo->format, pCreateInfo->usage,
-                  pCreateInfo->tiling, 0, NULL, 0, &rep, NULL, 0);
+                  pCreateInfo->tiling, pCreateInfo->mipLevels, NULL, 0, &rep, NULL, 0);
     if (rc != 0) return (VkResult) rc;
     image = (agb_icd_image *) malloc(sizeof(*image));
     if (!image) return VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -903,6 +961,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateRenderPass(
     for (uint32_t i = 0; i < pCreateInfo->attachmentCount; ++i) {
         const VkAttachmentDescription *src = &pCreateInfo->pAttachments[i];
         if (src->samples != VK_SAMPLE_COUNT_1_BIT) return VK_ERROR_FORMAT_NOT_SUPPORTED;
+        if (agb_format_is_bc(src->format)) return VK_ERROR_FORMAT_NOT_SUPPORTED;
         blob.attachments[i].format = (uint32_t) src->format;
         blob.attachments[i].samples = (uint32_t) src->samples;
         blob.attachments[i].load_op = (uint32_t) src->loadOp;
@@ -964,14 +1023,22 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImageView(
         const VkAllocationCallbacks *pAllocator, VkImageView *pView) {
     agb_icd_device *d = agb_device(device);
     agb_icd_object *object;
+    agb_view_blob range;
     agb_rep rep;
     int rc;
     (void) pAllocator;
     if (!d || !pCreateInfo || !pView) return VK_ERROR_INITIALIZATION_FAILED;
     *pView = VK_NULL_HANDLE;
+    memset(&range, 0, sizeof(range));
+    range.base_mip = pCreateInfo->subresourceRange.baseMipLevel;
+    range.level_count = pCreateInfo->subresourceRange.levelCount;
+    range.base_layer = pCreateInfo->subresourceRange.baseArrayLayer;
+    range.layer_count = pCreateInfo->subresourceRange.layerCount;
+    range.view_type = (uint32_t) pCreateInfo->viewType;
     rc = agb_call(&d->instance->client, AGB_OP_CREATE_VIEW,
                   ((agb_icd_object *) pCreateInfo->image)->host_id, pCreateInfo->format,
-                  pCreateInfo->subresourceRange.aspectMask, 0, 0, 0, NULL, 0, &rep, NULL, 0);
+                  pCreateInfo->subresourceRange.aspectMask, 0, 0, 0, &range, sizeof(range),
+                  &rep, NULL, 0);
     if (rc != 0) return (VkResult) rc;
     object = (agb_icd_object *) malloc(sizeof(*object));
     if (!object) return VK_ERROR_OUT_OF_HOST_MEMORY;

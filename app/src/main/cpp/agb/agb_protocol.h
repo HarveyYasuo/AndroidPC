@@ -99,8 +99,120 @@ enum agb_op {
     AGB_OP_PHYSICAL_LIMITS = 63,
     AGB_OP_FORMAT_PROPERTIES = 64,
     AGB_OP_IMAGE_FORMAT_PROPERTIES = 65,
+    AGB_OP_ACV_REPORT = 66,
     AGB_OP_LAST
 };
+
+/* --------------------------------------------------- ACV capability model --
+ * A capability is either performed natively by the driver, reproduced by a
+ * verified bridge operation, still experimental, or impossible. The guest
+ * may advertise the first two; it never enables a virtual capability on the
+ * physical device, because the driver does not have it.
+ */
+#define AGB_ACV_VERSION 1u
+#define AGB_ACV_MAX_CAPS 40
+
+enum agb_cap_state {
+    AGB_CAP_UNSUPPORTED = 0,
+    AGB_CAP_NATIVE = 1,
+    AGB_CAP_EMULATED_VERIFIED = 2,
+    AGB_CAP_EXPERIMENTAL = 3
+};
+
+enum agb_cap_id {
+    /* BC formats, one entry per format family. */
+    AGB_CAP_BC1 = 1,
+    AGB_CAP_BC2 = 2,
+    AGB_CAP_BC3 = 3,
+    AGB_CAP_BC4 = 4,
+    AGB_CAP_BC5 = 5,
+    AGB_CAP_BC6H = 6,
+    AGB_CAP_BC7 = 7,
+    AGB_CAP_TEXTURE_COMPRESSION_BC = 8,
+
+    /* Core features DXVK requires from 9_1 on. */
+    AGB_CAP_DEPTH_CLAMP = 20,
+    AGB_CAP_DEPTH_BIAS_CLAMP = 21,
+    AGB_CAP_FILL_MODE_NON_SOLID = 22,
+    AGB_CAP_SHADER_CLIP_DISTANCE = 23,
+    AGB_CAP_SHADER_CULL_DISTANCE = 24,
+    AGB_CAP_PIPELINE_STATISTICS_QUERY = 25,
+    AGB_CAP_SAMPLER_ANISOTROPY = 26,
+
+    /* 9_2 / 9_3. */
+    AGB_CAP_OCCLUSION_QUERY_PRECISE = 30,
+    AGB_CAP_INDEPENDENT_BLEND = 31,
+    AGB_CAP_MULTI_VIEWPORT = 32,
+
+    /* 10_0 / 10_1 / 11_x. */
+    AGB_CAP_FULL_DRAW_INDEX_UINT32 = 40,
+    AGB_CAP_LOGIC_OP = 41,
+    AGB_CAP_SHADER_IMAGE_GATHER_EXTENDED = 42,
+    AGB_CAP_VARIABLE_MULTISAMPLE_RATE = 43,
+    AGB_CAP_DUAL_SRC_BLEND = 44,
+    AGB_CAP_IMAGE_CUBE_ARRAY = 45,
+    AGB_CAP_DRAW_INDIRECT_FIRST_INSTANCE = 46,
+    AGB_CAP_FRAGMENT_STORES_AND_ATOMICS = 47,
+    AGB_CAP_MULTI_DRAW_INDIRECT = 48,
+    AGB_CAP_SHADER_FLOAT64 = 49,
+    AGB_CAP_SHADER_INT64 = 50,
+    AGB_CAP_SHADER_STORAGE_IMAGE_READ_WITHOUT_FORMAT = 51,
+    AGB_CAP_VERTEX_PIPELINE_STORES_AND_ATOMICS = 52,
+    AGB_CAP_GEOMETRY_SHADER = 53,
+    AGB_CAP_TESSELLATION_SHADER = 54,
+    AGB_CAP_SHADER_DRAW_PARAMETERS = 55,
+    AGB_CAP_HOST_QUERY_RESET = 56,
+    AGB_CAP_TRANSFORM_FEEDBACK = 57
+};
+
+/* Virtual feature bits the guest may OR into VkPhysicalDeviceFeatures. */
+#define AGB_VFEAT_TEXTURE_COMPRESSION_BC 0x00000001u
+
+/* Native extension feature bits (needed when the guest fills a Features2
+ * pNext chain: DXVK always chains shaderDrawParameters). */
+#define AGB_XFEAT_SHADER_DRAW_PARAMETERS 0x00000001u
+#define AGB_XFEAT_HOST_QUERY_RESET       0x00000002u
+#define AGB_XFEAT_TRANSFORM_FEEDBACK     0x00000004u
+#define AGB_XFEAT_TIMELINE_SEMAPHORE     0x00000008u
+
+/* BC format bits used by the capability report. */
+#define AGB_BC_BIT_BC1  0x01u
+#define AGB_BC_BIT_BC2  0x02u
+#define AGB_BC_BIT_BC3  0x04u
+#define AGB_BC_BIT_BC4  0x08u
+#define AGB_BC_BIT_BC5  0x10u
+#define AGB_BC_BIT_BC6H 0x20u
+#define AGB_BC_BIT_BC7  0x40u
+#define AGB_BC_BIT_ALL  0x7Fu
+
+typedef struct agb_acv_cap {
+    uint32_t id;
+    uint32_t state;  /* enum agb_cap_state */
+    uint32_t scope;  /* bitmask of operations covered by the virtual path */
+    uint32_t detail; /* format mask / reserved */
+} agb_acv_cap;
+
+/* One record, returned through the shared-memory readback area. */
+typedef struct agb_acv_report {
+    uint32_t version;
+    uint32_t cap_count;
+    uint32_t virtual_features;
+    uint32_t bc_format_mask;
+    uint32_t native_ext_flags;
+    uint32_t reserved0[3];
+    agb_acv_cap caps[AGB_ACV_MAX_CAPS];
+} agb_acv_report;
+
+/* Image view subresource range, sent as a payload when it is not the legacy
+ * single-mip single-layer default. */
+typedef struct agb_view_blob {
+    uint32_t base_mip;
+    uint32_t level_count;
+    uint32_t base_layer;
+    uint32_t layer_count;
+    uint32_t view_type;
+    uint32_t reserved;
+} agb_view_blob;
 
 /* Object kinds for AGB_OP_DESTROY. */
 enum agb_object_kind {
@@ -543,6 +655,7 @@ static inline const char *agb_op_name(uint32_t op) {
         case AGB_OP_PHYSICAL_LIMITS: return "PHYSICAL_LIMITS";
         case AGB_OP_FORMAT_PROPERTIES: return "FORMAT_PROPERTIES";
         case AGB_OP_IMAGE_FORMAT_PROPERTIES: return "IMAGE_FORMAT_PROPERTIES";
+        case AGB_OP_ACV_REPORT: return "ACV_REPORT";
         default: return "?";
     }
 }
