@@ -369,11 +369,17 @@ static int ensure_mapped(agb_obj *memory, uint64_t size) {
 /* ------------------------------------------------------------------- handlers */
 
 static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
-    uint8_t payload[AGB_MAX_PAYLOAD];
+    /* Single client at a time, so one static buffer is enough and it keeps the
+     * 64 KiB payload off the stack. */
+    static uint8_t payload[AGB_MAX_PAYLOAD];
     const uint8_t *body = payload;
     VkResult rc = VK_SUCCESS;
 
     memset(rep, 0, sizeof(*rep));
+    if (req->op >= AGB_OP_LAST) {
+        rep->status = AGB_ERR_PROTOCOL;
+        return;
+    }
     memset(payload, 0, sizeof(payload));
     if (req->len) {
         if (req->len > AGB_MAX_PAYLOAD || recv_all(fd, payload, req->len) != 0) {
@@ -1099,6 +1105,27 @@ static void handle_request(void *shm, uint32_t fd, agb_req *req, agb_rep *rep) {
     }
 }
 
+/*
+ * Only the app's own UID may drive the bridge. Guests launched by the app
+ * itself (ProcessBuilder / run-as) share that UID, so this rejects unrelated
+ * apps and shell sessions without needing filesystem permissions on the
+ * abstract socket.
+ */
+static int agb_peer_authorized(int fd) {
+    struct ucred cred;
+    socklen_t len = sizeof(cred);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0) {
+        LOGE("SO_PEERCRED failed: %d", errno);
+        return 0;
+    }
+    if (cred.uid != getuid()) {
+        LOGE("rejected guest uid=%u (expected %u)", (unsigned) cred.uid,
+             (unsigned) getuid());
+        return 0;
+    }
+    return 1;
+}
+
 static void serve_client(int fd) {
     agb_req req;
     agb_rep rep;
@@ -1187,6 +1214,10 @@ static void *accept_thread(void *arg) {
         if (fd < 0) {
             if (!g_running) break;
             usleep(20000);
+            continue;
+        }
+        if (!agb_peer_authorized(fd)) {
+            close(fd);
             continue;
         }
         serve_client(fd);

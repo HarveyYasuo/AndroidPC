@@ -16,10 +16,10 @@ hito; si algo no está probado en hardware físico, se dice explícitamente.
 |---|---|---|
 | 1. Perfilador universal de capacidades | **implementado, probado en dispositivo** | Ver §2 y §5 |
 | 2. Perfilador adaptativo + invalidación | **implementado (persistencia + huella)** | Reutilización entre dispositivos queda para la fase ARE |
-| 3. Puente glibc–Bionic (ICD invitado) | **no iniciado** | Requiere transporte + host nativo; siguiente objetivo |
-| 4. Presentación optimizada (AHB/WSI) | **no iniciado** | Bloqueada por la fase 3 |
-| 5. Selector inteligente de motores | **parcial** | Rutas evaluadas de forma determinista; falta elegir versión DXVK/VKD3D |
-| 6. Optimizaciones adaptativas | **no iniciado** | Depende de una ruta AGB funcional |
+| 3. Puente glibc–Bionic (ICD invitado) | **funcional (subconjunto)** | Host Bionic + transporte AGB1 + ICD glibc; frame real en el A50 y dentro del PRoot real (§3 bis, §5) |
+| 4. Presentación optimizada (AHB/WSI) | **no iniciado** | El frame se lee a PPM; falta swapchain/Wayland-X11 del host |
+| 5. Selector inteligente de motores | **parcial** | Rutas evaluadas de forma determinista; faltan perfiles por juego y la versión DXVK 1.10.x en el catálogo |
+| 6. Optimizaciones adaptativas | **no iniciado** | Depende de una ruta AGB funcional con DXVK |
 | 7. Integración con ARE Genesis | **no iniciado** | El perfil ya es persistente y apto para ARE |
 | 8. UI "Motor gráfico adaptativo" | **implementado** | Ajustes → Motor gráfico adaptativo |
 
@@ -130,6 +130,72 @@ socket y recibe los píxeles.
 
 ---
 
+## 3 ter. Hito 3: runtime real de AndroidPC y seguridad del socket
+
+### Kit instalado con el instalador de la propia app
+
+En el A50 no había nada bajo `files/runtime`; se instaló con las tarjetas de
+*Ajustes → Motores y descargas* (mismo `RuntimeKitInstaller` que usa la app, sin tocar
+los assets de PanVK):
+
+| Pieza | Versión | Marcador |
+|---|---|---|
+| RootFS Ubuntu base arm64 | `24.04.4-p2` | `files/runtime/rootfs.version` |
+| PRoot (Termux) | `5.1.107.89` | `files/runtime/proot.version` |
+| Box64 de Winlator | `0.4.4-p1` | `files/runtime/box64-winlator.version` |
+| Runtime de Winlator (rootfs + Wine) | `11.2-p6` | `files/runtime/wl-rootfs.version` |
+| Wine 10.10 para Android | `10.10-35-p3` | `files/runtime/wine-android.version` |
+
+El paquete de Wine se descargó en el PC (mismo artefacto y SHA-256 del catálogo) y se
+extrajo en `files/runtime/rootfs/opt/wine` con `tar` como UID de la app, replicando
+`installWineAndroid` (que solo hace `extract` + `markExecutable` + marcador).
+
+### PRoot real, no el bundle externo
+
+`Preparar RootFS (amd64 + wine64)` terminó con **«Instalación terminada / Todo listo»**:
+`apt-get` real dentro del PRoot que arranca `WineManager.prootBase` (`-0 -p -l -r rootfs`,
+`PROOT_TMP_DIR` en caché, bind de `/proc`, `/sys`, `/dev`, `/tmp`). Añadió multiarch
+`amd64`, `libc6:amd64`, `libvulkan1:amd64`, X11, `libgl1` y Mesa. Ese mismo PRoot es el
+que ejecuta ahora el invitado AGB.
+
+### Triángulo dentro del PRoot real
+
+`scripts/qa/agb-proot-demo.sh` (invitado glibc del rootfs, `libvulkan.so.1` de Ubuntu,
+ICD AGB del puente, socket abstracto, UID de la app):
+
+```
+[agb-demo] starting (socket=@androidpc.agb)
+[agb-demo] device=Mali-G72 api=1.1.0 vendor=0x13B5 device=0x62210010 driver=0x09801000
+[agb-demo] frame 160x160 nonbg=4604 avg=30,32,41 center=0x667184
+[agb-demo] OK ppm=/opt/agb/triangle-proot.ppm
+```
+
+El mismo frame que el invitado directo, ahora con el **loader y glibc del RootFS** y el
+binario `/opt/agb/guest/agb_demo` ejecutado por `files/runtime/proot-dist/root/bin/proot`.
+El PPM resultante (76.815 bytes) conserva el fondo de clear y el centro `0x667184`.
+
+### Seguridad del transporte
+
+- **SO_PEERCRED**: el hilo aceptador comprueba que `cred.uid == getuid()` (el UID de la
+  app). Un proceso de otro UID —incluido `shell`— se cierra antes de tocar Vulkan. Los
+  procesos hijos de la app (`ProcessBuilder`, `run-as`) comparten ese UID y siguen
+  funcionando: la prueba dentro de PRoot pasa con la comprobación activa.
+- **Validación de mensajes**: `op < AGB_OP_LAST`, `len <= AGB_MAX_PAYLOAD` (64 KiB) y
+  lectura exacta; cualquier desviación cierra la sesión con `AGB_ERR_PROTOCOL`.
+- **Carga útil ampliada a 64 KiB** (antes 4 KiB) con un único búfer estático: la necesita
+  la creación de pipelines/render passes y las escrituras de descriptores de DXVK.
+- Al desconectar se destruyen todos los objetos del cliente, se libera el `memfd`/mapeo y
+  se conserva el `VkDevice` para el siguiente invitado.
+
+### Hallazgo que condiciona DXVK
+
+El Wine 10.10 del kit es **x86_64 únicamente** (`bin/wine`, `lib/wine/x86_64-unix`,
+`lib/wine/x86_64-windows`). Su `winevulkan.so` es un ELF x86_64 y carga
+`libvulkan.so.1` **x86_64**, así que el ICD que verá DXVK tiene que ser x86_64 y
+ejecutarse bajo Box64; el ICD aarch64 del hito 2 no puede cargarse en ese proceso.
+
+---
+
 ## 4. Commits
 
 | Commit | Contenido |
@@ -137,6 +203,8 @@ socket y recibe los píxeles.
 | `ff00981` | Perfilador AGB nativo + parser + persistencia + router + UI + tests + evidencia física |
 | `6990132` | Documentación del primer hito |
 | `8faea8f` | Host Bionic, transporte por socket/SCM_RIGHTS y primer frame real desde el invitado Bionic |
+| `46fdc7f` | ICD invitado glibc, loader de Vulkan de Linux y primer frame desde Linux |
+| _este hito_ | Kit de runtime real, PRoot verificado, SO_PEERCRED y carga útil de 64 KiB |
 
 ---
 
@@ -199,22 +267,24 @@ el ICD `libagb_icd.so` (`VK_ICD_FILENAMES=.../agb_icd.json`), ejecutado con el U
 - No hay selector de versión DXVK/VKD3D todavía (fase 5).
 - El nombre del runtime en la huella usa la versión de la app; se sustituirá por la versión
   real del motor cuando exista el selector.
-- **El ICD invitado es un subconjunto**: sin descriptores, sin push constants, sin samplers,
-  un solo attachment de color, un subpass, un command buffer por submit y una barrera de
-  imagen por llamada. DXVK necesitará descriptors y bindings múltiples.
-- **Limitaciones del transporte**: 2 MiB por subida/lectura (troceado en el ICD) y un cliente
-  a la vez; el host reutiliza el `VkDevice` entre clientes.
-- **PRoot**: el invitado se ha ejecutado con el UID/dominio de la app (`run-as`), que es la
-  misma identidad con la que la app lanza sus procesos hijos. El bundle PRoot probado en
-  `/data/local/tmp` no consigue ejecutar ni un binario del sistema (`execve` ENOENT/EACCES y
-  fallo al preparar su directorio temporal) incluso como usuario `shell`, así que queda
-  pendiente validarlo con el bundle del runtime de la app, que es quien lo arranca en
-  producción.
+- **El ICD invitado es un subconjunto y lo declara**: sin descriptores, sin push constants,
+  sin samplers, un solo attachment de color, un subpass, un command buffer por submit y una
+  barrera de imagen por llamada. DXVK necesita toda esa capa; el ICD no anuncia extensiones
+  que no implementa ni se presenta como conforme.
+- **Limitaciones del transporte**: 2 MiB por subida/lectura (troceado en el ICD), 64 KiB por
+  mensaje y un cliente a la vez; el host reutiliza el `VkDevice` entre clientes.
+- **PRoot**: verificado con el runtime de la app (`files/runtime`, RootFS + PRoot del kit).
+  El bundle externo de `/data/local/tmp` se descarta: no ejecuta ni `/system/bin/sh`
+  (`execve` ENOENT/EACCES) ni como `shell` ni como `run-as`.
+- **Arquitectura de DXVK pendiente**: el Wine del kit es x86_64; el ICD debe compilarse para
+  x86_64-linux-gnu y ejecutarse bajo Box64, o usar un Wine arm64 (Hangover) que cargue el ICD
+  aarch64. Está sin resolver en este hito.
 
 ## 7. Siguiente objetivo técnico
 
-1. Lanzar el invitado **desde el proceso de la app** (`ProcessBuilder` + PRoot del runtime) y
-   repetir el frame, para cubrir también la ruta PRoot.
-2. Ampliar el ICD a **descriptor sets, push constants y samplers** (lo que exige DXVK).
+1. Compilar el ICD AGB para **x86_64-linux-gnu** (mismo código, Box64 emula los syscalls del
+   transporte) y confirmar que el loader amd64 del rootfs lo acepta.
+2. Ampliar el ICD a **descriptor sets, push constants, samplers y texturas**, con un demo
+   glibc que lo pruebe en la GPU antes de tocar DXVK.
 3. Presentación real: swapchain del host sobre la `Surface` de Compose en vez de PPM.
-4. Con eso, prueba D3D11 con Wine + Box64 + DXVK sobre el puente.
+4. Con eso, prueba D3D11 con Wine + Box64 + DXVK 1.10.3 sobre el puente.

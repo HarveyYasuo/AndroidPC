@@ -27,6 +27,9 @@
 #define AGB_ERR_PROTOCOL (-1000)
 #define AGB_ERR_STATE (-1001)
 #define AGB_ERR_RANGE (-1002)
+/* Operation valid in principle but not implemented by this host yet: the guest
+ * must surface VK_ERROR_FEATURE_NOT_PRESENT instead of pretending success. */
+#define AGB_ERR_UNSUPPORTED (-1003)
 #define AGB_ERR_NOMEM (-3)
 
 enum agb_op {
@@ -109,7 +112,9 @@ typedef struct agb_rep {
     uint64_t f;
 } agb_rep;
 
-#define AGB_MAX_PAYLOAD 4096u
+/* Inline request/reply payload. Large enough for pipeline state blobs,
+ * descriptor writes and shader modules that DXVK sends in one call. */
+#define AGB_MAX_PAYLOAD 65536u
 
 typedef struct agb_vertex_attr {
     uint32_t location;
