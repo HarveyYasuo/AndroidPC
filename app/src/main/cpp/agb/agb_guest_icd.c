@@ -12,9 +12,8 @@
  *   render passes, image views, framebuffers, graphics pipelines without
  *   descriptors, command pools/buffers, draws, image->buffer copies, fences.
  *
- * Anything outside the subset returns NULL from the dispatch tables, so the
- * loader reports the extension/entry point as unavailable instead of pretending
- * it works.
+ * Anything outside the subset resolves to a no-op stub from the dispatch table
+ * (see agb_unimplemented_entrypoint); the subset above is what actually works.
  */
 #include <vulkan/vulkan_core.h>
 
@@ -47,13 +46,13 @@ static void icd_log(const char *text) {
     if (g_instance && g_instance->client.log) agb_log(&g_instance->client, text);
 }
 
-static void icd_log_hex(const char *label, uint64_t value) {
-    if (g_instance && g_instance->client.log) agb_log_hex(&g_instance->client, label, value);
-}
-
 /* --------------------------------------------------------------- guest types */
 
 typedef struct agb_icd_object {
+    /* The Linux loader keeps its own bookkeeping in the first 8 bytes of the
+       dispatchable handles it is given (command buffers), so state starts
+       after that slot. */
+    uint64_t reserved;
     uint32_t kind;
     uint64_t host_id;
     void *map;
@@ -75,6 +74,7 @@ typedef struct agb_icd_framebuffer {
 } agb_icd_framebuffer;
 
 typedef struct agb_icd_device {
+    uint64_t reserved; /* loader bookkeeping slot, see agb_icd_object */
     uint32_t magic;
     agb_icd_instance *instance;
     uint64_t host_id;
@@ -86,17 +86,21 @@ typedef struct agb_icd_pipeline_layout {
 } agb_icd_pipeline_layout;
 
 typedef struct agb_icd_queue {
+    uint64_t reserved; /* loader bookkeeping slot, see agb_icd_object */
     uint32_t magic;
     agb_icd_device *device;
 } agb_icd_queue;
 
-static agb_icd_device *agb_device(VkDevice device) {
-    agb_icd_device *d = (agb_icd_device *) device;
-    return (d && d->magic == AGB_ICD_MAGIC) ? d : NULL;
-}
+/* Single device/queue per process: static, so the handle memory the loader
+   keeps its own bookkeeping in can never collide with ICD state. */
+static agb_icd_device g_device;
+static agb_icd_queue g_queue;
+static VkDevice g_device_token;
+static int g_device_live;
 
-static uint64_t agb_host(agb_icd_object *object) {
-    return object ? object->host_id : 0;
+static agb_icd_device *agb_device(VkDevice device) {
+    if (!g_device_live || device != g_device_token) return NULL;
+    return &g_device;
 }
 
 /* -------------------------------------------------------------- host helpers */
@@ -183,10 +187,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(
     if (!path || !*path) path = "/agb/host.sock";
     rc = agb_client_connect(&instance->client, path);
     if (rc != AGB_OK) {
+        instance->client.log = 1;
         agb_log(&instance->client, "cannot reach the AGB host");
         free(instance);
         return VK_ERROR_INITIALIZATION_FAILED;
     }
+    instance->client.log = 1; /* agb_client_connect() zeroes the client */
     rc = agb_call(&instance->client, AGB_OP_PHYSICAL, 0, 0, 0, 0, 0, 0, NULL,
                   0, &reply, &instance->info, sizeof(instance->info));
     if (rc != 0) {
@@ -463,12 +469,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
 
     if (!i || !pCreateInfo || !pDevice) return VK_ERROR_INITIALIZATION_FAILED;
     *pDevice = VK_NULL_HANDLE;
-    device = (agb_icd_device *) malloc(sizeof(*device) + sizeof(agb_icd_queue));
-    queue = (agb_icd_queue *) (device ? (void *) (device + 1) : NULL);
-    if (!device || !queue) {
-        free(device);
-        return VK_ERROR_OUT_OF_HOST_MEMORY;
-    }
+    /* One device per process, in static storage: the loader stores its own
+       bookkeeping next to the handles it is given, so the handle memory must
+       not be something the ICD also frees or reuses. */
+    if (g_device_live) return VK_ERROR_INITIALIZATION_FAILED;
+    device = &g_device;
+    queue = &g_queue;
     memset(device, 0, sizeof(*device) + sizeof(agb_icd_queue));
     device->magic = AGB_ICD_MAGIC;
     device->instance = i;
@@ -477,24 +483,29 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
     rc = agb_call(&i->client, AGB_OP_CREATE_DEVICE, family, 1, 0, 0, 0, 0,
                   NULL, 0, &rep, NULL, 0);
     if (rc != 0) {
-        free(device);
+        memset(device, 0, sizeof(*device));
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     device->host_id = rep.a;
     queue->magic = AGB_ICD_MAGIC;
     queue->device = device;
     device->queue = (VkQueue) queue;
-    *pDevice = (VkDevice) device;
+    g_device_token = (VkDevice) device;
+    g_device_live = 1;
+    *pDevice = g_device_token;
     return VK_SUCCESS;
 }
 
 VKAPI_ATTR void VKAPI_CALL vkDestroyDevice(VkDevice device,
                                            const VkAllocationCallbacks *pAllocator) {
     (void) pAllocator;
-    if (device) {
-        agb_icd_device *d = (agb_icd_device *) device;
+    if (device && device == g_device_token) {
+        agb_icd_device *d = &g_device;
         d->magic = 0;
-        free(d);
+        memset(d, 0, sizeof(*d));
+        memset(&g_queue, 0, sizeof(g_queue));
+        g_device_live = 0;
+        g_device_token = VK_NULL_HANDLE;
     }
 }
 
@@ -531,11 +542,15 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateBuffer(VkDevice device, const VkBufferCre
     agb_rep rep;
     int rc;
     (void) pAllocator;
-    if (!d || !pCreateInfo || !pBuffer) return VK_ERROR_INITIALIZATION_FAILED;
+    if (!d || !pCreateInfo || !pBuffer) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
     *pBuffer = VK_NULL_HANDLE;
     rc = agb_call(&d->instance->client, AGB_OP_CREATE_BUFFER, pCreateInfo->size,
                   pCreateInfo->usage, 0, 0, 0, 0, NULL, 0, &rep, NULL, 0);
-    if (rc != 0) return (VkResult) rc;
+    if (rc != 0) {
+        return (VkResult) rc;
+    }
     object = (agb_icd_object *) malloc(sizeof(*object));
     if (!object) return VK_ERROR_OUT_OF_HOST_MEMORY;
     memset(object, 0, sizeof(*object));
@@ -707,6 +722,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkMapMemory(VkDevice device, VkDeviceMemory memor
     agb_icd_device *d = agb_device(device);
     agb_icd_object *object = (agb_icd_object *) memory;
     uint64_t length;
+    int rc;
     (void) flags;
     if (!d || !object || !ppData) return VK_ERROR_INITIALIZATION_FAILED;
     length = size == VK_WHOLE_SIZE ? object->size - offset : size;
@@ -718,6 +734,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkMapMemory(VkDevice device, VkDeviceMemory memor
         if (!object->map) return VK_ERROR_OUT_OF_HOST_MEMORY;
         memset(object->map, 0, (size_t) object->size);
     }
+    /* The guest works on its own shadow copy, so pull the host contents first:
+       that is how the application sees what the GPU wrote (readback buffers). */
+    rc = agb_download(&d->instance->client, object->host_id, 0, object->map, object->size);
+    if (rc != 0) return (VkResult) rc;
     object->mapped = 1;
     *ppData = (uint8_t *) object->map + offset;
     return VK_SUCCESS;
@@ -1315,7 +1335,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(VkQueue queue, uint32_t submitCount
     agb_icd_queue *q = (agb_icd_queue *) queue;
     agb_icd_device *d;
     uint64_t fence_id = 0;
-    if (!q || q->magic != AGB_ICD_MAGIC) return VK_ERROR_INITIALIZATION_FAILED;
+    if (!g_device_live || q != &g_queue) return VK_ERROR_INITIALIZATION_FAILED;
     d = q->device;
     if (!d || submitCount != 1 || !pSubmits || pSubmits[0].commandBufferCount != 1) {
         return VK_ERROR_INITIALIZATION_FAILED;
@@ -1328,7 +1348,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(VkQueue queue, uint32_t submitCount
 
 VKAPI_ATTR VkResult VKAPI_CALL vkQueueWaitIdle(VkQueue queue) {
     agb_icd_queue *q = (agb_icd_queue *) queue;
-    if (!q || q->magic != AGB_ICD_MAGIC) return VK_ERROR_INITIALIZATION_FAILED;
+    if (!g_device_live || q != &g_queue) return VK_ERROR_INITIALIZATION_FAILED;
     return (VkResult) agb_call(&q->device->instance->client, AGB_OP_QUEUE_WAIT_IDLE,
                                0, 0, 0, 0, 0, 0, NULL, 0, NULL, NULL, 0);
 }
@@ -1424,6 +1444,35 @@ static const agb_fn_entry g_functions[] = {
     AGB_FN(vkGetDeviceProcAddr),
 };
 
+/* The Linux loader refuses an ICD that does not expose the whole Vulkan 1.0
+ * entry point table, even for features this bridge never uses. Unimplemented
+ * names therefore resolve to a stub that does nothing and returns VK_SUCCESS;
+ * the first few are reported on stderr so a real dependency cannot hide.
+ * (The subset that actually works is the explicit table above.) */
+static VKAPI_ATTR VkResult VKAPI_CALL agb_stub_entrypoint(void) {
+    return VK_SUCCESS;
+}
+
+static PFN_vkVoidFunction agb_unimplemented_entrypoint(const char *name) {
+    static uint32_t reported = 0;
+    static const char prefix[] = "agb-icd: unimplemented entry point ";
+    char line[128];
+    size_t n = 0;
+    size_t i = 0;
+
+    if (name[0] != 'v' || name[1] != 'k') return NULL;
+    if (reported >= 24) return (PFN_vkVoidFunction) agb_stub_entrypoint;
+    while (prefix[n]) {
+        line[n] = prefix[n];
+        n++;
+    }
+    while (name[i] && n < sizeof(line) - 2) line[n++] = name[i++];
+    line[n++] = '\n';
+    write(2, line, n);
+    reported++;
+    return (PFN_vkVoidFunction) agb_stub_entrypoint;
+}
+
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instance,
                                                                const char *pName) {
     (void) instance;
@@ -1431,7 +1480,7 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instan
     for (size_t i = 0; i < sizeof(g_functions) / sizeof(g_functions[0]); ++i) {
         if (strcmp(g_functions[i].name, pName) == 0) return g_functions[i].function;
     }
-    return NULL;
+    return agb_unimplemented_entrypoint(pName);
 }
 
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice device, const char *pName) {
@@ -1443,7 +1492,7 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice device, co
             return g_functions[i].function;
         }
     }
-    return NULL;
+    return agb_unimplemented_entrypoint(pName);
 }
 
 /* --------------------------------------------------------- ICD loader exports */

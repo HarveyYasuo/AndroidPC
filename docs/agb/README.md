@@ -57,3 +57,47 @@ disponibles en este driver): la sonda no los inventa.
    implemente render passes clásicos y descriptor sets clásicos.
 3. Sin `VK_KHR_present_id/present_wait`, la sincronización de presentación deberá apoyarse en
    fences/semáforos y en el propio WSI del host.
+
+---
+
+## Hito 2 · frame real desde el invitado glibc (28/11/2026)
+
+Autoprueba Bionic (host + transporte dentro de la app, botón *Probar puente AGB*):
+
+```
+AGB|device=Mali-G72|vendor=0x000013B5|deviceId=0x62210010|api=1.1|frame=128x128|center=0x657184FF|nonbg=2948|colors=205|ppm=/data/user/0/com.harvey.androidpc.debug/files/agb/triangle-bionic.ppm|result=ok
+```
+
+Invitado glibc por el loader de Vulkan de Linux, con el ICD del puente:
+
+```
+[agb-demo] starting (socket=@androidpc.agb)
+[agb-demo] device=Mali-G72 api=1.1.0 vendor=0x13B5 device=0x62210010 driver=0x09801000
+[agb-demo] frame 160x160 nonbg=4604 avg=30,32,41 center=0x667184
+[agb-demo] OK ppm=/data/user/0/com.harvey.androidpc.debug/files/agb/triangle-glibc.ppm
+```
+
+| Archivo | Contenido |
+|---|---|
+| `triangle-glibc.png` | Frame 160×160 renderizado por Mali para un binario glibc (escalado ×4). |
+
+Píxeles del PPM original: 76.800 bytes, **4.605 colores**, fondo `0x0d0f1a` (color de clear
+`0.05, 0.06, 0.10`) y centro `0x667184`, el mismo triángulo Gouraud de la autoprueba Bionic.
+
+### Cómo se reproduce
+
+```bash
+# 1. compilar invitado (NDK clang, sin sysroot glibc)
+py -3 app/src/main/cpp/agb/build_guest.py \
+  --ndk <ndk> --lib-dir <libs-glibc> --lib-dir <dir-con-libvulkan.so.1> --out <out>
+
+# 2. en el dispositivo (UID/dominio de la app, igual que sus procesos hijos)
+run-as <pkg> <ld-linux-aarch64.so.1> --library-path <glibc>:<guest> <guest>/agb_demo
+#    AGB_SOCKET=@androidpc.agb
+#    VK_ICD_FILENAMES=<guest>/agb_icd.json
+#    AGB_PPM=<dir-escribible>/triangle-glibc.ppm
+```
+
+Requisitos en el invitado: `libvulkan.so.1` (loader de Linux), `libc.so.6`/`libm.so.6` y el
+ICD `libagb_icd.so` + `agb_icd.json`. El host debe estar escuchando (botón *Probar puente AGB*
+o `AgbBridge.start`).

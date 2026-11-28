@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -64,6 +65,10 @@ static uint32_t g_object_count = 0;
 static uint32_t g_object_capacity = 0;
 
 static int g_listen_fd = -1;
+/* Second listener in the abstract namespace: the guest runs under PRoot with
+ * the shell UID, which SELinux keeps out of the app's private directory, but
+ * abstract sockets need no filesystem path and work across both. */
+static int g_abs_fd = -1;
 static volatile int g_running = 0;
 static pthread_t g_thread;
 static int g_thread_started = 0;
@@ -1161,7 +1166,24 @@ static void serve_client(int fd) {
 static void *accept_thread(void *arg) {
     (void) arg;
     while (g_running) {
-        int fd = accept(g_listen_fd, NULL, NULL);
+        int fd;
+        if (g_abs_fd >= 0) {
+            struct pollfd fds[2];
+            int ready;
+            fds[0].fd = g_listen_fd;
+            fds[0].events = POLLIN;
+            fds[0].revents = 0;
+            fds[1].fd = g_abs_fd;
+            fds[1].events = POLLIN;
+            fds[1].revents = 0;
+            ready = poll(fds, 2, 500);
+            if (ready <= 0) continue;
+            if (fds[0].revents & POLLIN) fd = accept(g_listen_fd, NULL, NULL);
+            else if (fds[1].revents & POLLIN) fd = accept(g_abs_fd, NULL, NULL);
+            else continue;
+        } else {
+            fd = accept(g_listen_fd, NULL, NULL);
+        }
         if (fd < 0) {
             if (!g_running) break;
             usleep(20000);
@@ -1174,6 +1196,8 @@ static void *accept_thread(void *arg) {
 
 int agb_host_start(const char *socket_path) {
     struct sockaddr_un addr;
+    struct sockaddr_un abs_addr;
+    const char *abs_name = "androidpc.agb";
     if (!socket_path) return AGB_ERR_STATE;
     if (g_running) return AGB_OK;
     if (strlen(socket_path) + 1 > sizeof(addr.sun_path)) return AGB_ERR_RANGE;
@@ -1203,6 +1227,24 @@ int agb_host_start(const char *socket_path) {
     }
     chmod(g_socket_path, 0777);
 
+    /* Abstract listener for guests that cannot reach the app's data dir. */
+    g_abs_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (g_abs_fd >= 0) {
+        memset(&abs_addr, 0, sizeof(abs_addr));
+        abs_addr.sun_family = AF_UNIX;
+        abs_addr.sun_path[0] = '\0';
+        memcpy(abs_addr.sun_path + 1, abs_name, strlen(abs_name));
+        if (bind(g_abs_fd, (struct sockaddr *) &abs_addr,
+                 (socklen_t) (sizeof(abs_addr.sun_family) + 1 + strlen(abs_name))) == 0 &&
+            listen(g_abs_fd, 4) == 0) {
+            LOGI("listening on @%s", abs_name);
+        } else {
+            LOGE("abstract bind(@%s) failed: %d", abs_name, errno);
+            close(g_abs_fd);
+            g_abs_fd = -1;
+        }
+    }
+
     g_running = 1;
     if (pthread_create(&g_thread, NULL, accept_thread, NULL) != 0) {
         g_running = 0;
@@ -1226,6 +1268,11 @@ void agb_host_stop(void) {
     if (g_thread_started) {
         pthread_join(g_thread, NULL);
         g_thread_started = 0;
+    }
+    if (g_abs_fd >= 0) {
+        shutdown(g_abs_fd, SHUT_RDWR);
+        close(g_abs_fd);
+        g_abs_fd = -1;
     }
     unlink(g_socket_path);
     host_vk_shutdown();

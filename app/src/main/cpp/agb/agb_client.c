@@ -113,6 +113,7 @@ int agb_client_connect(agb_client *c, const char *path) {
     agb_rep rep;
     char control[AGB_CMSG_SPACE];
     unsigned long path_len;
+    unsigned long addr_len;
     long n;
     int shm_fd = -1;
 
@@ -131,8 +132,16 @@ int agb_client_connect(agb_client *c, const char *path) {
     }
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AGB_AF_UNIX;
-    memcpy(addr.sun_path, path, path_len + 1);
-    if (connect(c->fd, &addr, sizeof(addr)) != 0) {
+    if (path[0] == '@') {
+        /* Abstract namespace: the address starts with a NUL byte and is not
+           terminated, so the length passed to connect() is what delimits it. */
+        memcpy(addr.sun_path + 1, path + 1, path_len - 1);
+        addr_len = sizeof(addr.sun_family) + path_len;
+    } else {
+        memcpy(addr.sun_path, path, path_len + 1);
+        addr_len = sizeof(addr);
+    }
+    if (connect(c->fd, &addr, (unsigned int) addr_len) != 0) {
         close(c->fd);
         c->fd = -1;
         return AGB_ERR_STATE;
