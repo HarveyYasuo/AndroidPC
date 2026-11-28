@@ -444,6 +444,7 @@ create-image 16x16 fmt=143->97 mips=3
 | `5d3c8a2` | Kit de runtime real, PRoot verificado, SO_PEERCRED y carga útil de 64 KiB |
 | `7b54d0b` | Subconjunto DXVK del ICD (descriptores, samplers, push constants, barreras), demo de texturas, cliente x86_64 bajo Box64 y primer intento DXVK hasta `VK_KHR_surface` |
 | `77583ac` | WSI Xlib + swapchain reales (create/acquire/present/destroy), ops 59-65, features/límites/formatos reales del driver, demo de presentación verificado con `XGetImage` y límite de DXVK en Mali documentado |
+| `5b1c10a` | Registro ACV con estados reales, decodificación BC1-BC7 en el host, formatos sustitutos por capacidad del driver, mips/vistas y demo BC verificado en el A50 |
 
 ---
 
