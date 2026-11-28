@@ -488,6 +488,7 @@ lleguen antes de un idle, que es justo lo que el contador `staging_peak_bufs` vi
 | `7b54d0b` | Subconjunto DXVK del ICD (descriptores, samplers, push constants, barreras), demo de texturas, cliente x86_64 bajo Box64 y primer intento DXVK hasta `VK_KHR_surface` |
 | `77583ac` | WSI Xlib + swapchain reales (create/acquire/present/destroy), ops 59-65, features/límites/formatos reales del driver, demo de presentación verificado con `XGetImage` y límite de DXVK en Mali documentado |
 | `5b1c10a` | Registro ACV con estados reales, decodificación BC1-BC7 en el host, formatos sustitutos por capacidad del driver, mips/vistas y demo BC verificado en el A50 |
+| `3401406` | Instrumentación de costes reales: socket/shared memory, ops, bloques BC y staging, y tiempos de present (cola, blit, download, XPutImage) |
 
 ---
 
