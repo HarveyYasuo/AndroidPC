@@ -22,6 +22,7 @@
 #include <string.h>
 
 #include "agb_client.h"
+#include "agb_spirv.h"
 
 #if defined(__aarch64__)
 /* The Wine path loads this ICD through the native ARM64 loader, so the WSI
@@ -116,6 +117,11 @@ typedef struct agb_icd_object {
     void *map;
     uint64_t size;
     int mapped;
+    /* AGB_SPV_* usage for shader modules, 0 otherwise. */
+    uint32_t shader_usage;
+    /* First error recorded by a void command; reported by vkEndCommandBuffer
+       and vkQueueSubmit instead of dropping the command silently. */
+    VkResult recorded_error;
 } agb_icd_object;
 
 typedef struct agb_icd_image {
@@ -924,16 +930,39 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateShaderModule(
         const VkAllocationCallbacks *pAllocator, VkShaderModule *pShaderModule) {
     agb_icd_device *d = agb_device(device);
     agb_icd_object *object;
+    agb_spirv_usage usage;
     agb_rep rep;
     int rc;
     (void) pAllocator;
     if (!d || !pCreateInfo || !pShaderModule || !pCreateInfo->pCode) {
         return VK_ERROR_INITIALIZATION_FAILED;
     }
+    memset(&usage, 0, sizeof(usage));
     *pShaderModule = VK_NULL_HANDLE;
     if (pCreateInfo->codeSize == 0 || (pCreateInfo->codeSize & 3) ||
         pCreateInfo->codeSize > AGB_ICD_SHADER_LIMIT) {
         return VK_ERROR_INVALID_SHADER_NV;
+    }
+    {
+        /* Scan before uploading: a declared-but-unused capability is harmless,
+           while an operation the bridge cannot reproduce must fail here with a
+           concrete diagnosis instead of producing a wrong image later. */
+        if (agb_spirv_scan(pCreateInfo->pCode, (size_t) pCreateInfo->codeSize, &usage) != 0) {
+            icd_log("[agb-icd] shader rejected: malformed SPIR-V");
+            return VK_ERROR_INVALID_SHADER_NV;
+        }
+        if (usage.declared_builtin & (AGB_SPV_CLIP | AGB_SPV_CULL)) {
+            char msg[160];
+            snprintf(msg, sizeof(msg),
+                     "[agb-icd] shader clip/cull declared=%s used=%s",
+                     agb_spirv_bits_name(usage.declared_builtin),
+                     agb_spirv_bits_name(usage.used));
+            icd_log(msg);
+        }
+        if (usage.used & (AGB_SPV_CLIP | AGB_SPV_CULL)) {
+            icd_log("[agb-icd] shader rejected: active clip/cull distance is not reproducible");
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
     }
     memcpy((uint8_t *) d->instance->client.shm + AGB_ICD_SHADER_OFFSET,
            pCreateInfo->pCode, pCreateInfo->codeSize);
@@ -945,6 +974,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateShaderModule(
     memset(object, 0, sizeof(*object));
     object->kind = AGB_OBJ_SHADER;
     object->host_id = rep.a;
+    object->shader_usage = usage.declared_builtin;
     *pShaderModule = (VkShaderModule) object;
     return VK_SUCCESS;
 }
@@ -1182,6 +1212,67 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyPipelineLayout(VkDevice device, VkPipelineLa
     free(layout);
 }
 
+/* Blend factors that read the second colour output (dualSrcBlend). */
+static int agb_factor_is_dual_source(VkBlendFactor factor) {
+    return factor == VK_BLEND_FACTOR_SRC1_COLOR ||
+           factor == VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR ||
+           factor == VK_BLEND_FACTOR_SRC1_ALPHA ||
+           factor == VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
+}
+
+/* Rejects graphics state the bridge cannot reproduce, with the exact reason.
+   The physical Mali driver lacks these features, so silently dropping them
+   would render a wrong image instead of failing loudly. */
+static VkResult agb_validate_graphics_pipeline(const VkGraphicsPipelineCreateInfo *info) {
+    char msg[192];
+
+    if (info->pRasterizationState) {
+        const VkPipelineRasterizationStateCreateInfo *r = info->pRasterizationState;
+        if (r->depthClampEnable) {
+            icd_log("[agb-icd] pipeline rejected: depthClampEnable (no depthClamp)");
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
+        if (r->polygonMode != VK_POLYGON_MODE_FILL) {
+            snprintf(msg, sizeof(msg),
+                     "[agb-icd] pipeline rejected: polygonMode=%u (no fillModeNonSolid)",
+                     (unsigned) r->polygonMode);
+            icd_log(msg);
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
+    }
+    if (info->pViewportState) {
+        const VkPipelineViewportStateCreateInfo *v = info->pViewportState;
+        if (v->viewportCount > 1 || v->scissorCount > 1) {
+            snprintf(msg, sizeof(msg),
+                     "[agb-icd] pipeline rejected: viewports=%u scissors=%u (no multiViewport)",
+                     v->viewportCount, v->scissorCount);
+            icd_log(msg);
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
+    }
+    if (info->pColorBlendState) {
+        const VkPipelineColorBlendStateCreateInfo *cb = info->pColorBlendState;
+        if (cb->logicOpEnable) {
+            icd_log("[agb-icd] pipeline rejected: logicOpEnable (no logicOp)");
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
+        for (uint32_t i = 0; i < cb->attachmentCount; ++i) {
+            const VkPipelineColorBlendAttachmentState *a = &cb->pAttachments[i];
+            if (agb_factor_is_dual_source(a->srcColorBlendFactor) ||
+                agb_factor_is_dual_source(a->dstColorBlendFactor) ||
+                agb_factor_is_dual_source(a->srcAlphaBlendFactor) ||
+                agb_factor_is_dual_source(a->dstAlphaBlendFactor)) {
+                snprintf(msg, sizeof(msg),
+                         "[agb-icd] pipeline rejected: attachment %u uses SRC1 blend factor "
+                         "(no dualSrcBlend)", i);
+                icd_log(msg);
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+        }
+    }
+    return VK_SUCCESS;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateGraphicsPipelines(
         VkDevice device, VkPipelineCache pipelineCache, uint32_t createInfoCount,
         const VkGraphicsPipelineCreateInfo *pCreateInfos,
@@ -1190,14 +1281,16 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateGraphicsPipelines(
     const VkGraphicsPipelineCreateInfo *info;
     agb_pipeline_blob blob;
     agb_rep rep;
+    VkResult check;
     int rc;
     (void) pipelineCache;
     (void) pAllocator;
     if (!d || !pCreateInfos || !pPipelines) return VK_ERROR_INITIALIZATION_FAILED;
     if (createInfoCount != 1) return VK_ERROR_INITIALIZATION_FAILED;
     info = &pCreateInfos[0];
+    check = agb_validate_graphics_pipeline(info);
+    if (check != VK_SUCCESS) return check;
 
-    memset(&blob, 0, sizeof(blob));
     for (uint32_t s = 0; s < info->stageCount; ++s) {
         const VkPipelineShaderStageCreateInfo *stage = &info->pStages[s];
         uint64_t host = ((agb_icd_object *) stage->module)->host_id;
@@ -1206,6 +1299,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateGraphicsPipelines(
         } else if (stage->stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
             blob.fs = host;
         } else {
+            char msg[160];
+            snprintf(msg, sizeof(msg),
+                     "[agb-icd] pipeline rejected: shader stage 0x%x is not implemented",
+                     (unsigned) stage->stage);
+            icd_log(msg);
             return VK_ERROR_FEATURE_NOT_PRESENT;
         }
     }
@@ -1439,15 +1537,29 @@ VKAPI_ATTR VkResult VKAPI_CALL vkBeginCommandBuffer(
     (void) pBeginInfo;
     (void) d;
     if (!object || !g_instance) return VK_ERROR_INITIALIZATION_FAILED;
+    object->recorded_error = VK_SUCCESS;
     return (VkResult) agb_call(&g_instance->client, AGB_OP_CMD_BEGIN, object->host_id,
                                0, 0, 0, 0, 0, NULL, 0, NULL, NULL, 0);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkEndCommandBuffer(VkCommandBuffer commandBuffer) {
     agb_icd_object *object = (agb_icd_object *) commandBuffer;
+    VkResult recorded;
+    VkResult result;
     if (!object || !g_instance) return VK_ERROR_INITIALIZATION_FAILED;
-    return (VkResult) agb_call(&g_instance->client, AGB_OP_CMD_END, object->host_id,
-                               0, 0, 0, 0, 0, NULL, 0, NULL, NULL, 0);
+    recorded = object->recorded_error;
+    if (recorded != VK_SUCCESS) {
+        char msg[128];
+        snprintf(msg, sizeof(msg),
+                 "[agb-icd] vkEndCommandBuffer: reporting rejected command (0x%x)",
+                 (unsigned) recorded);
+        icd_log(msg);
+        object->recorded_error = VK_SUCCESS;
+        return recorded;
+    }
+    result = (VkResult) agb_call(&g_instance->client, AGB_OP_CMD_END, object->host_id,
+                                 0, 0, 0, 0, 0, NULL, 0, NULL, NULL, 0);
+    return result;
 }
 
 VKAPI_ATTR void VKAPI_CALL vkCmdBeginRenderPass(VkCommandBuffer commandBuffer,
@@ -1970,7 +2082,15 @@ VKAPI_ATTR void VKAPI_CALL vkCmdSetViewport(VkCommandBuffer commandBuffer, uint3
                                             uint32_t viewportCount, const VkViewport *pViewports) {
     agb_icd_object *cmd = (agb_icd_object *) commandBuffer;
     if (!g_instance || !cmd || cmd->kind != AGB_OBJ_CMD || !pViewports) return;
-    if (viewportCount != 1) return;
+    if (viewportCount != 1 || firstViewport != 0) {
+        char msg[128];
+        snprintf(msg, sizeof(msg),
+                 "[agb-icd] vkCmdSetViewport rejected: first=%u count=%u (no multiViewport)",
+                 firstViewport, viewportCount);
+        icd_log(msg);
+        if (cmd->recorded_error == VK_SUCCESS) cmd->recorded_error = VK_ERROR_FEATURE_NOT_PRESENT;
+        return;
+    }
     agb_viewport_blob blob;
     blob.x = pViewports[0].x;
     blob.y = pViewports[0].y;
@@ -1986,7 +2106,15 @@ VKAPI_ATTR void VKAPI_CALL vkCmdSetScissor(VkCommandBuffer commandBuffer, uint32
                                            uint32_t scissorCount, const VkRect2D *pScissors) {
     agb_icd_object *cmd = (agb_icd_object *) commandBuffer;
     if (!g_instance || !cmd || cmd->kind != AGB_OBJ_CMD || !pScissors) return;
-    if (scissorCount != 1) return;
+    if (scissorCount != 1 || firstScissor != 0) {
+        char msg[128];
+        snprintf(msg, sizeof(msg),
+                 "[agb-icd] vkCmdSetScissor rejected: first=%u count=%u (no multiViewport)",
+                 firstScissor, scissorCount);
+        icd_log(msg);
+        if (cmd->recorded_error == VK_SUCCESS) cmd->recorded_error = VK_ERROR_FEATURE_NOT_PRESENT;
+        return;
+    }
     agb_scissor_blob blob;
     blob.x = pScissors[0].offset.x;
     blob.y = pScissors[0].offset.y;
@@ -2075,6 +2203,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkResetCommandBuffer(VkCommandBuffer commandBuffe
                                                     VkCommandBufferResetFlags flags) {
     agb_icd_object *cmd = (agb_icd_object *) commandBuffer;
     if (!g_instance || !cmd || cmd->kind != AGB_OBJ_CMD) return VK_ERROR_INITIALIZATION_FAILED;
+    cmd->recorded_error = VK_SUCCESS;
     return (VkResult) agb_call(&g_instance->client, AGB_OP_CMD_RESET, cmd->host_id,
                                flags, 0, 0, 0, 0, NULL, 0, NULL, NULL, 0);
 }
@@ -2160,6 +2289,18 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(VkQueue queue, uint32_t submitCount
     d = q->device;
     if (!d || submitCount != 1 || !pSubmits || pSubmits[0].commandBufferCount != 1) {
         return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    {
+        agb_icd_object *cmd = (agb_icd_object *) pSubmits[0].pCommandBuffers[0];
+        if (cmd && cmd->kind == AGB_OBJ_CMD && cmd->recorded_error != VK_SUCCESS) {
+            VkResult recorded = cmd->recorded_error;
+            char msg[128];
+            snprintf(msg, sizeof(msg),
+                     "[agb-icd] vkQueueSubmit: command buffer holds error 0x%x",
+                     (unsigned) recorded);
+            icd_log(msg);
+            return recorded;
+        }
     }
     if (fence) fence_id = ((agb_icd_object *) fence)->host_id;
     return (VkResult) agb_call(&d->instance->client, AGB_OP_QUEUE_SUBMIT,

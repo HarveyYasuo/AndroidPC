@@ -89,6 +89,10 @@ def main():
         run(common + ["-c", os.path.join(HERE, src), "-o", obj])
         objs.append(obj)
 
+    # The ICD scans shader modules; demos do not need the scanner.
+    spirv_obj = os.path.join(args.out, "agb_spirv.o")
+    run(common + ["-c", os.path.join(HERE, "agb_spirv.c"), "-o", spirv_obj])
+
     icd = os.path.join(args.out, "libagb_icd.so")
     # The aarch64 ICD presents into X11 (Wine's window lives there), so it links
     # the guest libX11. The x86_64 probe build has no WSI and no X11.
@@ -101,7 +105,7 @@ def main():
     # infinite recursion and drops the ICD).
     run(common + ["-shared", "-nostdlib", "-fuse-ld=lld",
                   "-Wl,-Bsymbolic", "-Wl,-soname,libagb_icd.so", "-o", icd,
-                  objs[0], objs[1]] + wsi)
+                  objs[0], objs[1], spirv_obj] + wsi)
 
     manifest = os.path.join(args.out, "agb_icd.json")
     with open(manifest, "w", newline="\n") as fh:

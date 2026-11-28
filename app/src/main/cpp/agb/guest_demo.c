@@ -279,6 +279,33 @@ int main(void) {
         info.pCode = agb_fragment_spirv;
         rc = vkCreateShaderModule(device, &info, NULL, &fs);
         if (rc != VK_SUCCESS) { printf("[agb-demo] fragment shader: %d\n", rc); return 13; }
+
+        /* SPIR-V probe: ClipDistance declared *and* stored. The ICD must reject
+           it before upload because the bridge cannot reproduce it. */
+        {
+            static const uint32_t clip_used[] = {
+                0x07230203u, 0x00010000u, 0u, 5u, 0u, /* header, bound 5 */
+                0x00020011u, 32u,                     /* OpCapability ClipDistance */
+                0x00040047u, 1u, 11u, 7u,             /* OpDecorate %1 BuiltIn ClipDistance */
+                0x00040020u, 2u, 3u, 3u,              /* OpTypePointer %2 Output float */
+                0x00030016u, 3u, 32u,                 /* OpTypeFloat %3 32 */
+                0x0004003Bu, 2u, 1u, 3u,              /* OpVariable %2 %1 Output */
+                0x0004002Bu, 3u, 4u, 0x3F800000u,     /* OpConstant %3 %4 1.0 */
+                0x0003003Eu, 1u, 4u,                  /* OpStore %1 %4 */
+            };
+            VkShaderModule probe = VK_NULL_HANDLE;
+            VkShaderModuleCreateInfo probe_info;
+            memset(&probe_info, 0, sizeof(probe_info));
+            probe_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+            probe_info.codeSize = sizeof(clip_used);
+            probe_info.pCode = clip_used;
+            rc = vkCreateShaderModule(device, &probe_info, NULL, &probe);
+            printf("[agb-demo] probe clip-distance rc=%d expect=%d\n", rc, VK_ERROR_FEATURE_NOT_PRESENT);
+            if (rc != VK_ERROR_FEATURE_NOT_PRESENT) {
+                printf("[agb-demo] FAILED: clip/cull usage was not rejected\n");
+                return 13;
+            }
+        }
     }
 
     {
@@ -493,6 +520,49 @@ int main(void) {
         info.subpass = 0;
         rc = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, NULL, &pipeline);
         if (rc != VK_SUCCESS) { printf("[agb-demo] pipeline: %d\n", rc); return 21; }
+
+        /* Negative probes: state the Mali driver lacks must be rejected with
+           VK_ERROR_FEATURE_NOT_PRESENT instead of rendering something wrong. */
+        {
+            VkPipelineRasterizationStateCreateInfo bad_raster = raster;
+            VkPipeline probe = VK_NULL_HANDLE;
+            int failures = 0;
+
+            bad_raster.depthClampEnable = VK_TRUE;
+            info.pRasterizationState = &bad_raster;
+            rc = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, NULL, &probe);
+            printf("[agb-demo] probe depthClamp rc=%d expect=%d\n", rc, VK_ERROR_FEATURE_NOT_PRESENT);
+            if (rc != VK_ERROR_FEATURE_NOT_PRESENT) failures++;
+
+            bad_raster = raster;
+            bad_raster.polygonMode = VK_POLYGON_MODE_LINE;
+            rc = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, NULL, &probe);
+            printf("[agb-demo] probe wireframe rc=%d expect=%d\n", rc, VK_ERROR_FEATURE_NOT_PRESENT);
+            if (rc != VK_ERROR_FEATURE_NOT_PRESENT) failures++;
+
+            info.pRasterizationState = &raster;
+            blend.logicOpEnable = VK_TRUE;
+            rc = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, NULL, &probe);
+            printf("[agb-demo] probe logicOp rc=%d expect=%d\n", rc, VK_ERROR_FEATURE_NOT_PRESENT);
+            if (rc != VK_ERROR_FEATURE_NOT_PRESENT) failures++;
+            blend.logicOpEnable = VK_FALSE;
+
+            viewport_state.viewportCount = 2;
+            viewport_state.scissorCount = 2;
+            rc = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, NULL, &probe);
+            printf("[agb-demo] probe multiViewport rc=%d expect=%d\n", rc, VK_ERROR_FEATURE_NOT_PRESENT);
+            if (rc != VK_ERROR_FEATURE_NOT_PRESENT) failures++;
+            viewport_state.viewportCount = 1;
+            viewport_state.scissorCount = 1;
+
+            blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC1_COLOR;
+            rc = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, NULL, &probe);
+            printf("[agb-demo] probe dualSrcBlend rc=%d expect=%d\n", rc, VK_ERROR_FEATURE_NOT_PRESENT);
+            if (rc != VK_ERROR_FEATURE_NOT_PRESENT) failures++;
+            blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+
+            if (failures) { printf("[agb-demo] FAILED: %d pipeline probe(s)\n", failures); return 21; }
+        }
     }
 
     /* Readback buffer. */

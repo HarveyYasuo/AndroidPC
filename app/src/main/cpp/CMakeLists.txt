@@ -8,6 +8,7 @@ add_library(androidpc_gpu_probe SHARED
         agb/agb_client.c
         agb/agb_host.c
         agb/agb_bc.c
+        agb/agb_spirv.c
         agb/agb_caps.c
         agb/agb_triangle.c
         agb/agb_jni.c)
