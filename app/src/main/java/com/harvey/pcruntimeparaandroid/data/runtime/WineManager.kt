@@ -545,10 +545,21 @@ class WineManager(
         String(head, Charsets.ISO_8859_1).contains("linker64")
     }.getOrDefault(false)
 
+    /**
+     * Ruta de búsqueda de librerías **nativas arm64** para el Box64 Bionic.
+     * Solo `bionic-libs/` (dedicada, dentro del rootfs) y `/system/lib64`
+     * (Vulkan/EGL/OpenSL/AAudio del sistema): nunca los directorios glibc
+     * del rootfs (`lib/aarch64-linux-gnu`, `usr/lib/aarch64-linux-gnu`),
+     * cuyos `.so` crashean al dlopen() dentro del proceso Bionic por
+     * choque de ABI (ver el filtro `elf_is_glibc_linked` en Box64).
+     * Las librerías x86_64 del invitado siguen yendo por
+     * `BOX64_LD_LIBRARY_PATH` en [fastEnv].
+     */
     private fun fastLibs(): String {
         val rootfs = resolver.rootfsDir.absolutePath
-        return listOf("lib", "usr/lib", "lib/aarch64-linux-gnu", "usr/lib/aarch64-linux-gnu")
-            .joinToString(":") { "$rootfs/$it" }
+        val bionicLibs = File(resolver.rootfsDir, "bionic-libs")
+        runCatching { bionicLibs.mkdirs() }
+        return "${bionicLibs.absolutePath}:/system/lib64"
     }
 
     /** Entorno para Wine sin PRoot: todas las rutas son las reales del host. */
