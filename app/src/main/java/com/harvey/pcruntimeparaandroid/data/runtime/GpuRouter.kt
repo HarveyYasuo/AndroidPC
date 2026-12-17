@@ -264,11 +264,7 @@ class GpuRouter(
     // ------------------------------------------------------------------
 
     private fun selectIcd(family: GpuFamily): File? = when (family) {
-        GpuFamily.ADRENO ->
-            findIcd(
-                exactNames = listOf("turnip_icd.json", "freedreno_icd.json"),
-                nameTokens = listOf("turnip", "freedreno"),
-            ) ?: selectLvp()
+        GpuFamily.ADRENO -> selectAdrenoIcd()
         // Mali stock usa mali_kbase (/dev/mali0): panfrost_icd.json NO es
         // compatible. Se mantiene lvp como fallback seguro hasta disponer de un
         // wrapper Bionic para Mali.
@@ -282,6 +278,26 @@ class GpuRouter(
                 nameTokens = listOf("powervr", "imagination"),
             ) ?: selectLvp()
         GpuFamily.UNKNOWN -> selectLvp()
+    }
+
+    private fun selectAdrenoIcd(): File? {
+        // Un turnip_icd.json dedicado se acepta tal cual si existe.
+        findIcd(exactNames = listOf("turnip_icd.json"), nameTokens = listOf("turnip"))
+            ?.let { return it }
+        val freedreno = findIcd(
+            exactNames = listOf("freedreno_icd.json"),
+            nameTokens = listOf("freedreno"),
+        ) ?: return selectLvp()
+        // Mesa freedreno genérico habla DRM/MSM (DRM_MSM_GEM_SUBMIT), no kgsl
+        // stock. Solo se elige si hay un renderD DRM compatible o si la
+        // librería declara soporte kgsl; si no, fallback seguro a llvmpipe.
+        val compatible = hasDriRenderNode() || libraryContainsToken(freedreno, "kgsl")
+        return if (compatible) freedreno else selectLvp()
+    }
+
+    private fun hasDriRenderNode(): Boolean {
+        val dir = File("/dev/dri")
+        return dir.listFiles()?.any { it.name.startsWith("renderD") } == true
     }
 
     private fun selectLvp(): File? =
@@ -307,20 +323,48 @@ class GpuRouter(
         return null
     }
 
+    /** Fichero de librería que declara un JSON ICD dentro del rootfs. */
+    private fun icdLibraryFile(json: File): File? {
+        if (!json.isFile) return null
+        return runCatching {
+            val obj = JSONObject(json.readText())
+            val lib = obj.optJSONObject("ICD")?.optString("library_path")?.takeIf { it.isNotBlank() }
+                ?: obj.optString("library_path").takeIf { it.isNotBlank() }
+                ?: return@runCatching null
+            if (lib.startsWith("/")) {
+                File(rootfsDir, lib.removePrefix("/"))
+            } else {
+                val rel = lib.removePrefix("./")
+                LIB_DIRS.asSequence()
+                    .map { File(rootfsDir, "$it/$rel") }
+                    .firstOrNull { it.isFile }
+                    ?: File(json.parentFile, rel)
+            }
+        }.getOrNull()
+    }
+
     /** El JSON existe y la librería Vulkan que declara está dentro del rootfs. */
-    private fun isIcdUsable(json: File): Boolean = runCatching {
-        if (!json.isFile) return false
-        val obj = JSONObject(json.readText())
-        val lib = obj.optJSONObject("ICD")?.optString("library_path")?.takeIf { it.isNotBlank() }
-            ?: obj.optString("library_path").takeIf { it.isNotBlank() }
-            ?: return false
-        if (lib.startsWith("/")) {
-            File(rootfsDir, lib.removePrefix("/")).isFile
-        } else {
-            val rel = lib.removePrefix("./")
-            LIB_DIRS.any { File(rootfsDir, "$it/$rel").isFile } ||
-                File(json.parentFile, rel).isFile
+    private fun isIcdUsable(json: File): Boolean =
+        icdLibraryFile(json)?.isFile == true
+
+    /** Búsqueda binaria simple (sensible a mayúsculas solo por ASCII) en la lib. */
+    private fun libraryContainsToken(json: File, token: String): Boolean = runCatching {
+        val file = icdLibraryFile(json) ?: return false
+        val needle = token.lowercase()
+        if (needle.isEmpty()) return false
+        val buf = ByteArray(64 * 1024)
+        var carry = ByteArray(0)
+        file.inputStream().buffered().use { input ->
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                val data = carry + buf.copyOf(read)
+                if (String(data, Charsets.ISO_8859_1).lowercase().contains(needle)) return true
+                val keep = minOf(data.size, needle.length - 1)
+                carry = if (keep > 0) data.copyOfRange(data.size - keep, data.size) else ByteArray(0)
+            }
         }
+        false
     }.getOrDefault(false)
 
     private fun isHardwareIcd(file: File): Boolean {
