@@ -1367,11 +1367,19 @@ class WineManager(
             }
             fastCommand(listOf("$rootfs/opt/wine/bin/wine", winPath) + args)
         } else {
+            val profileLibraryPath = decodeEnvVars(profile?.box64EnvJson)["LD_LIBRARY_PATH"]
+                ?.trim()?.takeIf { it.isNotEmpty() }
             prootBase(name, listOf(gameBind), RuntimeResolver.WINLATOR_ROOT).apply {
                 // Solo el invitado Wine/juego recibe el deps/ de PanVK; Xvfb no.
+                // No se concatena el LD_LIBRARY_PATH del host PRoot (proot-dist/root/lib).
                 gpuRoute.guestDependencyDir?.let { deps ->
+                    val guestLibraryPath = if (profileLibraryPath != null) {
+                        "$deps:$profileLibraryPath"
+                    } else {
+                        deps
+                    }
                     add("/usr/bin/env")
-                    add("LD_LIBRARY_PATH=$deps")
+                    add("LD_LIBRARY_PATH=$guestLibraryPath")
                 }
                 if (!useHangover && emulator != null) add(innerPathOf(emulator))
                 add(innerPathOf(loader))
@@ -1574,6 +1582,7 @@ class WineManager(
      * kernels exactos ya validados; si falla, GpuRouter cae a lvp.
      */
     private suspend fun preparePanvkRoute(log: (String) -> Unit) {
+        val startNanos = System.nanoTime()
         val uname = runCatching { Os.uname() }.getOrNull()
         if (uname == null || !PanvkDriverSandbox.supportsDefaultDevice(
                 Build.MODEL, Build.BOARD, Build.HARDWARE, Build.VERSION.SDK_INT,
@@ -1583,8 +1592,44 @@ class WineManager(
             gpuRouter.clearValidatedPanvk()
             return
         }
+        val vulkanInfo = File(resolver.rootfsDir, "usr/bin/vulkaninfo")
+        if (!vulkanInfo.isFile) {
+            gpuRouter.clearValidatedPanvk()
+            log("[PANVK] Falta /usr/bin/vulkaninfo en el rootfs (paquete vulkan-tools). " +
+                "Vuelve a ejecutar 'Preparar RootFS'; fallback directo a lvp sin PRoot.")
+            return
+        }
+        val fingerprint = Build.FINGERPRINT ?: ""
+        val kernelRelease = uname.release
+        val kernelVersion = uname.version
+        val rootfsVersion = runCatching {
+            resolver.rootfsMarkerFile().takeIf { it.isFile }?.readText()?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: resolver.rootfsDir.lastModified().toString()
+        }.getOrDefault("unknown")
+        val bundleId = PanvkDriverSandbox.BUNDLED_HASH
+        val sandbox = PanvkDriverSandbox(resolver, bundled = true)
+
+        val cachedDevice = gpuRouter.cachedPanvkDeviceName(
+            fingerprint, kernelRelease, kernelVersion, rootfsVersion, bundleId,
+        )
+        if (cachedDevice != null) {
+            val fast = sandbox.existingBundledCandidateFast()
+            val hostManifest = fast?.let {
+                File(resolver.enginesHost, it.manifest.removePrefix("/engines/"))
+            }
+            if (fast != null && hostManifest?.isFile == true) {
+                gpuRouter.setValidatedPanvk(
+                    hostManifest, fast.manifest, cachedDevice, fast.guestDependencyDir,
+                )
+                val ms = (System.nanoTime() - startNanos) / 1_000_000
+                log("[PANVK] Cache HIT: $cachedDevice · panvk (${bundleId.take(12)}) en $ms ms")
+                return
+            }
+        }
+
         val candidate = try {
-            PanvkDriverSandbox(resolver, bundled = true).bundledCandidate()
+            sandbox.bundledCandidate()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1631,12 +1676,17 @@ class WineManager(
         val deviceName = if (code == 0) parsePanvkDeviceName(output.toString()) else null
         if (deviceName != null) {
             gpuRouter.setValidatedPanvk(hostManifest, candidate.manifest, deviceName, candidate.guestDependencyDir)
-            log("[PANVK] Sondeo PRoot OK: $deviceName · panvk (${candidate.sha256.take(12)})")
+            gpuRouter.savePanvkProbe(
+                fingerprint, kernelRelease, kernelVersion, rootfsVersion, bundleId, deviceName,
+            )
+            val ms = (System.nanoTime() - startNanos) / 1_000_000
+            log("[PANVK] Sondeo PRoot OK: $deviceName · panvk (${candidate.sha256.take(12)}) en $ms ms")
         } else {
             gpuRouter.clearValidatedPanvk()
             val sample = output.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }
                 .toList().takeLast(4).joinToString(" | ").take(280)
-            log("[PANVK] Sondeo rechazado (exit=$code); fallback lvp. $sample")
+            val ms = (System.nanoTime() - startNanos) / 1_000_000
+            log("[PANVK] Sondeo rechazado (exit=$code) en $ms ms; fallback lvp. $sample")
         }
     }
 

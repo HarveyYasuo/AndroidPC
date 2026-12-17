@@ -101,6 +101,53 @@ class GpuRouter(
 
     internal fun clearValidatedPanvk() {
         validatedMaliPanvk = null
+        synchronized(lock) {
+            prefs.edit()
+                .remove(KEY_PANVK_FINGERPRINT)
+                .remove(KEY_PANVK_KERNEL_RELEASE)
+                .remove(KEY_PANVK_KERNEL_VERSION)
+                .remove(KEY_PANVK_ROOTFS_VERSION)
+                .remove(KEY_PANVK_BUNDLE_ID)
+                .remove(KEY_PANVK_DEVICE_NAME)
+                .apply()
+        }
+    }
+
+    /** Devuelve el deviceName cacheado solo si TODAS las claves coinciden. */
+    internal fun cachedPanvkDeviceName(
+        fingerprint: String,
+        kernelRelease: String,
+        kernelVersion: String,
+        rootfsVersion: String,
+        bundleId: String,
+    ): String? = synchronized(lock) {
+        if (prefs.getString(KEY_PANVK_FINGERPRINT, null) != fingerprint ||
+            prefs.getString(KEY_PANVK_KERNEL_RELEASE, null) != kernelRelease ||
+            prefs.getString(KEY_PANVK_KERNEL_VERSION, null) != kernelVersion ||
+            prefs.getString(KEY_PANVK_ROOTFS_VERSION, null) != rootfsVersion ||
+            prefs.getString(KEY_PANVK_BUNDLE_ID, null) != bundleId
+        ) return@synchronized null
+        prefs.getString(KEY_PANVK_DEVICE_NAME, null)?.takeIf { it.isNotBlank() }
+    }
+
+    internal fun savePanvkProbe(
+        fingerprint: String,
+        kernelRelease: String,
+        kernelVersion: String,
+        rootfsVersion: String,
+        bundleId: String,
+        deviceName: String,
+    ) {
+        synchronized(lock) {
+            prefs.edit()
+                .putString(KEY_PANVK_FINGERPRINT, fingerprint)
+                .putString(KEY_PANVK_KERNEL_RELEASE, kernelRelease)
+                .putString(KEY_PANVK_KERNEL_VERSION, kernelVersion)
+                .putString(KEY_PANVK_ROOTFS_VERSION, rootfsVersion)
+                .putString(KEY_PANVK_BUNDLE_ID, bundleId)
+                .putString(KEY_PANVK_DEVICE_NAME, deviceName)
+                .apply()
+        }
     }
 
     /**
@@ -472,6 +519,12 @@ class GpuRouter(
         private const val KEY_FAMILY = "family"
         private const val KEY_DETAIL = "detail"
         private const val KEY_FAILURES = "icd_failures"
+        private const val KEY_PANVK_FINGERPRINT = "panvk_fingerprint"
+        private const val KEY_PANVK_KERNEL_RELEASE = "panvk_kernel_release"
+        private const val KEY_PANVK_KERNEL_VERSION = "panvk_kernel_version"
+        private const val KEY_PANVK_ROOTFS_VERSION = "panvk_rootfs_version"
+        private const val KEY_PANVK_BUNDLE_ID = "panvk_bundle_id"
+        private const val KEY_PANVK_DEVICE_NAME = "panvk_device_name"
         private const val LVP_ICD = "lvp_icd.json"
 
         private val ICD_DIRS = listOf(

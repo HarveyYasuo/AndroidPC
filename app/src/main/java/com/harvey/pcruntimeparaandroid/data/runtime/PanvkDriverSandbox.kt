@@ -61,6 +61,30 @@ internal class PanvkDriverSandbox(
         }
     }
 
+    /**
+     * Comprobación rápida solo para arranques calientes ya cacheados: exige
+     * manifiesto, driver y deps/ presentes, pero NO re-hashea los 33.9 MB.
+     */
+    internal fun existingBundledCandidateFast(): Candidate? {
+        if (!bundled) return null
+        val id = BUNDLED_HASH
+        val dir = File(root, id.take(16))
+        val file = File(dir, "libvulkan_panfrost.so")
+        val manifest = File(dir, "panvk_icd.aarch64.json")
+        val depsDir = File(dir, "deps")
+        if (!file.isFile || file.length() == 0L || !manifest.isFile || !depsDir.isDirectory) return null
+        if (!ALLOWED_DEPENDENCIES.all { File(depsDir, it).isFile }) return null
+        val guestDir = "/engines/$directoryName/${id.take(16)}"
+        val icd = runCatching {
+            if (manifest.length() !in 1L..4096L) return null
+            JSONObject(manifest.readText()).getJSONObject("ICD")
+        }.getOrNull() ?: return null
+        if (icd.optString("library_path") != "$guestDir/libvulkan_panfrost.so" ||
+            icd.optString("api_version") !in setOf("1.1.0", "1.3.0")
+        ) return null
+        return Candidate(id, "$guestDir/panvk_icd.aarch64.json", "$guestDir/deps")
+    }
+
     private suspend fun install(source: java.io.InputStream, expectedHash: String? = null): Candidate {
         root.mkdirs()
         val temp = File.createTempFile(".panvk-staging-", ".so", resolver.context.cacheDir)
@@ -201,7 +225,7 @@ internal class PanvkDriverSandbox(
 
     companion object {
         private const val BUNDLED_ASSET = "panvk-a50.zip"
-        private const val BUNDLED_HASH = "703c61c88a030139201220774ca5d8620d00bb979d343f90b312759073f86c4f"
+        internal const val BUNDLED_HASH = "703c61c88a030139201220774ca5d8620d00bb979d343f90b312759073f86c4f"
         private val bundledInstall = Mutex()
 
         internal fun supportsDefaultDevice(
