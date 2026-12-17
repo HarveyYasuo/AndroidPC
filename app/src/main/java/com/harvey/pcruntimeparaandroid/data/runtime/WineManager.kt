@@ -1,5 +1,7 @@
 package com.harvey.pcruntimeparaandroid.data.runtime
 
+import android.os.Build
+import android.system.Os
 import com.harvey.pcruntimeparaandroid.data.audio.PulseAudioManager
 import com.harvey.pcruntimeparaandroid.data.db.GameProfileEntity
 import com.harvey.pcruntimeparaandroid.data.display.DisplayConfig
@@ -1148,6 +1150,7 @@ class WineManager(
                 "libxi6", "libxcomposite1", "libxfixes3", "libxrender1", "libxxf86vm1",
                 "libxkbcommon0", "libegl1", "libgles2", "libgl1", "libglx-mesa0",
                 "libgl1-mesa-dri", "libgbm1", "libvulkan1", "mesa-vulkan-drivers",
+                "vulkan-tools",
                 "libfreetype6", "libfontconfig1", "squashfs-tools",
                 // NO se instala el paquete `xvfb`: `/usr/bin/Xvfb` es un bind de
                 // PRoot (nuestro libxvfb.so) y dpkg falla al intentar reemplazarlo
@@ -1289,6 +1292,7 @@ class WineManager(
         val useHangover = !is64Bit && r.hangoverWine != null
         val name = if (useHangover) "$prefixName-a64" else prefixName
         val log = teeLog(name, onLog)
+        preparePanvkRoute(log)
         val loader = if (useHangover) r.hangoverWine!! else r.wine64!!
         // La radiografía del kit ([diag]) solo se emite en testWine/first-boot;
         // repetirla en cada lanzamiento solo llenaba el log con ruido.
@@ -1364,6 +1368,11 @@ class WineManager(
             fastCommand(listOf("$rootfs/opt/wine/bin/wine", winPath) + args)
         } else {
             prootBase(name, listOf(gameBind), RuntimeResolver.WINLATOR_ROOT).apply {
+                // Solo el invitado Wine/juego recibe el deps/ de PanVK; Xvfb no.
+                gpuRoute.guestDependencyDir?.let { deps ->
+                    add("/usr/bin/env")
+                    add("LD_LIBRARY_PATH=$deps")
+                }
                 if (!useHangover && emulator != null) add(innerPathOf(emulator))
                 add(innerPathOf(loader))
                 add("explorer")
@@ -1558,6 +1567,101 @@ class WineManager(
         hostPaths = hostPaths,
         renderer = renderer,
     )
+
+    /**
+     * Valida en PRoot el bundle PanVK-kbase empaquetado y deja el ICD listo
+     * para la rama MALI de GpuRouter. Solo se activa en los dispositivos y
+     * kernels exactos ya validados; si falla, GpuRouter cae a lvp.
+     */
+    private suspend fun preparePanvkRoute(log: (String) -> Unit) {
+        val uname = runCatching { Os.uname() }.getOrNull()
+        if (uname == null || !PanvkDriverSandbox.supportsDefaultDevice(
+                Build.MODEL, Build.BOARD, Build.HARDWARE, Build.VERSION.SDK_INT,
+                uname.release, uname.version,
+            )
+        ) {
+            gpuRouter.clearValidatedPanvk()
+            return
+        }
+        val candidate = try {
+            PanvkDriverSandbox(resolver, bundled = true).bundledCandidate()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            gpuRouter.clearValidatedPanvk()
+            log("[PANVK] Bundle no disponible: ${e.message}")
+            return
+        }
+        val hostManifest = File(resolver.enginesHost, candidate.manifest.removePrefix("/engines/"))
+        if (!hostManifest.isFile) {
+            gpuRouter.clearValidatedPanvk()
+            log("[PANVK] Falta el manifiesto del bundle: ${candidate.manifest}")
+            return
+        }
+        val probeEnv = envFor(null).toMutableMap().apply {
+            keys.removeAll { it.startsWith("VK_") }
+            remove("LD_PRELOAD")
+            remove("DISPLAY")
+            remove("WAYLAND_DISPLAY")
+            remove(GpuRouter.DXVK_FILTER_DEVICE_NAME)
+            put(GpuRouter.VK_ICD_FILENAMES, candidate.manifest)
+            put(GpuRouter.VK_DRIVER_FILES, candidate.manifest)
+            put(GpuRouter.VK_LOADER_LAYERS_DISABLE, "*")
+            put("VK_LOADER_DEBUG", "error,warn,driver")
+            put("LIBGL_ALWAYS_SOFTWARE", "0")
+            put("MESA_SHADER_CACHE_DISABLE", "true")
+        }
+        val probeCmd = prootBase("system-setup", emptyList(), "/").apply {
+            add("/usr/bin/timeout"); add("-k"); add("2"); add("15")
+            candidate.guestDependencyDir?.let {
+                add("/usr/bin/env"); add("LD_LIBRARY_PATH=$it")
+            }
+            add("/usr/bin/vulkaninfo"); add("--summary")
+        }
+        val output = StringBuilder()
+        val code = runCatching {
+            runner.run(probeCmd, probeEnv, timeoutMillis = 20_000) { line ->
+                if (output.length < 64_000) output.appendLine(line)
+            }
+        }.getOrElse { e ->
+            if (e is CancellationException) throw e
+            log("[PANVK] Sondeo no ejecutable: ${e.javaClass.simpleName}: ${e.message}")
+            -1
+        }
+        val deviceName = if (code == 0) parsePanvkDeviceName(output.toString()) else null
+        if (deviceName != null) {
+            gpuRouter.setValidatedPanvk(hostManifest, candidate.manifest, deviceName, candidate.guestDependencyDir)
+            log("[PANVK] Sondeo PRoot OK: $deviceName · panvk (${candidate.sha256.take(12)})")
+        } else {
+            gpuRouter.clearValidatedPanvk()
+            val sample = output.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }
+                .toList().takeLast(4).joinToString(" | ").take(280)
+            log("[PANVK] Sondeo rechazado (exit=$code); fallback lvp. $sample")
+        }
+    }
+
+    private fun parsePanvkDeviceName(output: String): String? {
+        val blocks = output.split(Regex("(?m)^GPU\\d+:"))
+        for (block in blocks.drop(1)) {
+            val name = Regex("""(?m)^\s*deviceName\s*=\s*(.+?)\s*$""")
+                .find(block)?.groupValues?.get(1)?.trim() ?: continue
+            val driver = Regex("""(?m)^\s*driverName\s*=\s*(.+?)\s*$""")
+                .find(block)?.groupValues?.get(1)?.trim().orEmpty()
+            val driverId = Regex("""(?m)^\s*driverID\s*=\s*(.+?)\s*$""")
+                .find(block)?.groupValues?.get(1)?.trim().orEmpty()
+            val type = Regex("""(?m)^\s*deviceType\s*=\s*(.+?)\s*$""")
+                .find(block)?.groupValues?.get(1)?.trim().orEmpty()
+            if (!name.contains("Mali-G72", ignoreCase = true)) continue
+            if (!driver.equals("panvk", ignoreCase = true) &&
+                !driverId.contains("PANVK", ignoreCase = true)
+            ) continue
+            if (!type.contains("INTEGRATED_GPU", ignoreCase = true) &&
+                !type.contains("DISCRETE_GPU", ignoreCase = true)
+            ) continue
+            return name
+        }
+        return null
+    }
 
     /** Renderer efectivo: "Auto"/sin perfil usa DXVK/VKD3D si están activos. */
     private suspend fun effectiveRenderer(profile: GameProfileEntity?): String? {

@@ -25,6 +25,10 @@ enum class GpuFamily(val label: String) {
  * - [manualOverride] indica que mandó `box64EnvJson` sobre el enrutamiento auto.
  * - [crashGuardFallback] indica que el hardware se degradó a llvmpipe tras un
  *   fallo previo registrado para `(gameId, icdPath)`.
+ * - [hardwareDeviceName] es el nombre real reportado por el sondeo (p. ej.
+ *   `Mali-G72 MC3`); se usa para `DXVK_FILTER_DEVICE_NAME`.
+ * - [guestDependencyDir] es el `deps/` del bundle PanVK que debe entran en el
+ *   `LD_LIBRARY_PATH` del invitado solo para Wine/juego.
  */
 data class GpuRoute(
     val family: GpuFamily,
@@ -35,6 +39,8 @@ data class GpuRoute(
     val allowDisableGlx: Boolean,
     val manualOverride: Boolean,
     val crashGuardFallback: Boolean,
+    val hardwareDeviceName: String? = null,
+    val guestDependencyDir: String? = null,
 ) {
     val icdName: String
         get() = icdGuestPath?.substringAfterLast('/') ?: "ninguno"
@@ -58,9 +64,10 @@ data class GpuRoute(
  * SharedPreferences, invalidándola si cambia [Build.FINGERPRINT] o la versión
  * del rootfs. Reglas:
  * - Adreno: Turnip/Freedreno si el JSON (y su librería) existe; si no, lvp.
- * - Mali: nunca panfrost sobre el kernel stock `mali_kbase` (`/dev/mali0`);
- *   fallback seguro a lvp (aquí se podrá enchufar en el futuro un wrapper
- *   Bionic).
+ * - Mali: si WineManager validó el bundle PanVK-kbase (SHA/ELF + sondeo PRoot
+ *   con `Mali-G72` y `driverName=panvk`), ese manifiesto tiene prioridad;
+ *   si no, o si el crash-guard lo degradó, fallback seguro a lvp. Nunca
+ *   panfrost sobre el kernel stock `mali_kbase` (`/dev/mali0`).
  * - Xclipse / PowerVR / desconocida: lvp salvo ICD explícito compatible.
  */
 class GpuRouter(
@@ -69,9 +76,32 @@ class GpuRouter(
     private val rootfsMarkerFile: File? = null,
 ) {
     private data class Detection(val family: GpuFamily, val detail: String)
+    private data class MaliPanvk(
+        val hostManifest: File,
+        val guestManifest: String,
+        val deviceName: String,
+        val guestDependencyDir: String?,
+    )
 
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val lock = Any()
+
+    @Volatile
+    private var validatedMaliPanvk: MaliPanvk? = null
+
+    /** Registra el PanVK ya validado en PRoot para la rama MALI. */
+    internal fun setValidatedPanvk(
+        hostManifest: File,
+        guestManifest: String,
+        deviceName: String,
+        guestDependencyDir: String?,
+    ) {
+        validatedMaliPanvk = MaliPanvk(hostManifest, guestManifest, deviceName, guestDependencyDir)
+    }
+
+    internal fun clearValidatedPanvk() {
+        validatedMaliPanvk = null
+    }
 
     /**
      * Aplica el ICD elegido a [env]. Si [manualVars] (normalmente
@@ -102,6 +132,14 @@ class GpuRouter(
             env[VK_ICD_FILENAMES] = icd
             env[VK_DRIVER_FILES] = icd
         }
+        route.hardwareDeviceName?.let { name ->
+            if (manualVars[DXVK_FILTER_DEVICE_NAME] == null) {
+                env[DXVK_FILTER_DEVICE_NAME] = name
+            }
+            if (manualVars[VK_LOADER_LAYERS_DISABLE] == null) {
+                env[VK_LOADER_LAYERS_DISABLE] = "*"
+            }
+        }
         return route
     }
 
@@ -131,9 +169,30 @@ class GpuRouter(
             )
         }
 
-        var selected = selectIcd(detected.family)
         var crashFallback = false
-        if (selected != null && isHardwareIcd(selected)) {
+        if (detected.family == GpuFamily.MALI) {
+            val panvk = validatedMaliPanvk
+            if (panvk != null && panvk.hostManifest.isFile) {
+                val key = guardKey(gameId, panvk.guestManifest)
+                if (key == null || !isFailureRecorded(key)) {
+                    return GpuRoute(
+                        family = detected.family,
+                        detail = detected.detail,
+                        icdGuestPath = panvk.guestManifest,
+                        icdHostPath = panvk.hostManifest.absolutePath,
+                        hardwareIcd = true,
+                        allowDisableGlx = allowDisableGlx,
+                        manualOverride = false,
+                        crashGuardFallback = false,
+                        hardwareDeviceName = panvk.deviceName,
+                        guestDependencyDir = panvk.guestDependencyDir,
+                    )
+                }
+                crashFallback = true
+            }
+        }
+        var selected = selectIcd(detected.family)
+        if (!crashFallback && selected != null && isHardwareIcd(selected)) {
             val key = guardKey(gameId, guestPathOf(selected))
             if (key != null && isFailureRecorded(key)) {
                 selected = selectLvp()
@@ -404,6 +463,8 @@ class GpuRouter(
     companion object {
         const val VK_ICD_FILENAMES = "VK_ICD_FILENAMES"
         const val VK_DRIVER_FILES = "VK_DRIVER_FILES"
+        const val DXVK_FILTER_DEVICE_NAME = "DXVK_FILTER_DEVICE_NAME"
+        const val VK_LOADER_LAYERS_DISABLE = "VK_LOADER_LAYERS_DISABLE"
 
         private const val PREFS = "gpu_router"
         private const val KEY_FINGERPRINT = "fingerprint"
