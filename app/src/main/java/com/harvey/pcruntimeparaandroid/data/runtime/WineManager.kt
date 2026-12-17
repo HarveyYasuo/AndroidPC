@@ -1812,10 +1812,10 @@ class WineManager(
         // DynaCache: los bloques .box64 de HOME/.cache/box64 se cargan
         // descomprimiendo (zlib) cada chunk en un mmap anónimo privado por
         // proceso; con la compresión por defecto eso duplica ~15-20 MB de
-        // código ya traducido en CADA proceso auxiliar de Wine. Se desactiva
-        // por defecto para priorizar RAM; se puede reactivar por juego con
-        // BOX64_DYNACACHE=1 en las variables BOX64 del perfil.
-        put("BOX64_DYNACACHE", "0")
+        // código ya traducido en CADA proceso auxiliar de Wine. Por defecto
+        // queda en 0 para priorizar RAM; el interruptor de caché del perfil lo
+        // activa a 1 por juego (BOX64_DYNACACHE en box64EnvJson tiene prioridad).
+        put("BOX64_DYNACACHE", if (profile?.box64Cache == true) "1" else "0")
         // Nota: se evitan flags BOX64_DYNAREC_* que rompían Wine 11 x86_64.
 
         // PATH idéntico al de Winlator (Wine en /opt/wine, box64 en /usr/local/bin).

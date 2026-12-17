@@ -395,7 +395,7 @@ private data class ProfileForm(
     val dxvkVersion: String?,
     val vkd3dVersion: String?,
     val envVarsText: String,
-    val box64Cache: Boolean = true,
+    val box64Cache: Boolean = false,
     val box64LogLevel: Int = 0,
     val box64EnvText: String = "",
 )
@@ -424,7 +424,7 @@ private fun ProfileEditorForm(
                 .joinToString("\n") { "${it.name}=${it.value}" }
         )
     }
-    var box64Cache by remember(profile) { mutableStateOf(profile?.box64Cache ?: true) }
+    var box64Cache by remember(profile) { mutableStateOf(profile?.box64Cache ?: false) }
     var box64Log by remember(profile) { mutableStateOf(profile?.box64LogLevel ?: 0) }
     var box64EnvText by remember(profile) {
         mutableStateOf(
@@ -526,7 +526,7 @@ private fun ProfileEditorForm(
             Column(Modifier.weight(1f)) {
                 Text("Caché de traducción", style = MaterialTheme.typography.bodyMedium)
                 Text(
-                    text = "Guarda el código JIT en <prefijo>/.box64 para arranques más rápidos.",
+                    text = "Activa la caché DynaRec por juego (BOX64_DYNACACHE=1) a cambio de más RAM (~15–20 MB por proceso auxiliar).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
