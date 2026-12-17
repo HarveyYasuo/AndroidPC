@@ -39,7 +39,7 @@ class DeviceDetector(private val context: Context) {
             isArm64 = primary.endsWith("arm64-v8a") || primary.contains("aarch64", ignoreCase = true),
             isX86_64 = primary.contains("x86_64"),
             cores = Runtime.getRuntime().availableProcessors(),
-            totalMemoryBytes = totalMemory(),
+            totalMemoryBytes = totalMemoryBytes(),
             androidSdk = Build.VERSION.SDK_INT,
             androidRelease = Build.VERSION.RELEASE,
             socManufacturer = soc?.first ?: "",
@@ -49,7 +49,7 @@ class DeviceDetector(private val context: Context) {
         )
     }
 
-    private fun totalMemory(): Long = runCatching {
+    fun totalMemoryBytes(): Long = runCatching {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val info = ActivityManager.MemoryInfo()
         am.getMemoryInfo(info)
@@ -143,5 +143,10 @@ class DeviceDetector(private val context: Context) {
 
     private fun terminate(display: EGLDisplay) {
         runCatching { EGL14.eglTerminate(display) }
+    }
+
+    companion object {
+        /** Umbral general de poca RAM para avisar antes de lanzar un juego. */
+        const val LOW_MEMORY_DEVICE_BYTES = 4_831_838_208L // 4.5 GiB
     }
 }

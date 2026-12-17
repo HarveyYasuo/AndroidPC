@@ -10,6 +10,7 @@ import com.harvey.pcruntimeparaandroid.data.db.ControlProfileEntity
 import com.harvey.pcruntimeparaandroid.data.db.EngineVersionEntity
 import com.harvey.pcruntimeparaandroid.data.db.GameEntity
 import com.harvey.pcruntimeparaandroid.data.db.GameProfileEntity
+import com.harvey.pcruntimeparaandroid.data.device.DeviceDetector
 import com.harvey.pcruntimeparaandroid.data.controls.ControlCodec
 import com.harvey.pcruntimeparaandroid.data.controls.ControlLayout
 import com.harvey.pcruntimeparaandroid.data.controls.ControlZone
@@ -88,6 +89,10 @@ data class LibraryUiState(
     val sessionHidden: Boolean = false,
     /** Juego cuyo editor de controles está abierto. */
     val controlsGame: GameEntity? = null,
+    /** Juego pendiente de confirmar el aviso de poca RAM. */
+    val pendingLowRamGame: GameEntity? = null,
+    /** RAM total del dispositivo en GB (para el aviso de poca RAM). */
+    val lowRamDeviceGb: Float = 0f,
 ) {
     val filtered: List<GameEntity>
         get() {
@@ -111,8 +116,10 @@ class LibraryViewModel(
     private val wineManager: WineManager,
     private val xServerManager: XServerManager,
     private val telemetry: TelemetryController,
+    private val deviceDetector: DeviceDetector,
 ) : ViewModel() {
 
+    private var lowRamWarningAcknowledged = false
     private val _state = MutableStateFlow(LibraryUiState())
     val state: StateFlow<LibraryUiState> = _state.asStateFlow()
 
@@ -432,6 +439,34 @@ class LibraryViewModel(
 
     fun launchGame(game: GameEntity) {
         if (_state.value.runBusy) return
+        if (!lowRamWarningAcknowledged) {
+            val totalBytes = deviceDetector.totalMemoryBytes()
+            if (totalBytes > 0L && totalBytes <= DeviceDetector.LOW_MEMORY_DEVICE_BYTES) {
+                _state.update {
+                    it.copy(
+                        pendingLowRamGame = game,
+                        lowRamDeviceGb = totalBytes / (1024f * 1024f * 1024f),
+                    )
+                }
+                return
+            }
+        }
+        startGameLaunch(game)
+    }
+
+    fun confirmLowRamLaunch() {
+        val game = _state.value.pendingLowRamGame ?: return
+        lowRamWarningAcknowledged = true
+        _state.update { it.copy(pendingLowRamGame = null) }
+        startGameLaunch(game)
+    }
+
+    fun cancelLowRamLaunch() {
+        _state.update { it.copy(pendingLowRamGame = null) }
+    }
+
+    private fun startGameLaunch(game: GameEntity) {
+        if (_state.value.runBusy) return
         viewModelScope.launch {
             // Layout de controles: el del perfil activo o el de por defecto del estilo.
             val launchSettings = runCatching { settingsRepository.settings.first() }.getOrNull()
@@ -737,6 +772,7 @@ class LibraryViewModel(
                     wineManager = app.container.wineManager,
                     xServerManager = app.container.xServerManager,
                     telemetry = app.container.telemetryController,
+                    deviceDetector = app.container.deviceDetector,
                 )
             }
         }

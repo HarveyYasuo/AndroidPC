@@ -67,8 +67,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -138,6 +144,27 @@ fun LauncherApp(container: AppContainer) {
         com.harvey.pcruntimeparaandroid.data.ads.AdsManager.setGameActive(gameActive)
     }
     val context = LocalContext.current
+    var lowMemoryExitAt by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val found = withContext(Dispatchers.IO) {
+                val prefs = context.getSharedPreferences("memory_notices", Context.MODE_PRIVATE)
+                val seenAt = prefs.getLong("low_memory_exit_seen_at", 0L)
+                val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                    ?: return@withContext null
+                val exits = runCatching {
+                    am.getHistoricalProcessExitReasons(context.packageName, 0, 5)
+                }.getOrNull().orEmpty()
+                val latest = exits
+                    .filter { it.reason == ApplicationExitInfo.REASON_LOW_MEMORY && it.timestamp > seenAt }
+                    .maxByOrNull { it.timestamp }
+                    ?: return@withContext null
+                prefs.edit().putLong("low_memory_exit_seen_at", latest.timestamp).apply()
+                latest.timestamp
+            }
+            if (found != null) lowMemoryExitAt = found
+        }
+    }
 
     // ViewModel de biblioteca (compartido para poder lanzar el Wine de prueba).
     val libraryViewModel: com.harvey.pcruntimeparaandroid.ui.library.LibraryViewModel =
@@ -300,6 +327,24 @@ fun LauncherApp(container: AppContainer) {
             onCancel = enginesViewModel::cancelRuntimeAuto,
             onDismiss = enginesViewModel::dismissRuntimeAuto,
             onRetry = enginesViewModel::configureRuntimeAutomatically,
+        )
+    }
+
+    lowMemoryExitAt?.let { exitAt ->
+        val stamp = java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.getDefault())
+            .format(java.util.Date(exitAt))
+        AlertDialog(
+            onDismissRequest = { lowMemoryExitAt = null },
+            title = { Text("La app se cerró por falta de memoria") },
+            text = {
+                Text(
+                    "Android cerró la sesión anterior el $stamp para liberar RAM. " +
+                        "Cierra otras apps y ten cuidado con juegos pesados en dispositivos de poca memoria.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { lowMemoryExitAt = null }) { Text("Entendido") }
+            },
         )
     }
 }

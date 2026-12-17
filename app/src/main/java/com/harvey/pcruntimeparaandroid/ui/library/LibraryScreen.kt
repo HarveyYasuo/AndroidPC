@@ -175,6 +175,30 @@ fun LibraryScreen(
         )
     }
 
+    state.pendingLowRamGame?.let { game ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = viewModel::cancelLowRamLaunch,
+            title = { Text("Memoria RAM baja") },
+            text = {
+                Text(
+                    "Este dispositivo tiene ~${"%.1f".format(state.lowRamDeviceGb)} GB de RAM. " +
+                        "Los juegos pesados como \"${game.name}\" pueden cerrarse por falta de memoria en Android. " +
+                        "Puedes continuar de todos modos.",
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = viewModel::confirmLowRamLaunch) {
+                    Text("Continuar")
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = viewModel::cancelLowRamLaunch) {
+                    Text("Cancelar")
+                }
+            },
+        )
+    }
+
     val runningSession = when {
         !state.runBusy -> null
         state.runTarget != null -> state.runTarget!!.name
