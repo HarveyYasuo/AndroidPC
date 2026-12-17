@@ -144,6 +144,11 @@ fun GameSessionScreen(
         runCatching { System.gc() }
     }
 
+    // El log completo está en disco; en memoria/UI solo las últimas líneas.
+    val recentLog = remember(log) {
+        if (log.size > MAX_LOG_LINES) log.takeLast(MAX_LOG_LINES) else log
+    }
+
     // Minimizada: sin vídeo ni controles, pero con la sesión y el inyector vivos.
     if (hidden) return
 
@@ -183,7 +188,7 @@ fun GameSessionScreen(
                     gles = glesRenderer,
                     cameraSensitivity = cameraSensitivity,
                 )
-            showLog -> LogPanel(log = log, message = message)
+            showLog -> LogPanel(log = recentLog, message = message)
             else -> StartingIndicator(message)
         }
 
@@ -336,6 +341,8 @@ fun GameSessionScreen(
         }
     }
 }
+
+private const val MAX_LOG_LINES = 500
 
 @Composable
 private fun LogPanel(log: List<String>, message: String?) {

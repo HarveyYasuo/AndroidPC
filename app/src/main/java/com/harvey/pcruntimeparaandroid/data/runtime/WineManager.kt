@@ -8,6 +8,10 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -57,7 +61,10 @@ class WineManager(
      * que, al no morir con la app, mantienen ocupado el display :0 y rompen el
      * siguiente arranque. Usa `/proc` para no depender de `pkill`.
      */
-    suspend fun killRuntimeLeftovers() {
+    suspend fun killRuntimeLeftovers() = killRuntimeLeftoversNow()
+
+    /** Versión no suspendida para invocarla desde callbacks de cierre. */
+    fun killRuntimeLeftoversNow() {
         // Se hace desde el propio proceso (no vía `sh` del invitado) porque a
         // targetSdk >= 29 no se puede execve() ningún binario de app_data_file.
         val myUid = android.os.Process.myUid()
@@ -126,8 +133,10 @@ class WineManager(
      *
      * El framebuffer se publica con `-fbdir /tmp/xdisplay` (host:
      * `runtime/tmp/xdisplay`) para leerlo por `mmap` sin pasar por el protocolo
-     * X. `-noreset` evita que el servidor se reinicie cuando wineserver cierra y
-     * `-ac`/`-nolisten tcp` restringen el acceso al propio contenedor.
+     * X. `-noreset` evita que el servidor se reinicie cuando wineserver cierra.
+     * `-listen tcp` habilita el acceso por loopback (`DISPLAY=127.0.0.1:0`) que
+     * necesita Wine en modo FAST, ya que sin PRoot libX11 no ve el socket
+     * Unix en `runtime/tmp/.X11-unix`; `-ac` permite la conexión sin auth.
      */
     fun xserverCommand(config: DisplayConfig): List<String> {
         val fbDir = File(resolver.runtimeDir, "tmp/xdisplay")
@@ -141,9 +150,9 @@ class WineManager(
             add("/usr/bin/setsid")
             add("/usr/bin/Xvfb")
             add(config.displayEnv)
+            add("-listen"); add("tcp")
             add("-ac")
             add("-noreset")
-            add("-nolisten"); add("tcp")
             add("-screen"); add("0"); add(config.screenSpec)
             add("-fbdir"); add("/tmp/xdisplay")
             add("-dpi"); add(config.dpi.toString())
@@ -491,27 +500,119 @@ class WineManager(
         val log = teeLog("wine-desktop", onLog)
         createPrefix(prefix, is64Bit = true, onLog = onLog)
         runCatching { ensureOverlays(prefix, onLog) }
-        if (startAudio()) log("[AUDIO] PulseAudio listo (AAudio)")
-        val desktop = displayConfig?.let { "${it.width}x${it.height}" } ?: "1280x720"
-        // Intento sin PRoot (más rápido): preflight `wine --version`. Si falla,
-        // se usa el camino clásico con PRoot.
-        val fast = fastPreflight(log)
-        val cmd = if (fast) {
-            val rootfs = resolver.rootfsDir.absolutePath
-            fastCommand(
-                listOf("$rootfs/opt/wine/bin/wine", "explorer", "/desktop=shell,$desktop"),
+        val audioReady = withContext(Dispatchers.IO) { startAudio() }
+        if (audioReady) log("[AUDIO] PulseAudio listo (AAudio)")
+        var desktopProcess: Process? = null
+        try {
+            val desktop = displayConfig?.let { "${it.width}x${it.height}" } ?: "1280x720"
+            // Intento sin PRoot (más rápido): preflight `wine --version`. Si falla,
+            // se usa el camino clásico con PRoot.
+            val fast = fastPreflight(log)
+            val env = if (fast) fastEnv(prefix, envFor(null).toMutableMap()) else envFor(null)
+            // Primer y único cliente inicial: una app GUI persistente (notepad)
+            // en segundo plano. Con X11 ya operativo crea una ventana visible y
+            // mantiene viva la sesión; `explorer /desktop` vacío terminaba
+            // dejando solo un escritorio negro.
+            val cmd = if (fast) {
+                val rootfs = resolver.rootfsDir.absolutePath
+                fastCommand(listOf("$rootfs/opt/wine/bin/wine", "notepad"))
+            } else {
+                prootBase(prefix, emptyList(), RuntimeResolver.WINLATOR_ROOT).apply {
+                    add(innerPathOf(r.box64!!))
+                    add(innerPathOf(r.wine64 ?: r.hangoverWine!!))
+                    add("explorer")
+                    add("/desktop=shell,$desktop")
+                }
+            }
+            log(
+                "[WINE] escritorio de prueba: $desktop" +
+                    if (fast) " (sin PRoot; sesión con notepad)" else " (PRoot)",
             )
-        } else {
-            prootBase(prefix, emptyList(), RuntimeResolver.WINLATOR_ROOT).apply {
-                add(innerPathOf(r.box64!!))
-                add(innerPathOf(r.wine64 ?: r.hangoverWine!!))
-                add("explorer")
-                add("/desktop=shell,$desktop")
+            if (!hasDisplaySocket(env)) {
+                log(
+                    "[WINE] abortando: no hay servidor X para DISPLAY=${env["DISPLAY"]}. " +
+                        "Sin pantalla, Wine relanza explorer.exe en bucle y agota la memoria.",
+                )
+                return -2
+            }
+            val proc = runCatching {
+                ProcessBuilder(cmd).apply {
+                    environment().clear()
+                    environment().putAll(env)
+                    redirectErrorStream(true)
+                    redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
+                }.start()
+            }.getOrElse { e ->
+                log("[WINE] no se pudo lanzar explorer: ${e.message}")
+                return 1
+            }
+            desktopProcess = proc
+            // Drenar la salida en un hilo daemon para no llenar/bloquear el pipe.
+            Thread {
+                runCatching {
+                    proc.inputStream.bufferedReader().useLines { lines ->
+                        lines.forEach { line -> if (line.isNotBlank()) log(line) }
+                    }
+                }
+            }.apply {
+                isDaemon = true
+                name = "wine-desktop-log"
+                start()
+            }
+            val startedAt = System.nanoTime()
+            var missingSinceNanos: Long? = null
+            while (currentCoroutineContext().isActive) {
+                val wineserverAlive = isProcessNamedAlive("wineserver")
+                val explorerAlive = isProcessNamedAlive("explorer.exe")
+                // Durante el arranque en frío el cliente lanzado sigue vivo
+                // mientras wineserver/services/explorer todavía se inicializan.
+                val launcherAlive = proc.isAlive
+                if (wineserverAlive || explorerAlive || launcherAlive) {
+                    missingSinceNanos = null
+                } else {
+                    // Margen de gracia (~1.5 s) por si wineserver/explorer aún
+                    // están arrancando tras lanzar el cliente.
+                    val now = System.nanoTime()
+                    val since = missingSinceNanos ?: now.also { missingSinceNanos = it }
+                    if (now - since >= 1_500_000_000L) {
+                        val elapsed = (now - startedAt) / 1_000_000
+                        log("[WINE] sesión terminada (wineserver/explorer.exe ausentes tras ${elapsed}ms)")
+                        return 1
+                    }
+                }
+                delay(500)
+            }
+            return 0
+        } finally {
+            // Al cancelar/salir desde la UI se detiene el audio y se eliminan
+            // todos los restos Wine/Xvfb sin depender de corrutinas canceladas.
+            withContext(NonCancellable + Dispatchers.IO) {
+                runCatching { desktopProcess?.takeIf { it.isAlive }?.destroy() }
+                stopAudio()
+                runCatching { killRuntimeLeftoversNow() }
             }
         }
-        log("[WINE] escritorio de prueba: $desktop" + if (fast) " (sin PRoot)" else " (PRoot)")
-        val env = if (fast) fastEnv(prefix, envFor(null).toMutableMap()) else envFor(null)
-        return runner.run(cmd, env, onLine = log)
+    }
+
+    /** ¿Sigue vivo algún proceso con [name] (comm en /proc) del mismo UID? */
+    private fun isProcessNamedAlive(name: String): Boolean {
+        val myUid = android.os.Process.myUid()
+        val myPid = android.os.Process.myPid()
+        return File("/proc").listFiles()?.any { p ->
+            val pid = p.name.toIntOrNull() ?: return@any false
+            if (pid == myPid) return@any false
+            val comm = runCatching { File(p, "comm").readText().trim() }.getOrNull() ?: return@any false
+            if (comm != name) return@any false
+            val uid = runCatching {
+                File(p, "status").readLines()
+                    .firstOrNull { it.startsWith("Uid:") }
+                    ?.split('\t', ' ')
+                    ?.filter { it.isNotBlank() }
+                    ?.getOrNull(1)
+                    ?.toIntOrNull()
+            }.getOrNull()
+            uid == myUid
+        } ?: false
     }
 
     // ------------------------------------------------------------------
@@ -573,23 +674,115 @@ class WineManager(
         base["WINELOADER"] = "$rootfs/opt/wine/bin/wine"
         base["WINESERVER"] = "$rootfs/opt/wine/bin/wineserver"
         base["HOME"] = "$rootfs/home/xuser"
+        // Sin PRoot libX11 busca el display en /tmp/.X11-unix (no en
+        // runtime/tmp/.X11-unix), así que se usa el TCP de Xvfb (-listen tcp)
+        // en loopback y sin Xauthority (-ac).
+        base["DISPLAY"] = "127.0.0.1:0"
+        base["XAUTHORITY"] = ""
+        // Fase 9.3: sin LANG, el glibc invitado llama a nl_langinfo(CODESET) y
+        // Bionic devuelve un nombre de día ("Saturday"); Wine lo interpreta
+        // como charset y aborta el boot del prefijo. C.UTF-8 existe en Bionic.
+        base["LANG"] = "C.UTF-8"
+        base["LC_ALL"] = "C.UTF-8"
+        // fontconfig compila la ruta /etc/fonts/fonts.conf, que en FAST no
+        // existe (el rootfs cuelga de app_data). Sin esto Wine no encuentra
+        // ninguna fuente y falla al crear el driver gráfico. Solo se define si
+        // el rootfs trae realmente la configuración.
+        resolver.fastFontConfigPath()?.let { base["FONTCONFIG_PATH"] = it }
+        resolver.fastFontConfigFile()?.let { base["FONTCONFIG_FILE"] = it }
         base["TMPDIR"] = tmp
+        // Fase 9.3: wineserver hardcodes /tmp/.wine-<uid> and Android has
+        // no /tmp; Box64 remaps guest /tmp paths to BOX64_TMPDIR.
+        runCatching { File(tmp).mkdirs() }
+        base["BOX64_TMPDIR"] = tmp
+        // En FAST no existe /prefix (montaje de PRoot): usar el prefijo real.
+        base["BOX64_CACHE"] = File(prefix, ".box64/cache").absolutePath
+        base["BOX64_TEMP_CACHE"] = File(prefix, ".box64/tmp").absolutePath
         base["TMP"] = tmp
         base["TEMP"] = tmp
         base["XDG_RUNTIME_DIR"] = tmp
         base["PATH"] = "$rootfs/opt/wine/bin:$rootfs/usr/local/bin:$rootfs/usr/bin:/system/bin:/system/xbin"
+        // LD_LIBRARY_PATH queda solo con librerías Bionic (nunca
+        // aarch64-linux-gnu glibc); las x86_64 del invitado van por Box64.
         base["LD_LIBRARY_PATH"] = fastLibs()
         base["BOX64_LD_LIBRARY_PATH"] =
-            "$rootfs/lib/x86_64-linux-gnu:$rootfs/usr/lib/x86_64-linux-gnu:$rootfs/opt/wine/lib/wine/x86_64-unix"
+            "${resolver.fastBox64LibraryPath()}:$rootfs/opt/wine/lib/wine/x86_64-unix"
         base["PULSE_SERVER"] = "unix:$tmp/.sound/PS0"
         base["MESA_SHADER_CACHE_PATH"] = resolver.shaderCacheHost.absolutePath
         base["DXVK_STATE_PATH"] = File(prefix, ".dxvk-state").absolutePath
-        base["ANDROID_SYSVSHM_SERVER"] = "$tmp/shm"
+        val shmDir = File(tmp, "shm")
+        runCatching { shmDir.mkdirs() }
+        base["ANDROID_SYSVSHM_SERVER"] = shmDir.absolutePath
+        base["BOX64_SYSVSHM_DIR"] = shmDir.absolutePath
         listOf(
             "PROOT_TMP_DIR", "PROOT_LOADER", "PROOT_LOADER_32",
             "PROOT_LNK_ALLOW", "PROOT_NO_SECCOMP", "PROOT_SHM",
         ).forEach { base.remove(it) }
+        // Fase 9.3: BOX64_MMAP32BIT=1 (que envFor pone para el camino PRoot)
+        // hace que explorer.exe reciba WM_CLOSE y salga a los ~25 s en FAST
+        // (verificado en diagnóstico aislado con/sin la variable). Fuera.
+        base.remove("BOX64_MMAP32BIT")
+        // Diagnóstico temporal de pantalla en FAST: registrar solo errores
+        // reales de winediag y x11drv (sin inundar con fixme/warn).
+        base["WINEDEBUG"] = "err+winediag,err+x11drv"
         return base
+    }
+
+    /**
+     * Fija el escritorio virtual `shell` con el tamaño de Xvfb para que
+     * services.exe cree el único explorer con esa geometría. Se ejecuta
+     * `wine reg add` en cada inicio de sesión FAST aunque exista el marcador
+     * `.wine-desktop`, porque ese arranque de Wine dispara wineserver,
+     * services.exe y explorer.exe para la espera en /proc.
+     */
+    private suspend fun ensureWineDesktopRegistry(
+        prefixName: String,
+        desktop: String,
+        env: Map<String, String>,
+        log: (String) -> Unit,
+    ) {
+        val prefixHost = resolver.prefixDir(prefixName)
+        val marker = File(prefixHost, ".wine-desktop")
+        val rootfs = resolver.rootfsDir.absolutePath
+        val code = runCatching {
+            runner.run(
+                fastCommand(
+                    listOf(
+                        "$rootfs/opt/wine/bin/wine", "reg", "add",
+                        "HKCU\\Software\\Wine\\Explorer\\Desktops",
+                        "/v", "shell", "/t", "REG_SZ", "/d", desktop, "/f",
+                    ),
+                ),
+                env,
+                timeoutMillis = 30_000,
+            ) { line -> if (line.isNotBlank()) log("[DESKTOP] $line") }
+        }.getOrElse { e ->
+            log("[DESKTOP] no se pudo fijar el tamaño: ${e.message}")
+            -1
+        }
+        if (code == 0) {
+            runCatching { marker.writeText(desktop) }
+        } else {
+            log("[DESKTOP] reg add devolvió $code; se continúa con el escritorio por defecto")
+        }
+    }
+
+    /**
+     * Comprueba que el socket X de `DISPLAY=:N` existe antes de lanzar Wine.
+     *
+     * El servidor X embebido vive en `runtime/tmp/.X11-unix`: PRoot monta ese
+     * directorio como `/tmp`, y en modo rápido Box64 lo usa como
+     * `BOX64_TMPDIR`. Si Xvfb no arrancó, Wine inicia su shell
+     * (`explorer.exe /desktop`) una y otra vez; en un móvil eso termina en
+     * OOM y reinicio. Mejor abortar con un mensaje claro.
+     */
+    private fun hasDisplaySocket(env: Map<String, String>): Boolean {
+        val display = env["DISPLAY"] ?: return true
+        if (!display.startsWith(":")) return true // servidor remoto/TCP
+        val number = display.removePrefix(":").substringBefore('.').toIntOrNull() ?: return true
+        val embedded = File(resolver.runtimeDir, "tmp/.X11-unix/X$number")
+        if (embedded.exists()) return true
+        return File("/tmp/.X11-unix/X$number").exists()
     }
 
     /** `libbox64bionic.so` (Bionic) → <invocación>, sin PRoot ni loader. */
@@ -997,24 +1190,6 @@ class WineManager(
         } else {
             "Z:\\game\\${exeHost.name}"
         }
-        val cmd = if (fast) {
-            val rootfs = resolver.rootfsDir.absolutePath
-            log("[FAST] lanzando sin PRoot")
-            fastCommand(
-                listOf(
-                    "$rootfs/opt/wine/bin/wine", "explorer", "/desktop=shell,$desktop", winPath,
-                ) + args,
-            )
-        } else {
-            prootBase(name, listOf(gameBind), RuntimeResolver.WINLATOR_ROOT).apply {
-                if (!useHangover && emulator != null) add(innerPathOf(emulator))
-                add(innerPathOf(loader))
-                add("explorer")
-                add("/desktop=shell,$desktop")
-                add(winPath)
-                addAll(args)
-            }
-        }
         // Si DXVK/VKD3D están instalados, forzar su uso (native) aunque el
         // perfil no lo especifique; si no, Wine carga wined3d builtin.
         val dxvkInstalled = runCatching { resolver.pick(RuntimeResolver.dxvkKind) }.getOrNull() != null
@@ -1036,6 +1211,31 @@ class WineManager(
             put("DISPLAY", ":0")
         }
         if (fast) fastEnv(name, env)
+        val cmd = if (fast) {
+            val rootfs = resolver.rootfsDir.absolutePath
+            // Evita el segundo explorer.exe en FAST: services.exe crea el
+            // escritorio principal y aquí se lanza directamente el ejecutable
+            // del juego para mantener la sesión.
+            ensureWineDesktopRegistry(name, desktop, env, log)
+            log("[FAST] lanzando sin PRoot (escritorio gestionado por services)")
+            fastCommand(listOf("$rootfs/opt/wine/bin/wine", winPath) + args)
+        } else {
+            prootBase(name, listOf(gameBind), RuntimeResolver.WINLATOR_ROOT).apply {
+                if (!useHangover && emulator != null) add(innerPathOf(emulator))
+                add(innerPathOf(loader))
+                add("explorer")
+                add("/desktop=shell,$desktop")
+                add(winPath)
+                addAll(args)
+            }
+        }
+        if (!hasDisplaySocket(env)) {
+            log(
+                "[WINE] abortando: no hay servidor X para DISPLAY=${env["DISPLAY"]}. " +
+                    "Sin pantalla, Wine relanza explorer.exe en bucle y agota la memoria.",
+            )
+            return -2
+        }
         return runner.run(cmd, env, timeoutMillis = -1, onLine = log)
     }
 
@@ -1179,7 +1379,11 @@ class WineManager(
         if (startAudio()) log("[AUDIO] PulseAudio listo (AAudio)") else log("[AUDIO] PulseAudio no arrancó")
 
         // 4) Ejecución
-        return runGame(prefixName, exeHost, args, profile, is64Bit, dllOverrides, displayConfig, onLog)
+        return try {
+            runGame(prefixName, exeHost, args, profile, is64Bit, dllOverrides, displayConfig, onLog)
+        } finally {
+            stopAudio()
+        }
     }
 
     // ------------------------------------------------------------------

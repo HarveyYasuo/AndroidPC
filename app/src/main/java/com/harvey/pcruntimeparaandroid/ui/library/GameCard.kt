@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,6 +32,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,10 +61,11 @@ fun GameCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .clip(shape)
             .background(CardBackground)
             .border(BorderStroke(1.2.dp, borderBrush), shape)
-            .clickable(onClick = onClick),
+            .clickable(role = Role.Button, onClick = onClick),
     ) {
         Box(
             modifier = Modifier
@@ -114,7 +118,11 @@ fun GameCard(
                         } else {
                             Icons.Filled.Wifi
                         },
-                        contentDescription = null,
+                        contentDescription = if (game.onlineStatus == OnlineStatus.BLOCKED) {
+                            "Sin conexión online"
+                        } else {
+                            "Disponible online"
+                        },
                         tint = color,
                         modifier = Modifier.size(12.dp),
                     )
@@ -160,9 +168,9 @@ fun GameCard(
                 )
                 Icon(
                     imageVector = Icons.Filled.PlayArrow,
-                    contentDescription = null,
+                    contentDescription = "Jugar a ${game.displayName}",
                     tint = NeonCyan.copy(alpha = 0.9f),
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.heightIn(min = 24.dp).size(24.dp),
                 )
             }
         }

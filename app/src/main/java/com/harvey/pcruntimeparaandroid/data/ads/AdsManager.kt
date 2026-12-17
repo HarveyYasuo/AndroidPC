@@ -56,6 +56,13 @@ object AdsManager {
         startedAt = System.currentTimeMillis()
         if (consentRequested) return
         consentRequested = true
+        // En builds de desarrollo no se muestra publicidad: el app-open
+        // interfiere con las pruebas en dispositivo (tapa la UI al abrir
+        // Ajustes, etc.). En release el flujo sigue igual.
+        if (BuildConfig.DEBUG) {
+            Log.i(TAG, "Anuncios desactivados en build DEBUG")
+            return
+        }
         // Interruptor de diagnóstico: permite probar la app sin que el anuncio
         // tape los diálogos.
         //   adb shell settings put global androidpc_ads_disabled 1

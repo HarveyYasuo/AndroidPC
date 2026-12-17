@@ -366,20 +366,45 @@ class LibraryViewModel(
             val displayConfig = xServerManager.autoDisplayConfig(
                 if (style == com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.BANDS) bandsAspect.value else null,
             )
-            val ready = withContext(Dispatchers.IO) { xServerManager.start(displayConfig) }
-            if (ready) {
+            try {
+                val ready = withContext(Dispatchers.IO) { xServerManager.start(displayConfig) }
+                if (!ready) {
+                    val reason = (xServerManager.state.value as? XServerState.Failed)?.message
+                        ?: "No se pudo iniciar el servidor gráfico"
+                    _state.update {
+                        it.copy(
+                            runLog = it.runLog + "[display] $reason",
+                            runMessage = reason,
+                            runBusy = false,
+                            runLabel = null,
+                        )
+                    }
+                    return@launch
+                }
                 val fb = xServerManager.framebufferFile(displayConfig).absolutePath
                 _state.update { it.copy(displayConfig = displayConfig, framebufferPath = fb) }
-            }
-            try {
-                val code = wineManager.runWineDesktop(displayConfig) { line ->
-                    _state.update { s -> s.copy(runLog = (s.runLog + line).takeLast(300)) }
+                try {
+                    val code = wineManager.runWineDesktop(displayConfig) { line ->
+                        _state.update { s -> s.copy(runLog = (s.runLog + line).takeLast(300)) }
+                    }
+                    _state.update { it.copy(runMessage = "Wine terminó (código $code)") }
+                } catch (e: Exception) {
+                    _state.update { it.copy(runMessage = e.message ?: "Error") }
                 }
-                _state.update { it.copy(runMessage = "Wine terminó (código $code)") }
-            } catch (e: Exception) {
-                _state.update { it.copy(runMessage = e.message ?: "Error") }
             } finally {
-                _state.update { it.copy(runBusy = false, runLabel = null) }
+                withContext(Dispatchers.IO) {
+                    runCatching { xServerManager.stop() }
+                    runCatching { wineManager.stopAudio() }
+                }
+                _state.update {
+                    it.copy(
+                        runBusy = false,
+                        runLabel = null,
+                        displayConfig = null,
+                        framebufferPath = null,
+                        sessionHidden = false,
+                    )
+                }
             }
         }
     }
@@ -464,28 +489,29 @@ class LibraryViewModel(
                     if (style == com.harvey.pcruntimeparaandroid.data.repo.ControlsStyle.BANDS) bandsAspect.value else null,
                 )
             }
-            val displayReady = withContext(Dispatchers.IO) { xServerManager.start(displayConfig) }
-            if (displayReady) {
-                val framebuffer = xServerManager.framebufferFile(displayConfig).absolutePath
-                _state.update {
-                    it.copy(displayConfig = displayConfig, framebufferPath = framebuffer)
-                }
-            } else {
-                val reason = (xServerManager.state.value as? XServerState.Failed)?.message
-                    ?: "No se pudo iniciar el servidor gráfico"
-                _state.update { s -> s.copy(runLog = s.runLog + "[display] $reason") }
-            }
-            // Fase 15 — telemetría de sesión (solo si el usuario la acepta).
-            val renderer = profile?.renderer
-            val started = telemetry.beginSession(
-                gameLabel = game.displayName,
-                renderer = renderer,
-                engineVersions = withContext(Dispatchers.IO) { engineSummary() },
-            )
             var exitCode: Int? = null
             var launchError: String? = null
             var lastFps = 0.0
+            var started = false
             try {
+                val displayReady = withContext(Dispatchers.IO) { xServerManager.start(displayConfig) }
+                if (displayReady) {
+                    val framebuffer = xServerManager.framebufferFile(displayConfig).absolutePath
+                    _state.update {
+                        it.copy(displayConfig = displayConfig, framebufferPath = framebuffer)
+                    }
+                } else {
+                    val reason = (xServerManager.state.value as? XServerState.Failed)?.message
+                        ?: "No se pudo iniciar el servidor gráfico"
+                    _state.update { s -> s.copy(runLog = s.runLog + "[display] $reason") }
+                }
+                // Fase 15 — telemetría de sesión (solo si el usuario la acepta).
+                val renderer = profile?.renderer
+                started = telemetry.beginSession(
+                    gameLabel = game.displayName,
+                    renderer = renderer,
+                    engineVersions = withContext(Dispatchers.IO) { engineSummary() },
+                )
                 val exe = gameScanner.exeForLaunch(game)
                 // Muestreador de RAM en paralelo mientras corre el juego.
                 val sampler = launch {
@@ -523,7 +549,10 @@ class LibraryViewModel(
                 launchError = e.message
                 _state.update { it.copy(runBusy = false, runMessage = "Error: ${e.message}") }
             } finally {
-                withContext(Dispatchers.IO) { xServerManager.stop() }
+                withContext(Dispatchers.IO) {
+                    runCatching { xServerManager.stop() }
+                    runCatching { wineManager.stopAudio() }
+                }
                 _state.update {
                     it.copy(displayConfig = null, framebufferPath = null, sessionHidden = false)
                 }

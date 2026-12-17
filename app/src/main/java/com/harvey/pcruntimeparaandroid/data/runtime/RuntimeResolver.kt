@@ -396,6 +396,26 @@ class RuntimeResolver(
         return path == root || path.startsWith(root + File.separator)
     }
 
+    /**
+     * Rutas de librerías x86_64 del rootfs para `BOX64_LD_LIBRARY_PATH` en modo
+     * FAST (sin PRoot). No incluye `aarch64-linux-gnu`: las librerías glibc
+     * arm64 nunca deben entrar en el `LD_LIBRARY_PATH` del proceso Bionic.
+     */
+    fun fastBox64LibraryPath(): String = listOf(
+        File(rootfsDir, "usr/lib/x86_64-linux-gnu"),
+        File(rootfsDir, "lib/x86_64-linux-gnu"),
+        File(rootfsDir, "usr/lib"),
+        File(rootfsDir, "lib"),
+    ).joinToString(":") { it.absolutePath }
+
+    /** Directorio fontconfig del rootfs para FAST, solo si existe. */
+    fun fastFontConfigPath(): String? =
+        File(rootfsDir, "etc/fonts").takeIf { it.isDirectory }?.absolutePath
+
+    /** Fichero fonts.conf del rootfs para FAST, solo si existe. */
+    fun fastFontConfigFile(): String? =
+        File(rootfsDir, "etc/fonts/fonts.conf").takeIf { it.isFile }?.absolutePath
+
     private suspend fun installedVersions(): List<EngineVersionEntity> =
         engineRepository.observeInstalled().first()
 

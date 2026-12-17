@@ -32,6 +32,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -126,12 +127,16 @@ fun TgTopBar(
                 value = query,
                 onValueChange = onQueryChange,
                 singleLine = true,
-                textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 18.sp),
+                textStyle = MaterialTheme.typography.titleMedium.copy(color = Color.White),
                 cursorBrush = SolidColor(TgColors.Accent),
                 modifier = Modifier.weight(1f),
                 decorationBox = { inner ->
                     if (query.isEmpty()) {
-                        Text("Buscar juegos…", color = TgColors.Secondary, fontSize = 18.sp)
+                        Text(
+                            text = "Buscar juegos…",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TgColors.Secondary,
+                        )
                     }
                     inner()
                 },
@@ -139,9 +144,8 @@ fun TgTopBar(
         } else {
             Text(
                 text = title,
+                style = MaterialTheme.typography.titleLarge,
                 color = Color.White,
-                fontWeight = FontWeight.Bold,
-                fontSize = 22.sp,
                 modifier = Modifier.weight(1f),
             )
         }

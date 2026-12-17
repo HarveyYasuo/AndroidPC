@@ -32,7 +32,8 @@ import com.harvey.pcruntimeparaandroid.data.update.AppUpdater
  */
 class AppContainer(context: Context) {
 
-    private val database = AppDatabase.getInstance(context)
+    /** Room se abre bajo demanda (lazy) para no bloquear el hilo principal en Application.onCreate. */
+    private val database by lazy { AppDatabase.getInstance(context) }
 
     val gameRepository: GameRepository by lazy {
         GameRepository(database.gameDao(), database.gameProfileDao(), database.controlProfileDao())

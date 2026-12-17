@@ -41,20 +41,38 @@ private val DarkColorScheme = darkColorScheme(
     outline = TgColors.Divider,
 )
 
+/** Esquema claro con la misma identidad azul de Telegram. */
 private val LightColorScheme = lightColorScheme(
-    primary = Purple40,
-    secondary = PurpleGrey40,
-    tertiary = Pink40
-
-    /* Other default colors to override
-    background = Color(0xFFFFFBFE),
-    surface = Color(0xFFFFFBFE),
+    primary = Color(0xFF0B72C4),
     onPrimary = Color.White,
+    secondary = Color(0xFF0B72C4),
     onSecondary = Color.White,
+    tertiary = Color(0xFF0B72C4),
     onTertiary = Color.White,
-    onBackground = Color(0xFF1C1B1F),
-    onSurface = Color(0xFF1C1B1F),
-    */
+    background = Color(0xFFF5F7FA),
+    onBackground = Color(0xFF131F2D),
+    surface = Color.White,
+    onSurface = Color(0xFF131F2D),
+    surfaceVariant = Color(0xFFE7EEF5),
+    onSurfaceVariant = Color(0xFF5B6B7C),
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = Color(0xFFF0F4F8),
+    surfaceContainer = Color(0xFFF5F7FA),
+    surfaceContainerHigh = Color(0xFFE7EEF5),
+    surfaceContainerHighest = Color(0xFFDCE5EE),
+    surfaceTint = Color(0xFF2EADFF),
+    primaryContainer = Color(0xFFD6ECFF),
+    onPrimaryContainer = Color(0xFF063A63),
+    secondaryContainer = Color(0xFFD6ECFF),
+    onSecondaryContainer = Color(0xFF063A63),
+    tertiaryContainer = Color(0xFFE3F0FA),
+    onTertiaryContainer = Color(0xFF0B72C4),
+    error = Color(0xFFBA1A1A),
+    onError = Color.White,
+    errorContainer = Color(0xFFFFDAD6),
+    onErrorContainer = Color(0xFF410002),
+    outline = Color(0xFFC5D0DB),
+    outlineVariant = Color(0xFFDCE5EE),
 )
 
 @Composable

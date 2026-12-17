@@ -39,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Insights
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.filled.Shop
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -245,8 +247,13 @@ fun LauncherApp(container: AppContainer) {
                 }
                 tab == TgTab.JUEGOS -> JuegosTab(
                     games = libraryState.games,
+                    query = libraryState.query,
                     isScanning = libraryState.isScanning,
                     runtimeReady = ready,
+                    runtimeDownloading = runtimeAuto?.let { auto ->
+                        auto.total > 0 && !auto.isDone && !auto.failed && !auto.unsupported
+                    } == true,
+                    runtimeStep = runtimeAuto?.current,
                     onConfigureRuntime = { enginesViewModel.configureRuntimeAutomatically() },
                     onManageFiles = { filesOpen = true },
                     onLaunch = { game ->
@@ -478,12 +485,66 @@ private fun MenuRow(
     )
 }
 
+/** Botón de estado del runtime: descargando / listo / preparar. */
+@Composable
+private fun RuntimeActionButton(
+    ready: Boolean,
+    downloading: Boolean,
+    onClick: () -> Unit,
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = !downloading,
+        modifier = Modifier.heightIn(min = 48.dp),
+        shape = RoundedCornerShape(50),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            horizontal = 12.dp,
+            vertical = 8.dp,
+        ),
+    ) {
+        when {
+            downloading -> {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = TgColors.Accent,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Descargando…", style = MaterialTheme.typography.labelSmall)
+            }
+            ready -> {
+                Icon(
+                    imageVector = Icons.Filled.CheckCircle,
+                    contentDescription = null,
+                    tint = Color(0xFF4ADE80),
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Listo", style = MaterialTheme.typography.labelSmall)
+            }
+            else -> {
+                Icon(
+                    imageVector = Icons.Filled.Memory,
+                    contentDescription = null,
+                    tint = TgColors.Accent,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Runtime", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
 /** Pestaña Juegos: accesos de importación + tarjetas de los juegos detectados. */
 @Composable
 private fun JuegosTab(
     games: List<com.harvey.pcruntimeparaandroid.data.db.GameEntity>,
+    query: String,
     isScanning: Boolean,
     runtimeReady: Boolean,
+    runtimeDownloading: Boolean,
+    runtimeStep: String?,
     onConfigureRuntime: () -> Unit,
     onManageFiles: () -> Unit,
     onLaunch: (com.harvey.pcruntimeparaandroid.data.db.GameEntity) -> Unit,
@@ -495,53 +556,150 @@ private fun JuegosTab(
         uri?.let { filesViewModel.import(it) }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        // Aviso para descargar el runtime: mismo atajo que el icono superior.
-        if (!runtimeReady) {
-            RuntimeMissingBanner(onDownload = onConfigureRuntime)
+    val trimmedQuery = query.trim()
+    val visibleGames = remember(games, trimmedQuery) {
+        if (trimmedQuery.isEmpty()) {
+            games
+        } else {
+            games.filter { it.displayName.contains(trimmedQuery, ignoreCase = true) }
         }
-        Row(
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        // Cabecera agrupada: título, estado del runtime y acciones principales.
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = TgColors.TopBar,
         ) {
-            androidx.compose.material3.Button(
-                onClick = { showWarning = true },
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Importar")
-            }
-            androidx.compose.material3.OutlinedButton(
-                onClick = onManageFiles,
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Gestionar")
+            Column(Modifier.padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "Juegos",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = Color.White,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = when {
+                                runtimeReady -> "Listo para jugar"
+                                runtimeDownloading ->
+                                    runtimeStep?.takeIf { it.isNotBlank() } ?: "Descargando runtime…"
+                                else -> "Prepara el runtime para empezar"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = when {
+                                runtimeReady -> Color(0xFF4ADE80)
+                                runtimeDownloading -> TgColors.Accent
+                                else -> TgColors.Secondary
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    RuntimeActionButton(
+                        ready = runtimeReady,
+                        downloading = runtimeDownloading,
+                        onClick = onConfigureRuntime,
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    androidx.compose.material3.Button(
+                        onClick = { showWarning = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Importar")
+                    }
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = onManageFiles,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Gestionar")
+                    }
+                }
             }
         }
-        if (isScanning) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
+        // Aviso para descargar el runtime: mismo atajo que el icono superior.
+        if (!runtimeReady && !runtimeDownloading) {
+            RuntimeMissingBanner(onDownload = onConfigureRuntime)
         }
-        if (games.isEmpty()) {
-            TgEmptyState(
-                title = if (isScanning) "Buscando juegos…" else "No hay juegos",
+        if (isScanning && games.isNotEmpty()) {
+            LinearProgressIndicator(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+            )
+        }
+        when {
+            isScanning && games.isEmpty() -> Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    modifier = Modifier.padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircularProgressIndicator()
+                    Text(
+                        text = "Buscando juegos…",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        text = "Revisando el almacenamiento y las carpetas importadas.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+            games.isEmpty() -> TgEmptyState(
+                title = "No hay juegos",
                 subtitle = "Importa una carpeta con el .exe de tu juego y aparecerá aquí.",
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
-        } else {
-            androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+            visibleGames.isEmpty() -> TgEmptyState(
+                title = "Sin resultados",
+                subtitle = "Ningún juego coincide con «$trimmedQuery».",
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+            else -> androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
                 columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
                 modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    start = 12.dp,
+                    end = 12.dp,
+                    top = 4.dp,
+                    bottom = 12.dp,
+                ),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 items(
-                    items = games,
+                    items = visibleGames,
                     key = { it.id },
                 ) { game ->
                     com.harvey.pcruntimeparaandroid.ui.library.GameCard(
@@ -557,7 +715,7 @@ private fun JuegosTab(
                     it,
                     style = MaterialTheme.typography.bodySmall,
                     color = TgColors.Secondary,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 )
             }
         }

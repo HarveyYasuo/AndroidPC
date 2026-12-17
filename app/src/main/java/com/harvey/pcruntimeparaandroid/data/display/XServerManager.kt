@@ -8,6 +8,7 @@ import com.harvey.pcruntimeparaandroid.data.runtime.WineManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,6 +18,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.net.InetSocketAddress
+import java.net.Socket
 
 /**
  * Arranca y detiene el servidor X embebido.
@@ -47,6 +50,7 @@ class XServerManager(
     val state: StateFlow<XServerState> = _state.asStateFlow()
 
     private var process: Process? = null
+    private var logJob: Job? = null
     private var currentConfig: DisplayConfig = DisplayConfig()
 
     val config: DisplayConfig get() = currentConfig
@@ -102,6 +106,8 @@ class XServerManager(
 
         // Mata Xvfb/wineserver huérfanos que mantienen el display :0 ocupado.
         runCatching { wineManager.killRuntimeLeftovers() }
+        // Limpia segmentos SysV SHM emulados de sesiones anteriores.
+        clearShmDir()
 
         val fbDir = xdisplayDir()
         fbDir.mkdirs()
@@ -124,13 +130,19 @@ class XServerManager(
             return false
         }
         process = launched
-        scope.launch { pumpLogs(launched) }
+        logJob?.cancel()
+        logJob = scope.launch { pumpLogs(launched) }
         watchExit(launched)
 
         val ready = awaitReady(config)
         return if (ready) {
             val fb = framebufferFile(config)
-            Log.i(TAG, "Xvfb listo · fb=${fb.absolutePath} len=${fb.length()} socket=${socketFile(config).absolutePath}")
+            Log.i(
+                TAG,
+                "Xvfb listo · fb=${fb.absolutePath} len=${fb.length()} " +
+                    "socket=${socketFile(config).absolutePath} " +
+                    "tcp=127.0.0.1:${6000 + config.displayNumber}",
+            )
             _state.value = XServerState.Running(config)
             true
         } else {
@@ -159,7 +171,9 @@ class XServerManager(
             while (isActive) {
                 val alive = process?.isAlive == true
                 if (!alive) return@withTimeoutOrNull false
-                if (socket.exists() && fb.isFile && fb.length() >= config.frameBytes) {
+                if (socket.exists() && fb.isFile && fb.length() >= config.frameBytes &&
+                    isTcpDisplayOpen(config)
+                ) {
                     // Margen mínimo para que Xvfb rellene el primer frame útil.
                     delay(150)
                     return@withTimeoutOrNull true
@@ -169,22 +183,44 @@ class XServerManager(
             false
         } ?: false
 
-    /** Detiene el servidor X (idempotente). */
+    /**
+     * Comprueba que Xvfb acepta conexiones TCP en `127.0.0.1:(6000+N)`.
+     * Es lo que necesita Wine en modo FAST con `DISPLAY=127.0.0.1:N`; si el
+     * puerto no escucha, Wine caería a nulldrv y el framebuffer quedaría negro.
+     */
+    private fun isTcpDisplayOpen(config: DisplayConfig): Boolean = runCatching {
+        val port = 6000 + config.displayNumber
+        Socket().use { s ->
+            s.connect(InetSocketAddress("127.0.0.1", port), 250)
+            true
+        }
+    }.getOrDefault(false)
+
+    /** Detiene el servidor X (idempotente) y limpia Xvfb/Wine huérfanos. */
     fun stop() {
         val current = process
         process = null
+        logJob?.cancel()
+        logJob = null
         Log.i(TAG, "stop() desde ${caller()}")
         if (current != null) {
             val cfg = currentConfig
-            scope.launch {
-                runCatching { current.destroy() }
-                delay(500)
-                if (current.isAlive) runCatching { current.destroyForcibly() }
-                runCatching { socketFile(cfg).delete() }
-                runCatching { lockFile(cfg).delete() }
-            }
+            // El wrapper de PRoot no siempre propaga SIGTERM a Xvfb (que vive
+            // en su propia sesión), así que se fuerza y se barren restos.
+            runCatching { current.destroyForcibly() }
+            runCatching { wineManager.killRuntimeLeftoversNow() }
+            runCatching { socketFile(cfg).delete() }
+            runCatching { lockFile(cfg).delete() }
         }
+        clearShmDir()
         if (_state.value !is XServerState.Failed) _state.value = XServerState.Stopped
+    }
+
+    /** Vacía los segmentos SysV SHM emulados para no dejar archivos huérfanos. */
+    private fun clearShmDir() {
+        val dir = File(resolver.runtimeDir, "tmp/shm")
+        runCatching { dir.listFiles()?.forEach { it.deleteRecursively() } }
+        runCatching { dir.mkdirs() }
     }
 
     private fun pumpLogs(proc: Process) {

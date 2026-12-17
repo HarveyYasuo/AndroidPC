@@ -17,7 +17,9 @@ class PCLauncherApplication : Application(), ComponentCallbacks2 {
     override fun onCreate() {
         super.onCreate()
         configureImageLoader()
-        container.preloader.start()
+        // container.preloader.start() ya se invoca desde HomeViewModel al entrar
+        // a Biblioteca; no hace falta dispararlo en el arranque en frío del
+        // Application (ahorra ~2 s en el hilo principal).
     }
 
     /**

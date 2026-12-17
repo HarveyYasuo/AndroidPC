@@ -263,8 +263,12 @@ class X11Input(
         val i = ins ?: return false
         return synchronized(lock) {
             try {
-                var win = gameWindow
-                if (win == 0) win = topmostChild(o, i)
+                // Reevaluar siempre la ventana hija más grande: al conectar
+                // pueden existir solo ventanas auxiliares y la ventana real
+                // (juego/Notepad) aparece después.
+                val largest = topmostChild(o, i)
+                val prevWin = gameWindow
+                val win = if (largest != 0) largest else gameWindow
                 if (win != 0) {
                     gameWindow = win
                     o.write(
@@ -278,10 +282,13 @@ class X11Input(
                     )
                     o.flush()
                 }
-                if (!didInitialWarp && screenW > 0 && screenH > 0) {
+                // Centrar el puntero también cuando aparece la ventana real
+                // (antes pudo existir solo una auxiliar al conectar).
+                if ((!didInitialWarp || (win != 0 && win != prevWin)) && screenW > 0 && screenH > 0) {
                     didInitialWarp = true
-                    cursorX = screenW / 2
-                    cursorY = screenH / 2
+                    val g = windowGeometry(o, i, win)
+                    cursorX = if (g != null) g[0] + g[2] / 2 else screenW / 2
+                    cursorY = if (g != null) g[1] + g[3] / 2 else screenH / 2
                     warp(o, cursorX, cursorY)
                     Log.i(
                         TAG,
@@ -386,7 +393,38 @@ class X11Input(
         }
     }
 
-    /** QueryTree(root) -> última hija (la ventana más reciente = escritorio Wine). */
+    /** Geometría x,y,w,h de una ventana (XGetGeometry), o null si falla. */
+    private fun windowGeometry(o: OutputStream, i: InputStream, win: Int): IntArray? {
+        if (win == 0) return null
+        return try {
+            o.write(
+                ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    put(14)              // XGetGeometry
+                    put(0)
+                    putShort(2)
+                    putInt(win)
+                }.array()
+            )
+            o.flush()
+            val rep = readExact(i, 32)
+            if ((rep[0].toInt() and 0xff) != 1) return null
+            intArrayOf(
+                ByteBuffer.wrap(rep, 12, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt(),
+                ByteBuffer.wrap(rep, 14, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt(),
+                u16(rep, 16),
+                u16(rep, 18),
+            )
+        } catch (e: IOException) {
+            onBroken(e)
+            null
+        }
+    }
+
+    /**
+     * QueryTree(root): elige la ventana hija con mayor área (la app/escritorio
+     * visible). La última hija suele ser una ventana auxiliar de 1×1 que no
+     * debe recibir el foco de teclado ni centrar el puntero.
+     */
     private fun topmostChild(o: OutputStream, i: InputStream): Int {
         o.write(
             ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
@@ -402,8 +440,19 @@ class X11Input(
         val count = u16(rep, 16)
         if (count <= 0) return 0
         val children = readExact(i, count * 4)
-        return ByteBuffer.wrap(children).order(ByteOrder.LITTLE_ENDIAN)
-            .getInt((count - 1) * 4)
+        val buf = ByteBuffer.wrap(children).order(ByteOrder.LITTLE_ENDIAN)
+        var best = 0
+        var bestArea = -1
+        for (idx in 0 until count) {
+            val win = buf.getInt(idx * 4)
+            val g = windowGeometry(o, i, win) ?: continue
+            val area = g[2] * g[3]
+            if (area > bestArea) {
+                bestArea = area
+                best = win
+            }
+        }
+        return if (best != 0) best else buf.getInt((count - 1) * 4)
     }
 
     private fun warp(o: OutputStream, x: Int, y: Int) {

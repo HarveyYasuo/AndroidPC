@@ -5,6 +5,8 @@ import android.util.AtomicFile
 import android.util.Log
 import com.harvey.pcruntimeparaandroid.data.runtime.RuntimeResolver
 import java.io.File
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 
 /**
  * Servidor de audio para Wine en Android.
@@ -22,6 +24,8 @@ class PulseAudioManager(
 ) {
     @Volatile
     private var process: Process? = null
+
+    private val lock = ReentrantLock()
 
     private val workDir: File get() = File(context.filesDir, "pulseaudio").apply { mkdirs() }
 
@@ -53,77 +57,129 @@ class PulseAudioManager(
     }
 
     /** Arranca PulseAudio (idempotente). Devuelve true si el socket está listo. */
-    @Synchronized
     fun start(): Boolean {
         if (isRunning()) return true
-        stop()
-
-        val modulesDir = File(workDir, "modules")
-        if (!ensureModules(modulesDir)) {
-            Log.w(TAG, "no se pudieron extraer los módulos de PulseAudio")
-            return false
-        }
-        runCatching { socketHost.parentFile?.mkdirs() }
-        runCatching { socketHost.delete() }
-
-        val conf = File(workDir, "default.pa")
-        conf.writeText(
-            buildString {
-                appendLine(
-                    "load-module module-native-protocol-unix auth-anonymous=1 " +
-                        "auth-cookie-enabled=0 socket=\"${socketHost.absolutePath}\""
-                )
-                appendLine("load-module module-aaudio-sink volume=1.0 performance_mode=0")
-                appendLine("set-default-sink AAudioSink")
-            }
-        )
-
-        val native = context.applicationInfo.nativeLibraryDir
-        val cmd = listOf(
-            "$native/libpulseaudio.so",
-            "--system=false", "--disable-shm=true", "--fail=false",
-            "-n", "--file=${conf.absolutePath}", "--daemonize=false",
-            "--use-pid-file=false", "--exit-idle-time=-1",
-        )
-        return runCatching {
-            val pb = ProcessBuilder(cmd)
-            pb.directory(workDir)
-            pb.redirectErrorStream(true)
-            pb.environment().apply {
-                put("LD_LIBRARY_PATH", "/system/lib64:$native:${modulesDir.absolutePath}")
-                put("HOME", workDir.absolutePath)
-                put("TMPDIR", resolver.runtimeDir.resolve("tmp").absolutePath)
-            }
-            val p = pb.start()
-            process = p
-            // Hilo para vaciar la salida (evita bloquear el pipe de PA).
-            Thread({
-                runCatching { p.inputStream.bufferedReader().forEachLine { Log.i(TAG, it) } }
-            }, "pulseaudio-log").start()
-
-            var waited = 0
-            while (waited < 8000 && !socketHost.exists() && p.isAlive) {
-                Thread.sleep(100); waited += 100
-            }
-            val ok = socketHost.exists()
-            Log.i(TAG, "PulseAudio ${if (ok) "listo" else "no creó el socket"} (${socketHost.absolutePath})")
-            ok
-        }.getOrElse {
-            Log.w(TAG, "no se pudo arrancar PulseAudio: $it")
+        val acquired = try {
+            lock.tryLock(START_LOCK_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
             false
+        }
+        if (!acquired) {
+            Log.w(TAG, "start(): otro arranque en curso")
+            return isRunning()
+        }
+        try {
+            if (isRunning()) return true
+            stopLocked()
+
+            val modulesDir = File(workDir, "modules")
+            if (!ensureModules(modulesDir)) {
+                Log.w(TAG, "no se pudieron extraer los módulos de PulseAudio")
+                return false
+            }
+            runCatching { socketHost.parentFile?.mkdirs() }
+            runCatching { socketHost.delete() }
+
+            val conf = File(workDir, "default.pa")
+            conf.writeText(
+                buildString {
+                    appendLine(
+                        "load-module module-native-protocol-unix auth-anonymous=1 " +
+                            "auth-cookie-enabled=0 socket=\"${socketHost.absolutePath}\""
+                    )
+                    appendLine("load-module module-aaudio-sink volume=1.0 performance_mode=0")
+                    appendLine("set-default-sink AAudioSink")
+                }
+            )
+
+            val native = context.applicationInfo.nativeLibraryDir
+            val cmd = listOf(
+                "$native/libpulseaudio.so",
+                "--system=false", "--disable-shm=true", "--fail=false",
+                "-n", "--file=${conf.absolutePath}", "--daemonize=false",
+                "--use-pid-file=false", "--exit-idle-time=-1",
+            )
+            return runCatching {
+                val pb = ProcessBuilder(cmd)
+                pb.directory(workDir)
+                pb.redirectErrorStream(true)
+                pb.environment().apply {
+                    put("LD_LIBRARY_PATH", "/system/lib64:$native:${modulesDir.absolutePath}")
+                    put("HOME", workDir.absolutePath)
+                    put("TMPDIR", resolver.runtimeDir.resolve("tmp").absolutePath)
+                }
+                val p = pb.start()
+                process = p
+                // Hilo para vaciar la salida (evita bloquear el pipe de PA).
+                Thread({
+                    runCatching { p.inputStream.bufferedReader().forEachLine { Log.i(TAG, it) } }
+                }, "pulseaudio-log").start()
+
+                var waited = 0
+                while (waited < START_WAIT_TIMEOUT_MS && !socketHost.exists() && p.isAlive) {
+                    // Espera con timeout: no retiene el lock durante 8 s de sleep
+                    // y stop() puede cancelar la espera destruyendo el proceso.
+                    if (p.waitFor(100, TimeUnit.MILLISECONDS)) break
+                    waited += 100
+                }
+                val ok = socketHost.exists()
+                Log.i(TAG, "PulseAudio ${if (ok) "listo" else "no creó el socket"} (${socketHost.absolutePath})")
+                ok
+            }.getOrElse {
+                Log.w(TAG, "no se pudo arrancar PulseAudio: $it")
+                false
+            }
+        } finally {
+            lock.unlock()
         }
     }
 
-    @Synchronized
     fun stop() {
-        runCatching { process?.destroy() }
+        val acquired = try {
+            lock.tryLock(STOP_LOCK_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (acquired) {
+            try {
+                stopLocked()
+            } finally {
+                lock.unlock()
+            }
+        } else {
+            // start() sigue esperando el socket: matar el proceso hace que salga
+            // de su bucle sin esperar a que termine el timeout completo.
+            val current = process
+            process = null
+            killProcess(current)
+        }
+    }
+
+    private fun stopLocked() {
+        val current = process
         process = null
+        killProcess(current)
+    }
+
+    /** SIGTERM y, si PulseAudio no sale en breve, SIGKILL para no dejar huérfanos. */
+    private fun killProcess(current: Process?) {
+        if (current == null) return
+        runCatching { current.destroy() }
+        val exited = runCatching {
+            current.waitFor(300, TimeUnit.MILLISECONDS)
+        }.getOrDefault(!current.isAlive)
+        if (!exited) runCatching { current.destroyForcibly() }
     }
 
     fun isRunning(): Boolean = process?.isAlive == true && socketHost.exists()
 
     companion object {
         private const val TAG = "PulseAudio"
+        private const val START_WAIT_TIMEOUT_MS = 8000
+        private const val START_LOCK_TIMEOUT_MS = 500L
+        private const val STOP_LOCK_TIMEOUT_MS = 250L
         /** Ruta del socket tal como la ve el invitado. */
         const val GUEST_SOCKET = "/tmp/.sound/PS0"
     }
