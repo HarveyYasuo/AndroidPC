@@ -44,6 +44,9 @@ class WineManager(
     /** Servidor PulseAudio (AAudio) para el audio de Wine en Android. */
     private val pulseAudio = PulseAudioManager(resolver.context, resolver)
     private val syswow64Mutex = Mutex()
+    private val gpuRouter by lazy {
+        GpuRouter(resolver.context, resolver.rootfsDir, resolver.rootfsMarkerFile())
+    }
 
     /** Arranca el servidor de audio (idempotente). */
     fun startAudio(): Boolean = runCatching { pulseAudio.start() }.getOrDefault(false)
@@ -517,6 +520,7 @@ class WineManager(
         val r = resolvedOrThrow()
         val prefix = "winlator"
         val log = teeLog("wine-desktop", onLog)
+        log(gpuRouter.resolve("wine-desktop").summary())
         createPrefix(prefix, is64Bit = true, onLog = onLog)
         runCatching { ensureOverlays(prefix, onLog) }
         val audioReady = withContext(Dispatchers.IO) { startAudio() }
@@ -683,7 +687,11 @@ class WineManager(
     }
 
     /** Entorno para Wine sin PRoot: todas las rutas son las reales del host. */
-    private fun fastEnv(prefixName: String, base: MutableMap<String, String>): MutableMap<String, String> {
+    private fun fastEnv(
+        prefixName: String,
+        base: MutableMap<String, String>,
+        profile: GameProfileEntity? = null,
+    ): MutableMap<String, String> {
         val rootfs = resolver.rootfsDir.absolutePath
         val tmp = File(resolver.runtimeDir, "tmp").absolutePath
         val prefix = resolver.prefixDir(prefixName).absolutePath
@@ -729,6 +737,8 @@ class WineManager(
         base["PULSE_SERVER"] = "unix:$tmp/.sound/PS0"
         base["MESA_SHADER_CACHE_PATH"] = resolver.shaderCacheHost.absolutePath
         base["DXVK_STATE_PATH"] = File(prefix, ".dxvk-state").absolutePath
+        // Mismo enrutamiento GPU que envFor(), con rutas reales del host.
+        applyGpuRouting(base, profile, hostPaths = true)
         // En FAST no existe /engines ni la raíz / del rootfs: traducir los
         // ICDs de Vulkan a rutas reales del host y, si su library_path apunta
         // a una ruta de PRoot (/engines/... o /usr/...), generar un JSON
@@ -799,13 +809,15 @@ class WineManager(
     }
 
     private fun fastTranslateVulkanIcds(tmp: String, base: MutableMap<String, String>) {
-        val raw = base["VK_ICD_FILENAMES"] ?: return
-        if (raw.isBlank()) return
-        val translated = raw.split(':')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .joinToString(":") { fastTranslateIcdJson(it, tmp) }
-        base["VK_ICD_FILENAMES"] = translated
+        for (key in listOf(GpuRouter.VK_ICD_FILENAMES, GpuRouter.VK_DRIVER_FILES)) {
+            val raw = base[key] ?: continue
+            if (raw.isBlank()) continue
+            val translated = raw.split(':')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString(":") { fastTranslateIcdJson(it, tmp) }
+            base[key] = translated
+        }
     }
 
     /**
@@ -1306,7 +1318,11 @@ class WineManager(
             // Display por defecto para salida gráfica a servidores X externos
             put("DISPLAY", ":0")
         }
-        if (fast) fastEnv(name, env)
+        // Reafirma el enrutamiento tras rendererEnv() para que el ICD elegido
+        // (o el override manual) no quede pisado por una sola variable.
+        val gpuRoute = applyGpuRouting(env, profile, hostPaths = false)
+        if (fast) fastEnv(name, env, profile)
+        log(gpuRoute.summary())
         val cmd = if (fast) {
             val rootfs = resolver.rootfsDir.absolutePath
             // Evita el segundo explorer.exe en FAST: services.exe crea el
@@ -1337,7 +1353,11 @@ class WineManager(
             )
             return -2
         }
-        return runner.run(cmd, env, timeoutMillis = -1, onLine = log)
+        val exitCode = runner.run(cmd, env, timeoutMillis = -1, onLine = log)
+        if (gpuRoute.hardwareIcd && !gpuRoute.manualOverride && exitCode != 0) {
+            gpuRouter.recordFailure(profile?.gameId ?: exeHost.name, gpuRoute.icdGuestPath)
+        }
+        return exitCode
     }
 
     /**
@@ -1359,6 +1379,7 @@ class WineManager(
         log("[RUNTIME] wine        = ${(r.wine64 ?: r.hangoverWine)?.absolutePath ?: "MISSING"}")
         log("[RUNTIME] WINEPREFIX  = ${RuntimeResolver.WINLATOR_PREFIX}")
         log("[RUNTIME] HOME        = ${RuntimeResolver.WINLATOR_HOME}")
+        log(gpuRouter.resolve("wine-test").summary())
         r.box64?.let { log(describeBinary("box64", it)) } ?: log("[BOX64] MISSING")
         (r.wine64 ?: r.hangoverWine)?.let { log(describeBinary("wine", it)) } ?: log("[WINE] MISSING")
         log(describeNls())
@@ -1490,6 +1511,21 @@ class WineManager(
     // ------------------------------------------------------------------
     //  Entorno, caché Box64 y utilidades
     // ------------------------------------------------------------------
+
+    /**
+     * Helper compartido por envFor() (PRoot) y fastEnv() (host): inyecta el
+     * mismo ICD de GpuRouter, respetando siempre el override manual del perfil.
+     */
+    private fun applyGpuRouting(
+        env: MutableMap<String, String>,
+        profile: GameProfileEntity?,
+        hostPaths: Boolean,
+    ): GpuRoute = gpuRouter.applyToEnv(
+        env = env,
+        gameId = profile?.gameId,
+        manualVars = decodeEnvVars(profile?.box64EnvJson),
+        hostPaths = hostPaths,
+    )
 
     /** Variables de entorno del kit, del perfil y de Box64. */
     fun envFor(
@@ -1637,6 +1673,7 @@ class WineManager(
         // de log y ralentiza la emulación. Se fuerza al final para que ninguna
         // otra fuente lo reactive durante las pruebas.
         put("BOX64_LOG", "0")
+        applyGpuRouting(this, profile, hostPaths = false)
     }
 
     private suspend fun resolveDllOverrides(profile: GameProfileEntity?): List<String> {

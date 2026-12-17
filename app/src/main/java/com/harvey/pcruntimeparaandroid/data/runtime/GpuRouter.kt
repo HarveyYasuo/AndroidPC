@@ -1,0 +1,376 @@
+package com.harvey.pcruntimeparaandroid.data.runtime
+
+import android.content.Context
+import android.os.Build
+import org.json.JSONObject
+import java.io.File
+
+/** Familia de GPU detectada en el dispositivo Android. */
+enum class GpuFamily(val label: String) {
+    ADRENO("Adreno"),
+    MALI("Mali"),
+    XCLIPSE("Xclipse"),
+    POWERVR("PowerVR"),
+    UNKNOWN("desconocida"),
+}
+
+/**
+ * Resultado del enrutamiento de Vulkan para una sesión.
+ *
+ * - [icdGuestPath] es la ruta dentro del rootfs/PRoot (`/usr/share/vulkan/...`).
+ * - [icdHostPath] es la ruta real del host (necesaria para el camino FAST).
+ * - [hardwareIcd] indica que el ICD elegido no es el fallback software (llvmpipe).
+ * - [allowDisableGlx] queda preparado para el futuro: con drivers hardware
+ *   reales podría permitirse lanzar Xvfb con `-extension GLX`. De momento NO se
+ *   consume en ningún sitio.
+ * - [manualOverride] indica que mandó `box64EnvJson` sobre el enrutamiento auto.
+ * - [crashGuardFallback] indica que el hardware se degradó a llvmpipe tras un
+ *   fallo previo registrado para `(gameId, icdPath)`.
+ */
+data class GpuRoute(
+    val family: GpuFamily,
+    val detail: String,
+    val icdGuestPath: String?,
+    val icdHostPath: String?,
+    val hardwareIcd: Boolean,
+    val allowDisableGlx: Boolean,
+    val manualOverride: Boolean,
+    val crashGuardFallback: Boolean,
+) {
+    val icdName: String
+        get() = icdGuestPath?.substringAfterLast('/') ?: "ninguno"
+
+    /** Línea corta para el log de lanzamiento. */
+    fun summary(): String {
+        val mode = when {
+            manualOverride -> "override manual"
+            crashGuardFallback -> "fallback crash-guard"
+            hardwareIcd -> "hardware"
+            else -> "software"
+        }
+        return "[GPU] ${family.label} ($detail) -> ICD $icdName ($mode)"
+    }
+}
+
+/**
+ * Enruta Vulkan a un único ICD existente dentro del rootfs según la GPU Android.
+ *
+ * La detección de familia se hace una sola vez y se cachea en
+ * SharedPreferences, invalidándola si cambia [Build.FINGERPRINT] o la versión
+ * del rootfs. Reglas:
+ * - Adreno: Turnip/Freedreno si el JSON (y su librería) existe; si no, lvp.
+ * - Mali: nunca panfrost sobre el kernel stock `mali_kbase` (`/dev/mali0`);
+ *   fallback seguro a lvp (aquí se podrá enchufar en el futuro un wrapper
+ *   Bionic).
+ * - Xclipse / PowerVR / desconocida: lvp salvo ICD explícito compatible.
+ */
+class GpuRouter(
+    context: Context,
+    private val rootfsDir: File,
+    private val rootfsMarkerFile: File? = null,
+) {
+    private data class Detection(val family: GpuFamily, val detail: String)
+
+    private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val lock = Any()
+
+    /**
+     * Aplica el ICD elegido a [env]. Si [manualVars] (normalmente
+     * `box64EnvJson`) define `VK_ICD_FILENAMES` o `VK_DRIVER_FILES`, el valor
+     * manual tiene prioridad y se respeta; si solo define una, se replica en la
+     * otra para que el loader no reciba una variable automática que la pise.
+     */
+    fun applyToEnv(
+        env: MutableMap<String, String>,
+        gameId: String? = null,
+        manualVars: Map<String, String> = emptyMap(),
+        hostPaths: Boolean = false,
+    ): GpuRoute {
+        val route = resolve(gameId, manualVars)
+        if (route.manualOverride) {
+            val manualIcd = manualVars[VK_ICD_FILENAMES]?.trim()?.takeIf { it.isNotEmpty() }
+            val manualDriver = manualVars[VK_DRIVER_FILES]?.trim()?.takeIf { it.isNotEmpty() }
+            val chosen = manualIcd ?: manualDriver
+            if (chosen != null) {
+                env[VK_ICD_FILENAMES] = manualIcd ?: chosen
+                env[VK_DRIVER_FILES] = manualDriver ?: chosen
+            }
+            return route
+        }
+        val icd = if (hostPaths) route.icdHostPath else route.icdGuestPath
+        if (!icd.isNullOrBlank()) {
+            env[VK_ICD_FILENAMES] = icd
+            env[VK_DRIVER_FILES] = icd
+        }
+        return route
+    }
+
+    /** Resuelve la ruta de Vulkan para [gameId] (sin tocar el entorno). */
+    fun resolve(
+        gameId: String? = null,
+        manualVars: Map<String, String> = emptyMap(),
+    ): GpuRoute {
+        val manualIcd = manualVars[VK_ICD_FILENAMES]?.trim()?.takeIf { it.isNotEmpty() }
+        val manualDriver = manualVars[VK_DRIVER_FILES]?.trim()?.takeIf { it.isNotEmpty() }
+        val detected = detectCached()
+        if (manualIcd != null || manualDriver != null) {
+            val chosen = manualIcd ?: manualDriver
+            return GpuRoute(
+                family = detected.family,
+                detail = detected.detail,
+                icdGuestPath = chosen,
+                icdHostPath = chosen?.let { hostPathForGuest(it) },
+                hardwareIcd = false,
+                allowDisableGlx = false,
+                manualOverride = true,
+                crashGuardFallback = false,
+            )
+        }
+
+        var selected = selectIcd(detected.family)
+        var crashFallback = false
+        if (selected != null && isHardwareIcd(selected)) {
+            val key = guardKey(gameId, guestPathOf(selected))
+            if (key != null && isFailureRecorded(key)) {
+                selected = selectLvp()
+                crashFallback = true
+            }
+        }
+        val guest = selected?.let { guestPathOf(it) }
+        val host = selected?.absolutePath
+        val hardware = selected != null && !crashFallback && isHardwareIcd(selected)
+        return GpuRoute(
+            family = detected.family,
+            detail = detected.detail,
+            icdGuestPath = guest,
+            icdHostPath = host,
+            hardwareIcd = hardware,
+            allowDisableGlx = hardware,
+            manualOverride = false,
+            crashGuardFallback = crashFallback,
+        )
+    }
+
+    /**
+     * Registra un fallo de arranque con el ICD hardware para que el siguiente
+     * lanzamiento del mismo `(gameId, icdPath)` caiga a llvmpipe.
+     */
+    fun recordFailure(gameId: String?, icdPath: String?) {
+        val key = guardKey(gameId, icdPath) ?: return
+        synchronized(lock) {
+            val failed = prefs.getStringSet(KEY_FAILURES, emptySet()).orEmpty().toMutableSet()
+            if (failed.add(key)) {
+                prefs.edit().putStringSet(KEY_FAILURES, failed).apply()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    //  Detección + caché (Build.FINGERPRINT + versión del rootfs)
+    // ------------------------------------------------------------------
+
+    private fun detectCached(): Detection {
+        val fingerprint = Build.FINGERPRINT ?: ""
+        val rootfsVersion = rootfsVersion()
+        synchronized(lock) {
+            val cachedName = prefs.getString(KEY_FAMILY, null)
+            if (prefs.getString(KEY_FINGERPRINT, null) == fingerprint &&
+                prefs.getString(KEY_ROOTFS_VERSION, null) == rootfsVersion &&
+                cachedName != null
+            ) {
+                val cachedFamily = runCatching { GpuFamily.valueOf(cachedName) }.getOrNull()
+                if (cachedFamily != null) {
+                    return Detection(cachedFamily, prefs.getString(KEY_DETAIL, null).orEmpty())
+                }
+            }
+            val detected = detectFamily()
+            prefs.edit()
+                .putString(KEY_FINGERPRINT, fingerprint)
+                .putString(KEY_ROOTFS_VERSION, rootfsVersion)
+                .putString(KEY_FAMILY, detected.family.name)
+                .putString(KEY_DETAIL, detected.detail)
+                .apply()
+            return detected
+        }
+    }
+
+    private fun rootfsVersion(): String {
+        val marker = runCatching {
+            rootfsMarkerFile?.takeIf { it.isFile }?.readText()?.trim()
+        }.getOrNull()
+        if (!marker.isNullOrEmpty()) return marker
+        // Sin marcador, usar una huella estable del rootfs para no cachear en
+        // vacío tras una reinstalación.
+        return runCatching {
+            val versionId = File(rootfsDir, "etc/os-release").takeIf { it.isFile }
+                ?.readLines()
+                ?.firstOrNull { it.startsWith("VERSION_ID=") }
+                ?.substringAfter('=')
+                ?.trim('"', '\'')
+            versionId?.takeIf { it.isNotEmpty() } ?: rootfsDir.lastModified().toString()
+        }.getOrDefault("unknown")
+    }
+
+    private fun detectFamily(): Detection {
+        val props = buildList {
+            add(Build.HARDWARE)
+            add(Build.BOARD)
+            if (Build.VERSION.SDK_INT >= 31) add(runCatching { Build.SOC_MODEL }.getOrDefault(""))
+            add(Build.MANUFACTURER)
+            add(Build.MODEL)
+            add(Build.DEVICE)
+        }.joinToString(" ").lowercase()
+        val hasKgsl = File("/dev/kgsl-3d0").exists()
+        val hasMali = File("/dev/mali0").exists()
+
+        val family = when {
+            // Xclipse (RDNA en Exynos 2200/2400) debe comprobarse antes que
+            // "exynos", que si no caería en la rama Mali.
+            listOf("xclipse", "exynos2200", "exynos2400", "s5e9925", "s5e9945")
+                .any { it in props } -> GpuFamily.XCLIPSE
+            listOf("adreno", "kgsl", "qcom", "msm", "sdm")
+                .any { it in props } || hasKgsl -> GpuFamily.ADRENO
+            listOf("mali", "exynos", "universal", "mediatek", "dimensity", "helio", "mt6", "mt8")
+                .any { it in props } || hasMali -> GpuFamily.MALI
+            listOf("powervr", "imagination", "omap")
+                .any { it in props } -> GpuFamily.POWERVR
+            else -> GpuFamily.UNKNOWN
+        }
+        val base = listOf(Build.HARDWARE, Build.BOARD, Build.DEVICE)
+            .firstOrNull { !it.isNullOrBlank() }
+            ?.lowercase()
+            ?: "android"
+        val detail = when {
+            hasKgsl -> "$base,/dev/kgsl-3d0"
+            hasMali -> "$base,/dev/mali0"
+            else -> base
+        }
+        return Detection(family, detail)
+    }
+
+    // ------------------------------------------------------------------
+    //  Selección de ICD
+    // ------------------------------------------------------------------
+
+    private fun selectIcd(family: GpuFamily): File? = when (family) {
+        GpuFamily.ADRENO ->
+            findIcd(
+                exactNames = listOf("turnip_icd.json", "freedreno_icd.json"),
+                nameTokens = listOf("turnip", "freedreno"),
+            ) ?: selectLvp()
+        // Mali stock usa mali_kbase (/dev/mali0): panfrost_icd.json NO es
+        // compatible. Se mantiene lvp como fallback seguro hasta disponer de un
+        // wrapper Bionic para Mali.
+        GpuFamily.MALI -> selectLvp()
+        GpuFamily.XCLIPSE ->
+            findIcd(exactNames = listOf("xclipse_icd.json"), nameTokens = listOf("xclipse"))
+                ?: selectLvp()
+        GpuFamily.POWERVR ->
+            findIcd(
+                exactNames = listOf("powervr_icd.json", "imagination_icd.json"),
+                nameTokens = listOf("powervr", "imagination"),
+            ) ?: selectLvp()
+        GpuFamily.UNKNOWN -> selectLvp()
+    }
+
+    private fun selectLvp(): File? =
+        findIcd(exactNames = listOf(LVP_ICD), nameTokens = listOf("lvp"))
+
+    private fun findIcd(exactNames: List<String>, nameTokens: List<String> = emptyList()): File? {
+        for (relDir in ICD_DIRS) {
+            val dir = File(rootfsDir, relDir)
+            if (!dir.isDirectory) continue
+            val jsons = dir.listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".json", ignoreCase = true) }
+                ?.sortedBy { it.name }
+                .orEmpty()
+            for (name in exactNames) {
+                jsons.firstOrNull { it.name.equals(name, ignoreCase = true) && isIcdUsable(it) }
+                    ?.let { return it }
+            }
+            for (token in nameTokens) {
+                jsons.firstOrNull { it.name.contains(token, ignoreCase = true) && isIcdUsable(it) }
+                    ?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /** El JSON existe y la librería Vulkan que declara está dentro del rootfs. */
+    private fun isIcdUsable(json: File): Boolean = runCatching {
+        if (!json.isFile) return false
+        val obj = JSONObject(json.readText())
+        val lib = obj.optJSONObject("ICD")?.optString("library_path")?.takeIf { it.isNotBlank() }
+            ?: obj.optString("library_path").takeIf { it.isNotBlank() }
+            ?: return false
+        if (lib.startsWith("/")) {
+            File(rootfsDir, lib.removePrefix("/")).isFile
+        } else {
+            val rel = lib.removePrefix("./")
+            LIB_DIRS.any { File(rootfsDir, "$it/$rel").isFile } ||
+                File(json.parentFile, rel).isFile
+        }
+    }.getOrDefault(false)
+
+    private fun isHardwareIcd(file: File): Boolean {
+        val name = file.name.lowercase()
+        return !name.contains("lvp") && !name.contains("swiftshader") && !name.contains("lavapipe")
+    }
+
+    private fun guestPathOf(file: File): String {
+        val root = rootfsDir.absolutePath.trimEnd('/')
+        val path = file.absolutePath
+        return if (path.startsWith("$root/")) "/" + path.removePrefix("$root/") else path
+    }
+
+    private fun hostPathForGuest(path: String): String? {
+        val clean = path.trim()
+        if (clean.isEmpty()) return null
+        if (File(clean).isFile) return clean
+        if (clean.startsWith("/")) {
+            val host = File(rootfsDir, clean.removePrefix("/"))
+            if (host.isFile) return host.absolutePath
+        }
+        return null
+    }
+
+    // ------------------------------------------------------------------
+    //  Crash-guard simple por (gameId, icdPath)
+    // ------------------------------------------------------------------
+
+    private fun guardKey(gameId: String?, icdPath: String?): String? {
+        val id = gameId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val path = icdPath?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return "$id|$path"
+    }
+
+    private fun isFailureRecorded(key: String): Boolean = synchronized(lock) {
+        prefs.getStringSet(KEY_FAILURES, emptySet()).orEmpty().contains(key)
+    }
+
+    companion object {
+        const val VK_ICD_FILENAMES = "VK_ICD_FILENAMES"
+        const val VK_DRIVER_FILES = "VK_DRIVER_FILES"
+
+        private const val PREFS = "gpu_router"
+        private const val KEY_FINGERPRINT = "fingerprint"
+        private const val KEY_ROOTFS_VERSION = "rootfs_version"
+        private const val KEY_FAMILY = "family"
+        private const val KEY_DETAIL = "detail"
+        private const val KEY_FAILURES = "icd_failures"
+        private const val LVP_ICD = "lvp_icd.json"
+
+        private val ICD_DIRS = listOf(
+            "usr/share/vulkan/icd.d",
+            "etc/vulkan/icd.d",
+            "usr/local/share/vulkan/icd.d",
+        )
+        private val LIB_DIRS = listOf(
+            "usr/lib/aarch64-linux-gnu",
+            "usr/lib",
+            "lib/aarch64-linux-gnu",
+            "lib",
+            "usr/local/lib",
+        )
+    }
+}
