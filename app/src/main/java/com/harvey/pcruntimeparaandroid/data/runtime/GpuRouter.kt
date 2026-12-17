@@ -85,8 +85,9 @@ class GpuRouter(
         gameId: String? = null,
         manualVars: Map<String, String> = emptyMap(),
         hostPaths: Boolean = false,
+        renderer: String? = null,
     ): GpuRoute {
-        val route = resolve(gameId, manualVars)
+        val route = resolve(gameId, manualVars, renderer)
         if (route.manualOverride) {
             val manualIcd = manualVars[VK_ICD_FILENAMES]?.trim()?.takeIf { it.isNotEmpty() }
             val manualDriver = manualVars[VK_DRIVER_FILES]?.trim()?.takeIf { it.isNotEmpty() }
@@ -109,10 +110,15 @@ class GpuRouter(
     fun resolve(
         gameId: String? = null,
         manualVars: Map<String, String> = emptyMap(),
+        renderer: String? = null,
     ): GpuRoute {
         val manualIcd = manualVars[VK_ICD_FILENAMES]?.trim()?.takeIf { it.isNotEmpty() }
         val manualDriver = manualVars[VK_DRIVER_FILES]?.trim()?.takeIf { it.isNotEmpty() }
         val detected = detectCached()
+        // GLX en Xvfb depende del renderer del perfil, no de si el ICD es
+        // hardware o llvmpipe: Vulkan/DXVK/VKD3D puros no necesitan GLX.
+        // (De momento solo se expone la bandera; Xvfb sigue sin tocarse.)
+        val allowDisableGlx = allowsDisableGlx(renderer)
         if (manualIcd != null || manualDriver != null) {
             val chosen = manualIcd ?: manualDriver
             return GpuRoute(
@@ -121,7 +127,7 @@ class GpuRouter(
                 icdGuestPath = chosen,
                 icdHostPath = chosen?.let { hostPathForGuest(it) },
                 hardwareIcd = false,
-                allowDisableGlx = false,
+                allowDisableGlx = allowDisableGlx,
                 manualOverride = true,
                 crashGuardFallback = false,
             )
@@ -145,10 +151,15 @@ class GpuRouter(
             icdGuestPath = guest,
             icdHostPath = host,
             hardwareIcd = hardware,
-            allowDisableGlx = hardware,
+            allowDisableGlx = allowDisableGlx,
             manualOverride = false,
             crashGuardFallback = crashFallback,
         )
+    }
+
+    private fun allowsDisableGlx(renderer: String?): Boolean {
+        val r = renderer?.trim()?.uppercase()
+        return r == "VULKAN" || r == "DXVK" || r == "VKD3D"
     }
 
     /**

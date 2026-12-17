@@ -48,6 +48,10 @@ class WineManager(
         GpuRouter(resolver.context, resolver.rootfsDir, resolver.rootfsMarkerFile())
     }
 
+    /** True cuando la sesión actual se cerró a propósito vía killRun()/limpieza. */
+    @Volatile
+    private var manualStopRequested = false
+
     /** Arranca el servidor de audio (idempotente). */
     fun startAudio(): Boolean = runCatching { pulseAudio.start() }.getOrDefault(false)
 
@@ -68,6 +72,8 @@ class WineManager(
 
     /** Versión no suspendida para invocarla desde callbacks de cierre. */
     fun killRuntimeLeftoversNow() {
+        // Cierre manual (killRun): no debe confundirse con un crash del juego.
+        manualStopRequested = true
         // Se hace desde el propio proceso (no vía `sh` del invitado) porque a
         // targetSdk >= 29 no se puede execve() ningún binario de app_data_file.
         val myUid = android.os.Process.myUid()
@@ -691,6 +697,7 @@ class WineManager(
         prefixName: String,
         base: MutableMap<String, String>,
         profile: GameProfileEntity? = null,
+        exeHost: File? = null,
     ): MutableMap<String, String> {
         val rootfs = resolver.rootfsDir.absolutePath
         val tmp = File(resolver.runtimeDir, "tmp").absolutePath
@@ -738,7 +745,7 @@ class WineManager(
         base["MESA_SHADER_CACHE_PATH"] = resolver.shaderCacheHost.absolutePath
         base["DXVK_STATE_PATH"] = File(prefix, ".dxvk-state").absolutePath
         // Mismo enrutamiento GPU que envFor(), con rutas reales del host.
-        applyGpuRouting(base, profile, hostPaths = true)
+        applyGpuRouting(base, profile, hostPaths = true, exeHost = exeHost)
         // En FAST no existe /engines ni la raíz / del rootfs: traducir los
         // ICDs de Vulkan a rutas reales del host y, si su library_path apunta
         // a una ruta de PRoot (/engines/... o /usr/...), generar un JSON
@@ -1267,6 +1274,7 @@ class WineManager(
     ): Int {
         runCatching { installer.repairExecutableBits() }
             .onFailure { if (it is CancellationException) throw it }
+        manualStopRequested = false
         val r = resolvedOrThrow()
         val useHangover = !is64Bit && r.hangoverWine != null
         val name = if (useHangover) "$prefixName-a64" else prefixName
@@ -1320,8 +1328,9 @@ class WineManager(
         }
         // Reafirma el enrutamiento tras rendererEnv() para que el ICD elegido
         // (o el override manual) no quede pisado por una sola variable.
-        val gpuRoute = applyGpuRouting(env, profile, hostPaths = false)
-        if (fast) fastEnv(name, env, profile)
+        val gameKey = profile?.gameId ?: exeHost.name
+        val gpuRoute = applyGpuRouting(env, profile, hostPaths = false, exeHost = exeHost)
+        if (fast) fastEnv(name, env, profile, exeHost)
         log(gpuRoute.summary())
         val cmd = if (fast) {
             val rootfs = resolver.rootfsDir.absolutePath
@@ -1354,8 +1363,11 @@ class WineManager(
             return -2
         }
         val exitCode = runner.run(cmd, env, timeoutMillis = -1, onLine = log)
-        if (gpuRoute.hardwareIcd && !gpuRoute.manualOverride && exitCode != 0) {
-            gpuRouter.recordFailure(profile?.gameId ?: exeHost.name, gpuRoute.icdGuestPath)
+        val killedBySignal = exitCode == 137 || exitCode == 143
+        if (gpuRoute.hardwareIcd && !gpuRoute.manualOverride &&
+            !manualStopRequested && !killedBySignal && exitCode != 0
+        ) {
+            gpuRouter.recordFailure(gameKey, gpuRoute.icdGuestPath)
         }
         return exitCode
     }
@@ -1520,11 +1532,13 @@ class WineManager(
         env: MutableMap<String, String>,
         profile: GameProfileEntity?,
         hostPaths: Boolean,
+        exeHost: File? = null,
     ): GpuRoute = gpuRouter.applyToEnv(
         env = env,
-        gameId = profile?.gameId,
+        gameId = profile?.gameId ?: exeHost?.name,
         manualVars = decodeEnvVars(profile?.box64EnvJson),
         hostPaths = hostPaths,
+        renderer = profile?.renderer,
     )
 
     /** Variables de entorno del kit, del perfil y de Box64. */
