@@ -492,31 +492,88 @@ class RuntimeResolver(
     private fun findExecutableIn(root: File, names: List<String>): File? =
         findFirstNamed(root, names, depth = 14)
 
+    private data class BinaryLookupEntry(val file: File?)
+
+    private val binaryCacheLock = Any()
+    private val binaryCache = HashMap<String, BinaryLookupEntry>()
+    private var binaryCacheEpoch: String? = null
+
+    /** Epoch barata para invalidar la caché de búsquedas del rootfs. */
+    private fun binaryCacheEpoch(): String {
+        val marker = rootfsMarkerFile()
+        val version = runCatching {
+            if (marker.isFile) marker.readText().trim() else ""
+        }.getOrDefault("")
+        val markerStamp = runCatching { marker.lastModified() }.getOrDefault(0L)
+        val rootStamp = runCatching { rootfsDir.lastModified() }.getOrDefault(0L)
+        val usrBinStamp = runCatching { File(rootfsDir, "usr/bin").lastModified() }.getOrDefault(0L)
+        val wineBinStamp = runCatching { File(rootfsDir, "opt/wine/bin").lastModified() }.getOrDefault(0L)
+        return "$version|$markerStamp|$rootStamp|$usrBinStamp|$wineBinStamp"
+    }
+
     /**
      * Busca binarios en el rootfs: primero en las rutas estándar de
-     * `/usr/bin`, `/usr/local/bin`, etc., y después por barrido acotado.
-     * Esto permite usar Box64/Wine ya instalados en un rootfs glibc.
+     * `/usr/bin`, `/usr/local/bin`, Wine, etc., y después por barrido acotado.
+     * Cachea en memoria aciertos y ausencias por (rootfs, names).
      */
     private fun findBinaryInRootfs(names: List<String>): File? {
         if (!rootfsDir.isDirectory) return null
+        val epoch = binaryCacheEpoch()
+        val key = "${rootfsDir.absolutePath}|${names.sorted().joinToString(",")}"
+        synchronized(binaryCacheLock) {
+            if (binaryCacheEpoch != epoch) {
+                binaryCache.clear()
+                binaryCacheEpoch = epoch
+            } else {
+                val cached = binaryCache[key]
+                if (cached != null) {
+                    val file = cached.file
+                    if (file == null || file.exists()) return file
+                    binaryCache.remove(key)
+                }
+            }
+        }
+        val found = findBinaryInRootfsUncached(names)
+        synchronized(binaryCacheLock) {
+            if (binaryCacheEpoch == epoch) {
+                binaryCache[key] = BinaryLookupEntry(found)
+            }
+        }
+        return found
+    }
+
+    private fun findBinaryInRootfsUncached(names: List<String>): File? {
         for (dir in ROOTFS_BIN_DIRS) {
             names.forEach { name ->
                 File(rootfsDir, "$dir/$name").takeIf { it.isFile }?.let { return it }
             }
         }
-        return findFirstNamed(rootfsDir, names, depth = 7)
+        return findFirstNamed(rootfsDir, names, depth = 7, pruneRootfsData = true)
     }
 
     /** Busca recursivamente el primer fichero llamado igual a cualquiera de [names]. */
-    private fun findFirstNamed(dir: File, names: List<String>, depth: Int): File? {
+    private fun findFirstNamed(
+        dir: File,
+        names: List<String>,
+        depth: Int,
+        pruneRootfsData: Boolean = false,
+    ): File? {
         if (!dir.isDirectory || depth <= 0) return null
-        dir.listFiles()?.forEach { child ->
+        val children = dir.listFiles() ?: return null
+        for (child in children) {
             if (child.isFile && child.name in names) return child
         }
-        dir.listFiles()?.forEach { child ->
-            if (child.isDirectory) {
-                findFirstNamed(child, names, depth - 1)?.let { return it }
+        for (child in children) {
+            if (!child.isDirectory) continue
+            if (pruneRootfsData) {
+                if (child.name in ROOTFS_SKIP_SEARCH_DIRS) continue
+                // Evita recorrer dos veces usr/{bin,lib,sbin} vía symlinks raíz.
+                val isLink = runCatching {
+                    java.nio.file.Files.isSymbolicLink(child.toPath())
+                }.getOrDefault(false)
+                if (isLink) continue
             }
+            findFirstNamed(child, names, depth - 1, pruneRootfsData)?.let { return it }
         }
         return null
     }
@@ -562,8 +619,16 @@ class RuntimeResolver(
 
         /** Rutas habituales de binarios dentro de un rootfs GNU/Linux. */
         private val ROOTFS_BIN_DIRS = listOf(
-            "usr/bin", "bin", "usr/local/bin", "usr/games",
-            "usr/sbin", "sbin", "opt", "usr/local/sbin",
+            "usr/bin", "bin", "usr/local/bin",
+            "opt/wine/bin", "opt/wine-devel/bin", "usr/lib/wine",
+            "usr/games", "usr/sbin", "sbin", "opt", "usr/local/sbin",
+        )
+        /** Directorios de datos/módulos que no contienen los binarios de runtime. */
+        private val ROOTFS_SKIP_SEARCH_DIRS = setOf(
+            "home", "tmp", "var", "etc", "share", "include", "src",
+            "doc", "man", "locale", "lib", "lib32", "lib64", "libx32",
+            "libexec", "cache", "data", "proc", "sys", "dev", "mnt",
+            "media", "run", "srv", "boot",
         )
     }
 }
