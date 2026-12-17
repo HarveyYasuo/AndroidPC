@@ -108,6 +108,7 @@ class GpuRouter(
                 .remove(KEY_PANVK_KERNEL_VERSION)
                 .remove(KEY_PANVK_ROOTFS_VERSION)
                 .remove(KEY_PANVK_BUNDLE_ID)
+                .remove(KEY_PANVK_ASSET_SHA256)
                 .remove(KEY_PANVK_DEVICE_NAME)
                 .apply()
         }
@@ -120,12 +121,14 @@ class GpuRouter(
         kernelVersion: String,
         rootfsVersion: String,
         bundleId: String,
+        assetSha256: String,
     ): String? = synchronized(lock) {
         if (prefs.getString(KEY_PANVK_FINGERPRINT, null) != fingerprint ||
             prefs.getString(KEY_PANVK_KERNEL_RELEASE, null) != kernelRelease ||
             prefs.getString(KEY_PANVK_KERNEL_VERSION, null) != kernelVersion ||
             prefs.getString(KEY_PANVK_ROOTFS_VERSION, null) != rootfsVersion ||
-            prefs.getString(KEY_PANVK_BUNDLE_ID, null) != bundleId
+            prefs.getString(KEY_PANVK_BUNDLE_ID, null) != bundleId ||
+            prefs.getString(KEY_PANVK_ASSET_SHA256, null) != assetSha256
         ) return@synchronized null
         prefs.getString(KEY_PANVK_DEVICE_NAME, null)?.takeIf { it.isNotBlank() }
     }
@@ -136,6 +139,7 @@ class GpuRouter(
         kernelVersion: String,
         rootfsVersion: String,
         bundleId: String,
+        assetSha256: String,
         deviceName: String,
     ) {
         synchronized(lock) {
@@ -145,6 +149,7 @@ class GpuRouter(
                 .putString(KEY_PANVK_KERNEL_VERSION, kernelVersion)
                 .putString(KEY_PANVK_ROOTFS_VERSION, rootfsVersion)
                 .putString(KEY_PANVK_BUNDLE_ID, bundleId)
+                .putString(KEY_PANVK_ASSET_SHA256, assetSha256)
                 .putString(KEY_PANVK_DEVICE_NAME, deviceName)
                 .apply()
         }
@@ -524,6 +529,7 @@ class GpuRouter(
         private const val KEY_PANVK_KERNEL_VERSION = "panvk_kernel_version"
         private const val KEY_PANVK_ROOTFS_VERSION = "panvk_rootfs_version"
         private const val KEY_PANVK_BUNDLE_ID = "panvk_bundle_id"
+        private const val KEY_PANVK_ASSET_SHA256 = "panvk_asset_sha256"
         private const val KEY_PANVK_DEVICE_NAME = "panvk_device_name"
         private const val LVP_ICD = "lvp_icd.json"
 

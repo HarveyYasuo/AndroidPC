@@ -2,6 +2,7 @@ package com.harvey.pcruntimeparaandroid.data.runtime
 
 import android.os.Build
 import android.system.Os
+import com.harvey.pcruntimeparaandroid.BuildConfig
 import com.harvey.pcruntimeparaandroid.data.audio.PulseAudioManager
 import com.harvey.pcruntimeparaandroid.data.db.GameProfileEntity
 import com.harvey.pcruntimeparaandroid.data.display.DisplayConfig
@@ -1608,10 +1609,11 @@ class WineManager(
                 ?: resolver.rootfsDir.lastModified().toString()
         }.getOrDefault("unknown")
         val bundleId = PanvkDriverSandbox.BUNDLED_HASH
+        val assetSha256 = BuildConfig.PANVK_ASSET_SHA256
         val sandbox = PanvkDriverSandbox(resolver, bundled = true)
 
         val cachedDevice = gpuRouter.cachedPanvkDeviceName(
-            fingerprint, kernelRelease, kernelVersion, rootfsVersion, bundleId,
+            fingerprint, kernelRelease, kernelVersion, rootfsVersion, bundleId, assetSha256,
         )
         if (cachedDevice != null) {
             val fast = sandbox.existingBundledCandidateFast()
@@ -1677,7 +1679,8 @@ class WineManager(
         if (deviceName != null) {
             gpuRouter.setValidatedPanvk(hostManifest, candidate.manifest, deviceName, candidate.guestDependencyDir)
             gpuRouter.savePanvkProbe(
-                fingerprint, kernelRelease, kernelVersion, rootfsVersion, bundleId, deviceName,
+                fingerprint, kernelRelease, kernelVersion, rootfsVersion, bundleId,
+                assetSha256, deviceName,
             )
             val ms = (System.nanoTime() - startNanos) / 1_000_000
             log("[PANVK] Sondeo PRoot OK: $deviceName · panvk (${candidate.sha256.take(12)}) en $ms ms")

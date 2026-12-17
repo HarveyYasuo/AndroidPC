@@ -1,3 +1,4 @@
+import java.security.MessageDigest
 import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -29,6 +30,14 @@ val hasReleaseKeystore = !releaseStorePath.isNullOrBlank() &&
 val adsText = providers.fileContents(
     rootProject.layout.projectDirectory.file("ads.properties"),
 ).asText
+// SHA-256 del bundle PanVK en tiempo de build: se expone como constante en
+// BuildConfig y entra en la clave de caché del sondeo, sin leer el asset en runtime.
+val panvkAssetSha256 = providers.fileContents(
+    project.layout.projectDirectory.file("src/main/assets/panvk-a50.zip"),
+).asBytes.map { bytes ->
+    MessageDigest.getInstance("SHA-256").digest(bytes)
+        .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+}
 fun adSetting(key: String, env: String, fallback: String): String {
     val text = runCatching { adsText.get() }.getOrDefault("")
     if (text.isNotBlank()) {
@@ -106,6 +115,7 @@ android {
         // App ID de AdMob para el manifiesto y unidad del anuncio "app open".
         manifestPlaceholders["admobAppId"] = admobAppId
         buildConfigField("String", "ADMOB_APP_OPEN_UNIT", "\"$admobAppOpenUnit\"")
+        buildConfigField("String", "PANVK_ASSET_SHA256", "\"${panvkAssetSha256.get()}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
