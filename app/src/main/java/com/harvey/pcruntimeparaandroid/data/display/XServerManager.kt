@@ -87,12 +87,15 @@ class XServerManager(
      * Arranca Xvfb y espera (con timeout) a que el socket y el framebuffer
      * estén listos. Devuelve true si el servidor quedó operativo.
      */
-    suspend fun start(config: DisplayConfig = DisplayConfig()): Boolean {
+    suspend fun start(
+        config: DisplayConfig = DisplayConfig(),
+        allowDisableGlx: Boolean = false,
+    ): Boolean {
         if (isRunning()) {
             Log.i(TAG, "start(${config.screenSpec}): ya hay un Xvfb vivo, se reutiliza")
             return true
         }
-        Log.i(TAG, "start(${config.screenSpec}) desde ${caller()}")
+        Log.i(TAG, "start(${config.screenSpec}, disableGlx=$allowDisableGlx) desde ${caller()}")
         // Crea el punto de montaje de /usr/bin/Xvfb para el bind de libxvfb.so.
         runCatching { resolver.ensureXvfbMountPoint() }
         if (!resolver.xvfbUsable()) {
@@ -116,7 +119,7 @@ class XServerManager(
         runCatching { socketFile(config).delete() }
         runCatching { lockFile(config).delete() }
 
-        val command = wineManager.xserverCommand(config)
+        val command = wineManager.xserverCommand(config, allowDisableGlx)
         val env = wineManager.xserverEnv()
         val launched = runCatching {
             ProcessBuilder(command).apply {

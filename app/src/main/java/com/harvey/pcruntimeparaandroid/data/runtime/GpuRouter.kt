@@ -20,9 +20,8 @@ enum class GpuFamily(val label: String) {
  * - [icdGuestPath] es la ruta dentro del rootfs/PRoot (`/usr/share/vulkan/...`).
  * - [icdHostPath] es la ruta real del host (necesaria para el camino FAST).
  * - [hardwareIcd] indica que el ICD elegido no es el fallback software (llvmpipe).
- * - [allowDisableGlx] queda preparado para el futuro: con drivers hardware
- *   reales podría permitirse lanzar Xvfb con `-extension GLX`. De momento NO se
- *   consume en ningún sitio.
+ * - [allowDisableGlx] indica que Xvfb puede lanzarse con `-extension GLX`
+ *   (renderer Vulkan/DXVK/VKD3D puro, incluso con llvmpipe).
  * - [manualOverride] indica que mandó `box64EnvJson` sobre el enrutamiento auto.
  * - [crashGuardFallback] indica que el hardware se degradó a llvmpipe tras un
  *   fallo previo registrado para `(gameId, icdPath)`.
@@ -117,7 +116,6 @@ class GpuRouter(
         val detected = detectCached()
         // GLX en Xvfb depende del renderer del perfil, no de si el ICD es
         // hardware o llvmpipe: Vulkan/DXVK/VKD3D puros no necesitan GLX.
-        // (De momento solo se expone la bandera; Xvfb sigue sin tocarse.)
         val allowDisableGlx = allowsDisableGlx(renderer)
         if (manualIcd != null || manualDriver != null) {
             val chosen = manualIcd ?: manualDriver

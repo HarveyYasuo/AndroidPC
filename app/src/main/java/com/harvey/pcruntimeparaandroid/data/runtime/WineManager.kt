@@ -147,7 +147,7 @@ class WineManager(
      * necesita Wine en modo FAST, ya que sin PRoot libX11 no ve el socket
      * Unix en `runtime/tmp/.X11-unix`; `-ac` permite la conexión sin auth.
      */
-    fun xserverCommand(config: DisplayConfig): List<String> {
+    fun xserverCommand(config: DisplayConfig, allowDisableGlx: Boolean = false): List<String> {
         val fbDir = File(resolver.runtimeDir, "tmp/xdisplay")
         fbDir.mkdirs()
         // `setsid`: Xvfb se arranca en su PROPIA sesión/grupo de procesos.
@@ -162,6 +162,9 @@ class WineManager(
             add("-listen"); add("tcp")
             add("-ac")
             add("-noreset")
+            if (allowDisableGlx) {
+                add("-extension"); add("GLX")
+            }
             add("-screen"); add("0"); add(config.screenSpec)
             add("-fbdir"); add("/tmp/xdisplay")
             add("-dpi"); add(config.dpi.toString())
@@ -698,6 +701,7 @@ class WineManager(
         base: MutableMap<String, String>,
         profile: GameProfileEntity? = null,
         exeHost: File? = null,
+        renderer: String? = null,
     ): MutableMap<String, String> {
         val rootfs = resolver.rootfsDir.absolutePath
         val tmp = File(resolver.runtimeDir, "tmp").absolutePath
@@ -745,7 +749,13 @@ class WineManager(
         base["MESA_SHADER_CACHE_PATH"] = resolver.shaderCacheHost.absolutePath
         base["DXVK_STATE_PATH"] = File(prefix, ".dxvk-state").absolutePath
         // Mismo enrutamiento GPU que envFor(), con rutas reales del host.
-        applyGpuRouting(base, profile, hostPaths = true, exeHost = exeHost)
+        applyGpuRouting(
+            base,
+            profile,
+            hostPaths = true,
+            exeHost = exeHost,
+            renderer = renderer ?: profile?.renderer,
+        )
         // En FAST no existe /engines ni la raíz / del rootfs: traducir los
         // ICDs de Vulkan a rutas reales del host y, si su library_path apunta
         // a una ruta de PRoot (/engines/... o /usr/...), generar un JSON
@@ -1329,8 +1339,15 @@ class WineManager(
         // Reafirma el enrutamiento tras rendererEnv() para que el ICD elegido
         // (o el override manual) no quede pisado por una sola variable.
         val gameKey = profile?.gameId ?: exeHost.name
-        val gpuRoute = applyGpuRouting(env, profile, hostPaths = false, exeHost = exeHost)
-        if (fast) fastEnv(name, env, profile, exeHost)
+        val renderer = effectiveRenderer(profile)
+        val gpuRoute = applyGpuRouting(
+            env,
+            profile,
+            hostPaths = false,
+            exeHost = exeHost,
+            renderer = renderer,
+        )
+        if (fast) fastEnv(name, env, profile, exeHost, renderer)
         log(gpuRoute.summary())
         val cmd = if (fast) {
             val rootfs = resolver.rootfsDir.absolutePath
@@ -1533,13 +1550,31 @@ class WineManager(
         profile: GameProfileEntity?,
         hostPaths: Boolean,
         exeHost: File? = null,
+        renderer: String? = profile?.renderer,
     ): GpuRoute = gpuRouter.applyToEnv(
         env = env,
         gameId = profile?.gameId ?: exeHost?.name,
         manualVars = decodeEnvVars(profile?.box64EnvJson),
         hostPaths = hostPaths,
-        renderer = profile?.renderer,
+        renderer = renderer,
     )
+
+    /** Renderer efectivo: "Auto"/sin perfil usa DXVK/VKD3D si están activos. */
+    private suspend fun effectiveRenderer(profile: GameProfileEntity?): String? {
+        val explicit = profile?.renderer?.trim()
+        if (!explicit.isNullOrEmpty() && !explicit.equals("Auto", ignoreCase = true)) return explicit
+        val dxvk = runCatching { resolver.pick(RuntimeResolver.dxvkKind) }.getOrNull() != null
+        val vkd3d = runCatching { resolver.pick(RuntimeResolver.vkd3dKind) }.getOrNull() != null
+        return if (dxvk || vkd3d) "DXVK" else explicit
+    }
+
+    /** Bandera de GpuRouter usada para decidir `Xvfb -extension GLX`. */
+    suspend fun gpuAllowDisableGlx(profile: GameProfileEntity?): Boolean =
+        gpuRouter.resolve(
+            gameId = profile?.gameId,
+            manualVars = decodeEnvVars(profile?.box64EnvJson),
+            renderer = effectiveRenderer(profile),
+        ).allowDisableGlx
 
     /** Variables de entorno del kit, del perfil y de Box64. */
     fun envFor(

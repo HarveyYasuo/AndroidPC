@@ -494,7 +494,9 @@ class LibraryViewModel(
             var lastFps = 0.0
             var started = false
             try {
-                val displayReady = withContext(Dispatchers.IO) { xServerManager.start(displayConfig) }
+                val displayReady = withContext(Dispatchers.IO) {
+                    xServerManager.start(displayConfig, wineManager.gpuAllowDisableGlx(profile))
+                }
                 if (displayReady) {
                     val framebuffer = xServerManager.framebufferFile(displayConfig).absolutePath
                     _state.update {
