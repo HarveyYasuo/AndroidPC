@@ -33,8 +33,8 @@ class PCLauncherApplication : Application(), ComponentCallbacks2 {
             val loader = ImageLoader.Builder(this)
                 .memoryCache {
                     coil.memory.MemoryCache.Builder(this)
-                        .maxSizePercent(0.125)
-                        .strongReferencesEnabled(true)
+                        .maxSizePercent(0.05)
+                        .strongReferencesEnabled(false)
                         .build()
                 }
                 .diskCache {
